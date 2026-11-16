@@ -1,0 +1,141 @@
+# ─────────────────────────────────────────────────────────
+# 拽一下｜YankDrop —— 生产部署
+#   docker compose up -d
+# Caddy 自动签发 HTTPS（WebRTC 直传的前提条件）
+# ─────────────────────────────────────────────────────────
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-yankdrop}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?必须设置 POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-yankdrop}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-yankdrop}']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [internal]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [internal]
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?必须设置 S3_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?必须设置 S3_SECRET_KEY}
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ['CMD', 'mc', 'ready', 'local']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [internal]
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      API_PORT: 8787
+      API_HOST: 0.0.0.0
+      # 局域网房间按来源地址判定同网，必须让 API 读 Caddy 写入的真实客户端地址
+      TRUST_PROXY: 'true'
+      CORS_ORIGINS: ${PUBLIC_ORIGIN:?必须设置 PUBLIC_ORIGIN，例如 https://yank.example.com}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?必须设置 JWT_ACCESS_SECRET（32 位以上随机串）}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-yankdrop}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-yankdrop}?schema=public
+      REDIS_URL: redis://redis:6379
+      # 中转存储：显式指定走 S3，避免回落到容器内本地磁盘（重启即丢）
+      STORAGE_DRIVER: s3
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${S3_BUCKET:-yankdrop-relay}
+      S3_REGION: us-east-1
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+      S3_FORCE_PATH_STYLE: 'true'
+      RELAY_TTL_HOURS: 6
+      # 后台管理端凭证：不配则 /api/admin/* 整体 503，不会留下空口令入口
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?必须设置 ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?必须设置 ADMIN_PASSWORD（至少 12 位）}
+      ADMIN_TOKEN_TTL: ${ADMIN_TOKEN_TTL:-2h}
+    networks: [internal, edge]
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:8787/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    networks: [internal]
+
+  admin:
+    build:
+      context: .
+      dockerfile: apps/admin/Dockerfile
+      args:
+        # 生产挂在 /admin 下；改路径要同步改 Caddyfile
+        ADMIN_BASE: /admin
+    restart: unless-stopped
+    networks: [internal]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [api, web, admin]
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [edge]
+
+volumes:
+  db-data:
+  redis-data:
+  minio-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  # internal 网络不对外暴露数据库与对象存储
+  internal:
+    internal: true
+  edge:

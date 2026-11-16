@@ -1,0 +1,35 @@
+node_modules/
+dist/
+dist-ssr/
+build/
+coverage/
+*.local
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+.vite/
+.turbo/
+apps/api/prisma/*.db
+apps/api/prisma/*.db-journal
+
+# 中转文件落盘目录。注意实际路径是**点开头**的 .yankdrop-storage，
+# 旧规则写的 `apps/api/storage/` 匹配不上它——这个笔误会让 500 MB+
+# 的测试残留文件一次性被提交进基线，之后每次 clone 都要背着它。
+# 三处都写：根目录（本地跑 e2e 用）、apps/api（服务端默认）、以及兜底通配。
+.yankdrop-storage/
+apps/api/.yankdrop-storage/
+**/.yankdrop-storage/
+apps/api/storage/
+.shots/
+smoke.log
+
+# 本地类型/构建缓存
+*.tsbuildinfo
+
+# Go 客户端：编译产物与本地模块缓存不进版本库
+apps/client/yankdrop
+apps/client/yankdrop.exe
+apps/client/**/*.test
+apps/client/.gocache/

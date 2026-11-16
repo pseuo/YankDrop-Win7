@@ -1,0 +1,88 @@
+/* 后台全局样式：只做 antd 覆盖不到的那几件事
+   色值与 apps/admin/src/lib/theme.ts 的 adminPalette 保持一致；
+   这里暴露 CSS 变量供纯 CSS 场景使用，TS 侧请直接 import adminPalette。 */
+
+:root {
+  --yd-bg-layout: #f4f7fa;
+  --yd-bg-container: #ffffff;
+  --yd-bg-subtle: #eef2f7;
+  --yd-border-decorative: #e4e9f0;
+  --yd-border-control: #7c8a9c;
+  --yd-text: #101721;
+  --yd-text-secondary: #47536a;
+  --yd-text-placeholder: #6b7688;
+  --yd-primary: #0b7488;
+  --yd-relay: #c2410c;
+  --yd-dark-canvas: #0a0d12;
+  --yd-dark-surface: #121822;
+  --yd-dark-ink: #f2f6fb;
+  --yd-accent: #4fd1e5;
+  --yd-accent-ink: #07161c;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--yd-bg-layout);
+  color: var(--yd-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 等宽字体用于接收码、ID、IP —— 这些值要能逐字比对 */
+.mono {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+
+/* 表格里长文本要能截断，但不能把布局撑破 */
+.cell-ellipsis {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 登录页的深色底：与前台视觉连续，但只用于这一个整屏场景 */
+.login-backdrop {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(ellipse 60% 45% at 50% 0%, rgba(79, 209, 229, 0.14), transparent 70%),
+    radial-gradient(ellipse 45% 35% at 90% 10%, rgba(255, 122, 69, 0.07), transparent 70%),
+    var(--yd-dark-canvas);
+}
+
+/* 数字看板：等宽数字让多行指标对齐，避免「1」比「8」窄导致的抖动 */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 主内容区滚动条：默认样式在 Windows 上很粗，压细一点 */
+.thin-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(16, 23, 33, 0.18);
+  border-radius: 4px;
+}
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(16, 23, 33, 0.3);
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>拽一下</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="popup">
+    <header class="head">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+          <path d="M5 12h11M12 7l5 5-5 5" stroke="#0a1200" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M5 6v12" stroke="#0a1200" stroke-width="2.4" stroke-linecap="round" opacity="0.35" />
+        </svg>
+      </span>
+      <div>
+        <p class="title">拽一下</p>
+        <p class="sub" id="status">正在检查配置…</p>
+      </div>
+    </header>
+
+    <main class="body">
+      <textarea id="text" rows="5" placeholder="粘贴或输入要甩过去的文字 / 链接…"></textarea>
+      <div class="row">
+        <span class="count" id="count">0 字</span>
+        <button id="send" class="btn primary" disabled>拽过去</button>
+      </div>
+      <p class="hint" id="hint"></p>
+    </main>
+
+    <footer class="foot">
+      <button id="settings" class="link">设置</button>
+      <span class="sep">·</span>
+      <a id="open-web" href="#" target="_blank" rel="noopener" class="link">打开网页版</a>
+    </footer>
+
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>

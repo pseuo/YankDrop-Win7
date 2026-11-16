@@ -1,0 +1,49 @@
+# 拽一下｜YankDrop —— 反向代理
+# Caddy 自动签发并续期 HTTPS 证书；WebRTC 只在安全上下文下可用。
+
+{$PUBLIC_ORIGIN} {
+	encode zstd gzip
+
+	# 安全响应头
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-Server
+	}
+
+	# 接口
+	handle /api/* {
+		reverse_proxy api:8787
+	}
+
+	# WebRTC 信令（WebSocket）
+	handle /ws/* {
+		reverse_proxy api:8787
+	}
+
+	# 后台管理端：独立容器，挂在 /admin 下。
+	# 必须放在最后一条 handle（前端静态站）之前，否则 /admin/* 会先被前台接走。
+	# 路径原样透传：admin 容器的 nginx 自己也监听 /admin/ 前缀。
+	handle /admin/* {
+		reverse_proxy admin:80
+	}
+
+	# /admin 无尾斜杠时补一个：nginx 的 `location /admin/` 匹配不到裸 /admin
+	handle /admin {
+		redir /admin/ 308
+	}
+
+	# 前端静态资源
+	handle {
+		reverse_proxy web:80
+	}
+
+	# 访问日志
+	log {
+		output stdout
+		format json
+	}
+}

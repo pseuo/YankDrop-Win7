@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "拽一下 · YankDrop",
+  "version": "0.1.0",
+  "description": "把当前页面、选中文字或链接一键甩给同事。用个人访问令牌调开放 API，不碰你的浏览器数据。",
+  "minimum_chrome_version": "114",
+
+  "permissions": ["contextMenus", "storage", "activeTab", "notifications"],
+  "host_permissions": [],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+
+  "action": {
+    "default_title": "拽一下",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+
+  "options_page": "options.html",
+
+  "commands": {
+    "yank-current-page": {
+      "suggested_key": { "default": "Alt+Shift+Y" },
+      "description": "把当前页面甩过去"
+    }
+  }
+}

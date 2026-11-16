@@ -1,0 +1,35 @@
+/**
+ * HTTP 响应相关的格式化小工具。
+ * 抽出来是因为收件、打包、审计导出三处都要用，各写一份必然出现不一致。
+ */
+
+/**
+ * Content-Disposition（RFC 5987 / RFC 6266）。
+ *
+ * 为什么要两个 filename：
+ * - `filename=` 只能放 ASCII，中文必须降级成下划线，否则老浏览器直接乱码
+ * - `filename*=UTF-8''...` 才是现代浏览器读的，保留原中文名
+ * 两个都给，浏览器按支持度自选，这样中文文件名在任何一端都不至于变成 `____.zip`。
+ */
+export function contentDisposition(filename: string): string {
+  const fallback = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
+
+/**
+ * CSV 单元格转义（RFC 4180）。
+ *
+ * 除了常规的「含逗号/引号/换行就加引号并双写引号」，
+ * 还要处理 CSV 注入：Excel 会把以 = + - @ 开头的单元格当公式执行。
+ * 一个叫 `=cmd|'/c calc'!A1` 的文件名，在别人机器上打开就可能被执行。
+ * 这里在值前面加一个单引号，让 Excel 当文本处理。
+ */
+export function csvCell(value: string): string {
+  const raw = value ?? '';
+  const dangerous = /^[=+\-@\t\r]/.test(raw);
+  const text = dangerous ? `'${raw}` : raw;
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+}

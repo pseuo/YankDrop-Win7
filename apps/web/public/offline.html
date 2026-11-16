@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>当前离线 · 拽一下</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --ink: #f4f4f5;
+        --muted: #a1a1aa;
+        --faint: #71717a;
+        --yank: #c4f82a;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: #0a0a0b;
+        color: var(--ink);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans SC', sans-serif;
+      }
+      main { max-width: 380px; text-align: center; }
+      .mark {
+        width: 48px; height: 48px; margin: 0 auto 20px;
+        border-radius: 12px; background: var(--yank);
+        display: grid; place-items: center;
+      }
+      h1 { margin: 0 0 10px; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+      p { margin: 0; font-size: 13.5px; line-height: 1.7; color: var(--muted); }
+      .note {
+        margin-top: 22px; padding: 14px 16px; border-radius: 10px;
+        border: 1px solid #27272a; background: #111113;
+        font-size: 12px; line-height: 1.7; color: var(--faint); text-align: left;
+      }
+      button {
+        margin-top: 22px; width: 100%; padding: 12px 16px;
+        border: 0; border-radius: 8px; cursor: pointer;
+        background: var(--yank); color: #0a1200;
+        font-size: 14px; font-weight: 600;
+      }
+      button:active { transform: translateY(1px); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <span class="mark">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" aria-hidden="true">
+          <path d="M5 12h11M12 7l5 5-5 5" stroke="#0a1200" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M5 6v12" stroke="#0a1200" stroke-width="2.4" stroke-linecap="round" opacity="0.35" />
+        </svg>
+      </span>
+      <h1>现在没有网络</h1>
+      <p>
+        拽一下不上线就用不了 —— 文件要传给对面的人，得先找到他。
+      </p>
+      <div class="note">
+        我们刻意<strong>不</strong>在本地缓存你的文件和传输记录。
+        「到期就打不开」是这个产品的前提，把内容存一份在设备上，那句话就不成立了。
+      </div>
+      <button onclick="location.reload()">重新连接</button>
+    </main>
+  </body>
+</html>
