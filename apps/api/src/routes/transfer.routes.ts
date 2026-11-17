@@ -17,10 +17,10 @@ import {
 import { z } from 'zod';
 import { getRepos } from '../repositories/index.js';
 import { TransferService, type ReceiveViewer } from '../services/transfer.service.js';
-import { RelayService } from '../services/relay.service.js';
-import { getStorage } from '../storage/index.js';
+import { relayPurge } from '../services/relay.service.js';
 import { getExpiryIndex } from '../services/expiry-index.js';
 import { getMailService } from '../services/mail.service.js';
+import { getPushService } from '../services/push.service.js';
 import { SettingsService } from '../services/settings.service.js';
 import { ensureShadowAccount } from '../services/shadow-account.js';
 import { notifyPickup, notifyReceipt } from '../services/notifier.js';
@@ -50,6 +50,8 @@ const ListQuery = z.object({
 
 const CreateBody = CreateTransferInput.extend({
   probe: RouteProbeResult.optional().nullable(),
+  /** 组织空间归属（NEW-6）。必须先通过成员校验才生效，见创建处理函数 */
+  orgId: z.string().max(64).optional().nullable(),
 });
 
 const StatusBody = z.object({
@@ -67,22 +69,14 @@ export async function transferRoutes(app: FastifyInstance) {
   // 带上过期索引：新建中转记录时登记到期时刻，巡检就不必全表扫
   const service = new TransferService(repos, getExpiryIndex(config.persistence.redisUrl));
   const mail = getMailService();
+  const push = getPushService(repos);
 
   /**
-   * 「提前删除」要删实体，但存储初始化失败（S3 配错）不该让整组路由起不来。
-   * 拿不到存储时返回 null，删除退化为「只改状态」，并在日志里记一条——
-   * 至少用户点下去有结果，而不是一个 500。
+   * 「提前删除」的实体清理：按传输快照路由回原存储。
+   * relayPurge 内部处理存储不可用的情况——跳过实体删除并记日志，
+   * 状态照常推进（至少用户点下去有结果，而不是一个 500）。
    */
-  const storageForPurge = async (): Promise<RelayService | null> => {
-    try {
-      return new RelayService(await getStorage());
-    } catch (err) {
-      logger.warn('storage unavailable, purge skipped', {
-        reason: err instanceof Error ? err.message : String(err),
-      });
-      return null;
-    }
-  };
+  const purgeFor = relayPurge();
 
   /**
    * 把「这次访问者是谁」拼成一个 viewer。
@@ -203,12 +197,38 @@ export async function transferRoutes(app: FastifyInstance) {
       );
     }
 
+    /**
+     * Idempotency-Key：客户端重试的防重键（网络超时重发、双击发送按钮）。
+     * 8~128 字符的任意不透明串，原样落库；同键重试返回已创建的那条记录。
+     */
+    const idempotencyKey = (() => {
+      const raw = req.headers['idempotency-key'];
+      const value = typeof raw === 'string' ? raw.trim() : Array.isArray(raw) ? raw[0] : undefined;
+      return value && value.length >= 8 && value.length <= 128 ? value : null;
+    })();
+
+    /**
+     * 组织空间归属（NEW-6）：必须先证明「你是这个空间的成员」才生效。
+     * 没有这一道，任何人都能往一个并不属于他的空间里记字节——
+     * 组织的额度与审计从此可以被陌生人污染。
+     */
+    let orgId: string | null = null;
+    if (body.orgId) {
+      const membership = await repos.orgs.findMembership(body.orgId, userId);
+      if (!membership) throw Errors.forbidden('你不在这个组织空间里');
+      orgId = body.orgId;
+    }
+
     const transfer = await service.create(body, {
       userId,
       senderLabel,
       probe: body.probe ?? null,
       senderKind,
       canUploadPermanent,
+      // 服务端观察到的来源地址（按 IP 日额度与滥用归因），非客户端自报
+      senderIp: clientIp(req),
+      idempotencyKey,
+      orgId,
     });
 
     /**
@@ -305,8 +325,7 @@ export async function transferRoutes(app: FastifyInstance) {
    */
   app.delete('/api/transfers/:id', { preHandler: requireAuth }, async (req) => {
     const { id } = parseParams(IdParams, req.params);
-    const relay = await storageForPurge();
-    return service.deleteMine(id, pickUserId(req), relay ? (row) => relay.purge(row.id) : undefined);
+    return service.deleteMine(id, pickUserId(req), purgeFor);
   });
 
   /* ── 零安装收件：凭接收码取元数据，无需登录 ── */
@@ -427,9 +446,16 @@ export async function transferRoutes(app: FastifyInstance) {
     if (firstTime) {
       const record = await repos.transfers.findByCode(code);
       if (record) {
+        const recipientLabel = req.auth?.name ?? '对方';
         void notifyReceipt(mail, repos, {
           transferId: record.id,
-          recipientLabel: req.auth?.name ?? '对方',
+          recipientLabel,
+        });
+        // Web Push 并行通道：发送方订阅了就能秒收到，不必等邮件
+        void push.notifyPickupReceipt({
+          senderId: record.senderId,
+          code: record.code,
+          recipientLabel,
         });
       }
     }
@@ -549,7 +575,7 @@ export async function transferRoutes(app: FastifyInstance) {
       category: body.category,
       detail: body.detail ?? null,
       contactEmail: body.contactEmail ?? null,
-      ip: req.ip ?? null,
+      ip: clientIp(req),
       appealOfId,
     });
 
@@ -558,7 +584,7 @@ export async function transferRoutes(app: FastifyInstance) {
       transferId: record.id,
       kind: body.kind,
       category: body.category,
-      ip: req.ip,
+      ip: clientIp(req),
     });
 
     return { ok: true, duplicated: false };

@@ -36,12 +36,13 @@ import {
   RELAY_CHUNK_SIZE,
   type OpenApiWhoAmI,
   type PatScope,
+  type StorageRefSnapshot,
   type Transfer,
 } from '@yankdrop/shared';
 import { getRepos } from '../repositories/index.js';
 import { PatService, type PatAuthContext } from '../services/pat.service.js';
 import { TransferService } from '../services/transfer.service.js';
-import { RelayService } from '../services/relay.service.js';
+import { RelayService, relayPurge } from '../services/relay.service.js';
 import { getExpiryIndex } from '../services/expiry-index.js';
 import { getStorage } from '../storage/index.js';
 import { config } from '../lib/env.js';
@@ -100,15 +101,16 @@ export async function openApiRoutes(app: FastifyInstance) {
   /**
    * 存储延迟初始化：S3 配错时不该让整个 /api/v1 起不来。
    * 需要存储的端点单独取，失败时给 503 + 可排查文案。
+   * 按**传输自己的存储快照**路由：存量传输可能还在后台切换前的存储上。
    */
-  const relayOr503 = async (): Promise<RelayService> => {
+  const relayOr503 = async (ref?: StorageRefSnapshot | null): Promise<RelayService> => {
     try {
-      return new RelayService(await getStorage());
+      return new RelayService(await getStorage(ref));
     } catch (err) {
       logger.error('open api: storage unavailable', {
         reason: err instanceof Error ? err.message : String(err),
       });
-      throw Errors.unavailable('服务器存储暂不可用（S3 配置异常），请稍后重试');
+      throw Errors.unavailable('服务器存储暂不可用（存储配置异常），请稍后重试');
     }
   };
 
@@ -254,7 +256,7 @@ export async function openApiRoutes(app: FastifyInstance) {
       throw Errors.tooLarge(`单个分片不得超过 ${RELAY_CHUNK_SIZE} 字节`);
     }
 
-    const relay = await relayOr503();
+    const relay = await relayOr503(record.storageRef);
     const state = await relay.putPart(record, index, part, body);
 
     // 首个分片到达时把状态推进到 transferring（允许重复调用）
@@ -278,7 +280,7 @@ export async function openApiRoutes(app: FastifyInstance) {
     if (!record) throw Errors.notFound('接收码无效或已失效');
     if (record.senderId !== ctx.userId) throw Errors.forbidden('只有发送方可以完成上传');
 
-    const relay = await relayOr503();
+    const relay = await relayOr503(record.storageRef);
     const status = await relay.status(record);
 
     if (!status.ready) {
@@ -303,18 +305,8 @@ export async function openApiRoutes(app: FastifyInstance) {
     const { id } = parseParams(IdParams, req.params);
     const ctx = req.pat!;
 
-    let relay: RelayService | null = null;
-    try {
-      relay = await relayOr503();
-    } catch {
-      relay = null;
-    }
-
-    return transfers.deleteMine(
-      id,
-      ctx.userId,
-      relay ? (row) => relay.purge(row.id) : undefined,
-    );
+    // 撤回的实体清理按传输快照路由（relayPurge 内部处理存储不可用：跳过实体、状态照常推进）
+    return transfers.deleteMine(id, ctx.userId, relayPurge());
   });
 
   /**

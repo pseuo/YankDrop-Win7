@@ -8,15 +8,22 @@ import websocket from '@fastify/websocket';
 import { config } from './lib/env.js';
 import { logger } from './lib/logger.js';
 import { registerErrorHandler } from './lib/error-handler.js';
+import { clientIp } from './lib/client-ip.js';
+import { safeUrl } from './lib/http-format.js';
+import { httpRequestsInFlight, observeHttpRequest, registerBuildInfo } from './lib/metrics.js';
 import { authRoutes } from './routes/auth.routes.js';
 import { transferRoutes } from './routes/transfer.routes.js';
 import { relayRoutes } from './routes/relay.routes.js';
 import { lanRoutes } from './routes/lan.routes.js';
 import { healthRoutes } from './routes/health.routes.js';
 import { adminRoutes } from './routes/admin.routes.js';
+import { orgRoutes } from './routes/org.routes.js';
 import { openApiRoutes } from './routes/openapi.routes.js';
 import { presenceRoutes } from './routes/presence.routes.js';
+import { pushRoutes } from './routes/push.routes.js';
 import { siteRoutes } from './routes/site.routes.js';
+import { clientReleaseRoutes } from './routes/client-release.routes.js';
+import { metricsRoutes } from './routes/metrics.routes.js';
 import { realtimeRoutes } from './realtime/sse.routes.js';
 import { signalingRoutes } from './realtime/signaling.routes.js';
 import { RELAY_CHUNK_SIZE, LAN_PASS_HEADER, BANNER_IMAGE_MAX_BYTES } from '@yankdrop/shared';
@@ -62,7 +69,13 @@ export async function buildApp(): Promise<FastifyInstance> {
     max: config.limits.globalRateLimitPerMin,
     timeWindow: '1 minute',
     allowList: [],
-    keyGenerator: (req) => req.ip,
+    /**
+     * 限流键必须用 clientIp 而不是 req.ip：
+     * trustProxy 打开时 req.ip 取 XFF **最左**项——那正是客户端自己填的头，
+     * 伪造 XFF 就能每请求换一个「IP」，限流形同虚设。
+     * clientIp 只信「我们自己的代理写进来的最右项」，与局域网同网判定同一口径。
+     */
+    keyGenerator: (req) => clientIp(req) ?? req.ip ?? 'unknown',
     // 必须带上 statusCode，否则 Fastify 会把这里的返回值当成 500 响应体
     errorResponseBuilder: () => ({
       statusCode: 429,
@@ -101,17 +114,52 @@ export async function buildApp(): Promise<FastifyInstance> {
   app.addHook('onRequest', async (req) => {
     req.log = app.log;
     (req as unknown as { startTime: number }).startTime = Date.now();
+    /*
+     * 进行中请求数：抓取端拿它算「有没有卡住」。
+     * 必须在 onRequest 加、在 onResponse 减，且**两边都要无条件执行**——
+     * 用 onResponse 而不是 onError，是因为 onError 之后仍会走 onResponse，
+     * 挂在两处会重复减，最后得到负数。
+     */
+    httpRequestsInFlight.inc();
   });
 
   app.addHook('onResponse', async (req, reply) => {
     const started = (req as unknown as { startTime?: number }).startTime ?? Date.now();
+    const durationMs = Date.now() - started;
+
     logger.info('http', {
       requestId: req.id,
       method: req.method,
-      url: req.url,
+      // 只记路径：query 里带取件通行证 / SSE 令牌，原始 URL 落日志等于凭证明文
+      url: safeUrl(req.url),
       status: reply.statusCode,
-      ms: Date.now() - started,
-      ip: req.ip,
+      ms: durationMs,
+      ip: clientIp(req) ?? req.ip,
+    });
+
+    httpRequestsInFlight.dec();
+
+    /*
+     * 指标不记 `/metrics` 自身。
+     *
+     * 理由不是「省一条样本」，而是自我指涉会毁掉图表的含义：
+     * 抓取频率一变，请求量曲线就跟着变，而那条曲线本来是用来
+     * 观察**用户流量**的。更糟的是抓取端在故障恢复时的重试风暴
+     * 会在图上表现为「流量突增」，让人误判成业务侧的问题。
+     */
+    if (req.url.startsWith('/metrics')) return;
+
+    observeHttpRequest({
+      method: req.method,
+      /*
+       * 用路由模板（`/api/transfers/:id`）而不是原始 URL。
+       * 原始 URL 里带接收码与任意路径，那是一个**由客户端控制**的标签值——
+       * 允许它进指标等于把内存和 Prometheus 的时序数一起交给扫描器。
+       * 未匹配路由时 Fastify 不给 routerPath，此时折叠成 unmatched。
+       */
+      route: req.routeOptions?.url ?? 'unmatched',
+      status: reply.statusCode,
+      durationMs,
     });
   });
 
@@ -119,19 +167,41 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   /* ── 路由 ── */
   await app.register(healthRoutes);
+  await app.register(metricsRoutes);
   await app.register(authRoutes);
+  await app.register(orgRoutes);
   await app.register(transferRoutes);
   await app.register(relayRoutes);
   await app.register(lanRoutes);
   await app.register(siteRoutes);
+  await app.register(clientReleaseRoutes);
   await app.register(adminRoutes);
   await app.register(realtimeRoutes);
   await app.register(signalingRoutes);
   /* ── B 组：同网设备列表 + 开放 API ── */
   await app.register(presenceRoutes);
+  await app.register(pushRoutes);
   await app.register(openApiRoutes);
 
   app.decorate('app.config', config);
+
+  /*
+   * 构建信息进指标：一次注册，之后不变。
+   *
+   * 放在 buildApp 而不是 index.ts，是为了让「起一个 app 就有完整指标」
+   * 对所有入口（生产、测试、脚本）都成立 —— 指标缺了 build_info
+   * 时，一张跨发版的曲线图就没法解释突变，而那种缺失只会在事后被发现。
+   *
+   * 这里取的是**配置意图**而不是运行时探测值：`config.persistence.driver`
+   * 就是「配了 DATABASE_URL 即 prisma」，与实际选中的仓储一致；
+   * 存储同理。真要探测需要 await，而那会把 buildApp 变成有副作用的初始化。
+   */
+  registerBuildInfo({
+    version: process.env.npm_package_version ?? '0.2.0',
+    env: config.env,
+    repositoryDriver: config.persistence.driver,
+    storageDriver: config.storage.driver,
+  });
 
   return app;
 }

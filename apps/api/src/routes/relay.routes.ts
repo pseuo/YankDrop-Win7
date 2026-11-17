@@ -16,6 +16,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { RELAY_CHUNK_SIZE, type RelayStatus } from '@yankdrop/shared';
 import { getRepos } from '../repositories/index.js';
+import type { TransferRecord } from '../repositories/types.js';
 import { getStorage } from '../storage/index.js';
 import { RelayService } from '../services/relay.service.js';
 import { TransferService, type ReceiveViewer } from '../services/transfer.service.js';
@@ -72,8 +73,17 @@ const ArchiveQuery = z.object({
 export async function relayRoutes(app: FastifyInstance) {
   const repos = await getRepos();
   const transfers = new TransferService(repos, getExpiryIndex(config.persistence.redisUrl));
-  const storage = await getStorage();
-  const relay = new RelayService(storage);
+
+  /**
+   * 按传输取存储实例。
+   *
+   * 为什么不能像旧版那样在路由注册时冻结一个实例：后台可以运行时切换存储，
+   * 而每条传输在建单时已盖上「分片所在存储」的快照（storageRef）。
+   * 上传 / 下载 / 清理必须按**这条传输自己的快照**路由——
+   * 不然切换那一刻，所有没过期链接会突然 404。
+   */
+  const relayFor = async (record: TransferRecord): Promise<RelayService> =>
+    new RelayService(await getStorage(record.storageRef));
 
   /**
    * 取出传输并校验它确实走中转。
@@ -137,7 +147,7 @@ export async function relayRoutes(app: FastifyInstance) {
     await transfers.getByCode(code, viewer);
     const record = await repos.transfers.findByCode(code);
     if (!record) throw Errors.notFound('接收码无效或已失效');
-    return relay.status(record);
+    return (await relayFor(record)).status(record);
   });
 
   /* ── 上传单个分片（幂等）── */
@@ -165,7 +175,7 @@ export async function relayRoutes(app: FastifyInstance) {
       throw Errors.tooLarge(`单个分片不得超过 ${RELAY_CHUNK_SIZE} 字节`);
     }
 
-    const state = await relay.putPart(record, index, part, body);
+    const state = await (await relayFor(record)).putPart(record, index, part, body);
 
     // 首个分片到达时把状态推进到 transferring（只推进一次，允许重复调用）
     if (record.status === 'pending' || record.status === 'connecting') {
@@ -191,7 +201,7 @@ export async function relayRoutes(app: FastifyInstance) {
     const { record } = await loadRelayTransfer(code, { userId });
     if (record.senderId !== userId) throw Errors.forbidden('只有发送方可以结束上传');
 
-    const status = await relay.status(record);
+    const status = await (await relayFor(record)).status(record);
     if (!status.ready) {
       const missing = status.files
         .filter((f) => !f.completed)
@@ -222,6 +232,7 @@ export async function relayRoutes(app: FastifyInstance) {
     const meta = record.files[index];
     if (!meta) throw Errors.notFound('文件不存在');
 
+    const relay = await relayFor(record);
     const state = await relay.fileState(record, index);
     if (!state.completed) {
       throw Errors.conflict('文件还没传完，稍后再试');
@@ -290,6 +301,9 @@ export async function relayRoutes(app: FastifyInstance) {
       throw Errors.conflict('该传输为局域网直传，服务器上没有文件实体');
     }
     if (record.files.length === 0) throw Errors.notFound('这次传输没有文件');
+
+    // 一次请求里的齐片校验与流式下载必须落在同一个存储实例上（按这条传输的快照路由）
+    const relay = await relayFor(record);
 
     /**
      * 选择性下载（A6）：只打包勾中的那几个。
