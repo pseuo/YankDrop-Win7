@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ZodError, type ZodTypeAny, type z } from 'zod';
 import { Errors } from './errors.js';
+import { clientIp } from './client-ip.js';
 
 /**
  * 边界处统一校验：控制器只拿「已校验」的数据。
@@ -32,7 +33,8 @@ export function pickUserId(req: FastifyRequest): string {
 export function clientContext(req: FastifyRequest) {
   return {
     userAgent: req.headers['user-agent'] ?? null,
-    ip: req.ip ?? null,
+    // 与限流 / 局域网判定同一口径：trustProxy 时 req.ip 取 XFF 最左项（客户端可控）
+    ip: clientIp(req),
   };
 }
 

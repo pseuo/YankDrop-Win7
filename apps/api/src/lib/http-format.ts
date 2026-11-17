@@ -33,3 +33,16 @@ export function csvCell(value: string): string {
   }
   return text;
 }
+
+/**
+ * 请求 URL 的日志安全形式：只保留路径，**剥离整个 query**。
+ *
+ * 取件通行证（?pass=）、SSE 令牌（?token=）等短期凭证都走 query 传递——
+ * 原始 URL 进日志等于凭证明文落盘，而日志是「谁都能查」的第二份存储。
+ * 排障靠 requestId + 路由模板足够定位，query 里的业务参数在需要时
+ * 应当在应用层显式打（打之前自己判断要不要脱敏）。
+ */
+export function safeUrl(rawUrl: string): string {
+  const idx = rawUrl.indexOf('?');
+  return idx === -1 ? rawUrl : rawUrl.slice(0, idx);
+}

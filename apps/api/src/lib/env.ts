@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { resolve } from 'node:path';
+import { hostname } from 'node:os';
+import { randomBytes } from 'node:crypto';
 import { DEFAULT_RETENTION_HOURS, RETENTION_OPTION_HOURS } from '@yankdrop/shared';
 
 /**
@@ -50,10 +52,13 @@ const RawEnv = z.object({
     .optional()
     .transform((v) => (v === undefined ? undefined : v === 'true')),
 
-  JWT_ACCESS_SECRET: z
-    .string()
-    .min(32, 'JWT_ACCESS_SECRET 至少 32 个字符')
-    .default('dev-only-access-secret-please-override-me-32'),
+  /**
+   * JWT 签名密钥。**没有默认值**：
+   * - 生产环境未配置 → 启动即失败（见下方 isProd 校验）；
+   * - 开发/测试未配置 → 每次进程随机生成（重启即全部登出，但不给攻击者一个公开已知值）。
+   * 公开默认值等于让任何人都能伪造任意用户的令牌——认证体系整个失效。
+   */
+  JWT_ACCESS_SECRET: z.string().min(32, 'JWT_ACCESS_SECRET 至少 32 个字符').optional(),
   JWT_ACCESS_TTL: z.string().default('15m'),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(30),
 
@@ -150,6 +155,18 @@ const RawEnv = z.object({
   /** 单账号同时占用的中转总量上限（含所有未过期房间），0 表示不限制 */
   RELAY_MAX_USER_BYTES: z.coerce.number().int().nonnegative().default(20 * 1024 * 1024 * 1024),
 
+  /**
+   * 按 IP 的中转日额度（字节），0 = 关闭（默认）。
+   *
+   * 为什么默认关：办公室 NAT 出口后面是几十个正常人，
+   * 按 IP 收紧会让他们互相挤占。它是给「公网开放 + 匿名可用」的部署
+   * 补上「账号额度被批量注册绕过」时的最后一道闸——按出口 IP 收，
+   * 因为出口 IP 换不了。打开前先确认你们的网络形态。
+   */
+  IP_DAILY_RELAY_BYTES: z.coerce.number().int().nonnegative().default(0),
+  /** 组织空间的在途中转默认上限（字节），0 = 不设组织级上限 */
+  ORG_MAX_RELAY_BYTES: z.coerce.number().int().nonnegative().default(0),
+
   DATABASE_URL: z.string().url().optional(),
   REDIS_URL: z.string().url().optional(),
 
@@ -158,14 +175,23 @@ const RawEnv = z.object({
   STORAGE_DIR: z.string().default('.yankdrop-storage'),
   S3_ENDPOINT: z.string().url().optional(),
   S3_BUCKET: z.string().optional(),
-  S3_REGION: z.string().default('us-east-1'),
+  /**
+   * 对象存储供应商：amazon（亚马逊 S3）/ aliyun-oss（阿里云 OSS）/ tencent-cos（腾讯云 COS）/
+   * qiniu（七牛 Kodo）/ s3-compatible（标准 S3 协议，MinIO 等自建后端）。
+   * 留空时按 S3_ENDPOINT 域名自动识别（aliyuncs.com / myqcloud.com / qiniucs.com / amazonaws.com）。
+   */
+  S3_PROVIDER: z
+    .enum(['amazon', 'aliyun-oss', 'tencent-cos', 'qiniu', 's3-compatible'])
+    .optional(),
+  /** 云供应商可省略：预设按 region 拼 endpoint，缺省值由 resolveS3Provider 决定 */
+  S3_REGION: z.string().optional(),
   S3_ACCESS_KEY: z.string().optional(),
   S3_SECRET_KEY: z.string().optional(),
-  /** MinIO 等自建对象存储需要 path-style 寻址 */
+  /** 寻址方式：true=路径式，false=虚拟主机式；留空时云上默认虚拟主机式、自建默认路径式 */
   S3_FORCE_PATH_STYLE: z
     .enum(['true', 'false'])
-    .default('true')
-    .transform((v) => v === 'true'),
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
 
   /** 注册/登录限流：生产默认严格，本地联调可放宽，避免测试互相挤掉 */
   AUTH_RATE_LIMIT_PER_MIN: z.coerce.number().int().positive().default(10),
@@ -227,6 +253,19 @@ const RawEnv = z.object({
   SMTP_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000),
 
   /**
+   * Web Push 的 VAPID 密钥对（Voluntary Application Server Identification）。
+   *
+   * 三件必须同时配置，否则整条推送通道关闭（与邮件通道同样的「配一半」陷阱）：
+   * - PUBLIC / PRIVATE 是一对 ECDSA P-256 密钥，用 `npx web-push generate-vapid-keys` 生成
+   * - SUBJECT 是 contact（mailto: 或 https:），推送服务用它联系站点管理员
+   *
+   * 私钥只留在服务端；公钥由 /api/push/vapid-public 下发给前端做订阅。
+   */
+  VAPID_PUBLIC_KEY: z.string().optional(),
+  VAPID_PRIVATE_KEY: z.string().optional(),
+  VAPID_SUBJECT: z.string().default('mailto:admin@yankdrop.local'),
+
+  /**
    * 中转成本告警阈值（O3）。
    *
    * 0 = 关闭该项告警。之所以允许关：
@@ -238,6 +277,20 @@ const RawEnv = z.object({
   RELAY_WARN_USER_BYTES: z.coerce.number().int().nonnegative().default(0),
   /** 告警邮件收件人（多个用逗号分隔）。留空时告警只记日志不发信 */
   ALERT_EMAIL_TO: z.string().default(''),
+
+  /**
+   * 用量周报总开关。
+   *
+   * 默认开：周报的价值随使用量增长，而它只在「周一 9 点后」的第一轮巡检里跑，
+   * 且只发给有活动的人（零活动不发）。默认关会让这个功能永远等于不存在。
+   *
+   * 关掉它 = 一个**部署级**的决定（比如「我们有自己的报表系统」），
+   * 与用户自己的订阅开关是两层：这里关了，用户在设置页开了也收不到。
+   */
+  WEEKLY_DIGEST_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
 
   /**
    * 注册策略：是否要求邀请码。
@@ -263,6 +316,92 @@ const RawEnv = z.object({
    * 默认 internal——不知情时保守，不把内网工具直接当公网服务开放。
    */
   SITE_MODE: z.enum(['internal', 'public']).default('internal'),
+
+  /**
+   * 桌面客户端更新通道：只读元数据（版本号 / 下载链接 / 更新说明）。
+   *
+   * 这一组**只出不进**：客户端启动时主动 GET 一次，服务端从不接收
+   * 设备名、IP、对端、文件名或成功/失败计数。这样「纯局域网对传输零可见」
+   * 的承诺不被更新功能破坏——更新检查是拉取，不是遥测。
+   *
+   * 本轮明确不做遥测上报。将来若要数据，也只应上报版本号与成功/失败计数
+   * 这类元数据，且必须可一键关闭；一旦带上文件名 / IP / 对端，承诺就破了。
+   */
+  /** 当前最新客户端版本号（与 CLI/GUI 本地版本比对用） */
+  CLIENT_VERSION: z.string().default('0.4.0'),
+  /** 便携 zip 的外部下载地址。留空 = 下载页显示「请联系管理员获取安装包」 */
+  CLIENT_DOWNLOAD_URL: z.string().default(''),
+  /**
+   * 下载页地址（二维码指向它，而不是 zip 本身）。
+   * 指向页面而非文件，链接可长期有效、zip 更新不必重发二维码。
+   * 留空时回退到 PUBLIC_ORIGIN + /download。
+   */
+  CLIENT_DOWNLOAD_PAGE_URL: z.string().default(''),
+  /** 更新说明（纯文本，可多行） */
+  CLIENT_RELEASE_NOTES: z.string().default(''),
+  /** 发布日期（ISO 字符串），留空则接口不返回具体日期 */
+  CLIENT_RELEASED_AT: z.string().default(''),
+  /**
+   * 安装包 zip 的 sha256 摘要（64 位十六进制，小写）。
+   *
+   * 客户端自动更新对它是**强制校验**：缺摘要时拒绝自动替换（防中间人投毒 RCE）。
+   * 换了安装包必须同步更新这一项，否则所有客户端的「立即升级」都会失败——
+   * 这是显式的失败，好过一次静默的任意代码执行。
+   */
+  CLIENT_UPDATE_SHA256: z.string().default(''),
+
+  /**
+   * Prometheus 指标端点（/metrics）。
+   *
+   * 默认开启：关掉它等于让这套部署在外部监控里变成黑盒，
+   * 而「黑盒的事故」永远比「多开一个只读端点的攻击面」更贵。
+   * 需要彻底不暴露时再显式设 false（此时端点返回 404）。
+   */
+  METRICS_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+
+  /**
+   * 抓取令牌。**配了就强制要求**，没配则只允许私网 / 环回来源访问。
+   *
+   * 为什么不默认要求令牌：本地 docker compose 里的 Prometheus 抓
+   * `api:8787/metrics` 是内网地址，再让它管一份令牌只会让人把令牌写进
+   * compose 文件里——那比不加令牌更糟。公网域名下必须显式配它。
+   */
+  METRICS_TOKEN: z.string().min(8, 'METRICS_TOKEN 至少 8 位').optional(),
+
+  /**
+   * 实例标识。多副本时用于区分「这张图是哪台机器」。
+   * 缺省取 hostname——容器里就是容器 id 的短哈希，天然唯一。
+   */
+  INSTANCE_ID: z.string().optional(),
+
+  /**
+   * 第三方 SSO（OIDC 授权码模式，NEW-7）。
+   *
+   * 三项全部配置才启用：SSO_ISSUER（如 https://idp.corp.example/realms/main）、
+   * SSO_CLIENT_ID、SSO_CLIENT_SECRET。标准 OIDC Discovery（/.well-known/openid-configuration）
+   * 自动发现 authorize/token/userinfo 三个端点，Keycloak / Auth0 / 企业微信 / 钉钉等
+   * 兼容 OIDC 的 IdP 都可直接接。
+   *
+   * 安全语义：
+   * - 回调在服务端换 token、读 userinfo，**id_token 的签名校验由 userinfo 替代**
+   *   （userinfo 带着刚换到的 access_token，链路同样是 TLS）——这是 RFC 建议的
+   *   「code flow + userinfo」形态，避免在服务端维护 JWKS 缓存；
+   * - state 存内存、10 分钟 TTL、一次性（用后即删），防 CSRF；
+   * - SSO 首次登录**自动建账号**：走企业 IdP 意味着邮箱归属已经由 IdP 鉴定，
+   *   邀请码在这里没有意义（邀请码管的是「陌生人注册」，不是「自己人登录」）。
+   *   建出来的账号密码哈希是随机值——不能被密码登录，只能走 SSO。
+   */
+  /** 空串视同未配置（docker-compose 的可选变量会以空串落进来） */
+  SSO_ISSUER: z.preprocess((v) => (v === '' ? undefined : v), z.string().url().optional()),
+  SSO_CLIENT_ID: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
+  SSO_CLIENT_SECRET: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
+  /** 授权请求的 scope。email 必须有（准入口径按邮箱建账号） */
+  SSO_SCOPES: z.string().default('openid email profile'),
+  /** 登录页按钮文案（如「用公司账号登录」） */
+  SSO_DISPLAY_NAME: z.string().default('SSO 登录'),
 });
 
 const parsed = RawEnv.safeParse(process.env);
@@ -277,6 +416,44 @@ if (!parsed.success) {
 }
 
 const raw = parsed.data;
+
+/**
+ * JWT 密钥裁定（必须在任何使用它之前完成）。
+ *
+ * - 生产：未配置、过短、或是历史公开默认值 → 直接退出，绝不静默降级。
+ *   这是「漏配即可伪造任意令牌」的最后一道闸，不能靠部署文档自觉。
+ * - 非生产：未配置时用随机临时密钥——开发体验不受影响，
+ *   但进程里再也不存在一个写死在源码里的密钥。
+ */
+const DEV_JWT_SECRET_LEGACY = 'dev-only-access-secret-please-override-me-32';
+const jwtAccessSecret = (() => {
+  const provided = raw.JWT_ACCESS_SECRET?.trim();
+  if (raw.NODE_ENV === 'production') {
+    if (!provided) {
+      console.error(
+        '[config] 生产环境必须配置 JWT_ACCESS_SECRET（32 位以上随机串，如 openssl rand -base64 48）',
+      );
+      process.exit(1);
+    }
+    if (provided.length < 32) {
+      console.error('[config] JWT_ACCESS_SECRET 至少 32 个字符，当前长度不足');
+      process.exit(1);
+    }
+    if (provided === DEV_JWT_SECRET_LEGACY) {
+      console.error('[config] JWT_ACCESS_SECRET 是历史公开默认值，必须更换');
+      process.exit(1);
+    }
+    return provided;
+  }
+  if (!provided) {
+    const generated = randomBytes(48).toString('base64url');
+    console.warn(
+      '[config] 未配置 JWT_ACCESS_SECRET，已生成临时随机密钥（进程重启后全部登录态失效）',
+    );
+    return generated;
+  }
+  return provided;
+})();
 
 /**
  * 可选保留档位（升序去重）。
@@ -325,7 +502,7 @@ export const config = {
   },
 
   jwt: {
-    accessSecret: raw.JWT_ACCESS_SECRET,
+    accessSecret: jwtAccessSecret,
     accessTtl: raw.JWT_ACCESS_TTL,
     refreshTtlDays: raw.REFRESH_TOKEN_TTL_DAYS,
   },
@@ -367,6 +544,8 @@ export const config = {
     maxEntriesPerTransfer: raw.MAX_ENTRIES_PER_TRANSFER,
     authRateLimitPerMin: raw.AUTH_RATE_LIMIT_PER_MIN,
     globalRateLimitPerMin: raw.GLOBAL_RATE_LIMIT_PER_MIN,
+    /** 按 IP 的中转日额度（0 = 关闭） */
+    ipDailyRelayBytes: raw.IP_DAILY_RELAY_BYTES,
   },
 
   /** 中转配额：只管走服务器的那条路，同网直传不受影响 */
@@ -374,6 +553,14 @@ export const config = {
     maxFileSize: raw.RELAY_MAX_FILE_SIZE,
     maxRoomBytes: raw.RELAY_MAX_ROOM_BYTES,
     maxUserBytes: raw.RELAY_MAX_USER_BYTES,
+  },
+
+  /**
+   * 组织空间（团队传文件）。maxRelayBytes 是**新组织的默认值**——
+   * 单个组织可以在后台单独调整，这里只是「没人调过」时的兜底。
+   */
+  org: {
+    maxRelayBytes: raw.ORG_MAX_RELAY_BYTES,
   },
 
   /**
@@ -422,17 +609,21 @@ export const config = {
   },
 
   storage: {
-    // 显式配置优先；配置了 S3_ENDPOINT + S3_BUCKET 就自动走对象存储
+    // 显式配置优先；配置了 S3_BUCKET +（S3_ENDPOINT 或 S3_PROVIDER）就自动走对象存储
     driver:
       raw.STORAGE_DRIVER ??
-      (raw.S3_ENDPOINT && raw.S3_BUCKET ? ('s3' as const) : ('local' as const)),
+      (raw.S3_BUCKET && (raw.S3_ENDPOINT || raw.S3_PROVIDER)
+        ? ('s3' as const)
+        : ('local' as const)),
     dir: raw.STORAGE_DIR,
+    /** 显式供应商；留空时由 storage/index.ts 按 endpoint 域名推断 */
+    provider: raw.S3_PROVIDER ?? null,
     endpoint: raw.S3_ENDPOINT,
     bucket: raw.S3_BUCKET,
-    region: raw.S3_REGION,
+    region: raw.S3_REGION ?? null,
     accessKey: raw.S3_ACCESS_KEY,
     secretKey: raw.S3_SECRET_KEY,
-    forcePathStyle: raw.S3_FORCE_PATH_STYLE,
+    forcePathStyle: raw.S3_FORCE_PATH_STYLE ?? null,
   },
 
   /**
@@ -477,10 +668,65 @@ export const config = {
     inviteRequiredExplicit: raw.INVITE_REQUIRED ?? null,
   },
 
+  /** 用量周报（C 组） */
+  weeklyDigest: {
+    enabled: raw.WEEKLY_DIGEST_ENABLED,
+  },
+
+  /** Web Push 通道：公钥/私钥/subject 齐全才算启用 */
+  webPush: {
+    enabled: Boolean(raw.VAPID_PUBLIC_KEY && raw.VAPID_PRIVATE_KEY),
+    publicKey: raw.VAPID_PUBLIC_KEY ?? null,
+    privateKey: raw.VAPID_PRIVATE_KEY ?? null,
+    subject: raw.VAPID_SUBJECT,
+  },
+
   /** 站点运行模式的初始值（库中无记录时使用） */
   site: {
     mode: raw.SITE_MODE,
     inviteRequiredExplicit: raw.INVITE_REQUIRED ?? null,
+  },
+
+  /**
+   * 客户端更新通道的只读元数据。downloadPageUrl 由路由层回退拼接，
+   * 这里保留原始配置值；downloadUrl 为空即代表「尚无可控的托管地址」。
+   * 全部是运营手工维护的静态值，不含任何运行时/用户数据。
+   */
+  clientRelease: {
+    version: raw.CLIENT_VERSION.trim() || '0.4.0',
+    downloadUrl: raw.CLIENT_DOWNLOAD_URL.trim() || null,
+    downloadPageUrl: raw.CLIENT_DOWNLOAD_PAGE_URL.trim() || null,
+    notes: raw.CLIENT_RELEASE_NOTES.trim(),
+    releasedAt: raw.CLIENT_RELEASED_AT.trim() || null,
+    sha256: raw.CLIENT_UPDATE_SHA256.trim().toLowerCase() || null,
+  },
+
+  /**
+   * 指标端点与实例标识。
+   *
+   * `token === null` 表示「不做令牌校验，但只允许内网来源」——
+   * 这个默认行为写在 routes/metrics.routes.ts 里（它是访问策略，不是配置）。
+   */
+  metrics: {
+    enabled: raw.METRICS_ENABLED,
+    token: raw.METRICS_TOKEN ?? null,
+  },
+
+  instanceId: raw.INSTANCE_ID?.trim() || hostname(),
+
+  /**
+   * 第三方 SSO。三项齐了才启用；只配一半视为未启用（与 admin/mail 的「配一半」策略一致，
+   * 但这里连告警都不打——SSO 是显式配齐才会出现的功能，半配置说明正在接入中）。
+   */
+  sso: {
+    issuer: raw.SSO_ISSUER ?? null,
+    clientId: raw.SSO_CLIENT_ID ?? null,
+    clientSecret: raw.SSO_CLIENT_SECRET ?? null,
+    scopes: raw.SSO_SCOPES,
+    displayName: raw.SSO_DISPLAY_NAME,
+    get enabled(): boolean {
+      return Boolean(raw.SSO_ISSUER && raw.SSO_CLIENT_ID && raw.SSO_CLIENT_SECRET);
+    },
   },
 } as const;
 
@@ -507,5 +753,19 @@ if (Boolean(raw.SMTP_HOST) !== Boolean(raw.SMTP_FROM)) {
 if (config.isProd && config.mail.enabled && !config.mail.secure && config.mail.allowInsecure) {
   console.warn(
     '[config] 生产环境已允许明文 SMTP 投递（SMTP_ALLOW_INSECURE=true）——确认它只连内网 relay',
+  );
+}
+
+// VAPID 配一半等于「以为推送开了，其实一条都发不出去」
+if (Boolean(raw.VAPID_PUBLIC_KEY) !== Boolean(raw.VAPID_PRIVATE_KEY)) {
+  console.warn(
+    '[config] VAPID_PUBLIC_KEY 与 VAPID_PRIVATE_KEY 必须同时配置，当前 Web Push 通道关闭',
+  );
+}
+
+// 指名了存储供应商却没给桶：会静默回退本地磁盘，运维得知道这件事发生了
+if (raw.S3_PROVIDER && !raw.S3_BUCKET) {
+  console.warn(
+    '[config] 已配置 S3_PROVIDER 但缺 S3_BUCKET，中转存储回退本地磁盘（STORAGE_DIR）',
   );
 }

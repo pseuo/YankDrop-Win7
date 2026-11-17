@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
 import { AppError, isAppError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
+import { safeUrl } from './http-format.js';
 
 /**
  * 全局错误处理器：唯一把错误转成 HTTP 响应的地方。
@@ -17,7 +18,7 @@ export function registerErrorHandler(app: FastifyInstance) {
         path: i.path.join('.'),
         message: i.message,
       }));
-      logger.warn('validation failed', { requestId, path: req.url, details });
+      logger.warn('validation failed', { requestId, path: safeUrl(req.url), details });
       return reply.status(400).send({
         error: {
           code: 'VALIDATION_FAILED',
@@ -32,7 +33,7 @@ export function registerErrorHandler(app: FastifyInstance) {
       const level = error.status >= 500 ? 'error' : 'warn';
       logger[level]('request failed', {
         requestId,
-        path: req.url,
+        path: safeUrl(req.url),
         method: req.method,
         code: error.code,
         status: error.status,
@@ -77,7 +78,7 @@ export function registerErrorHandler(app: FastifyInstance) {
         pluginMessage ??
         (statusCode === 429 ? '请求过于频繁，请稍后再试' : '请求不合法');
 
-      logger.warn('client error', { requestId, path: req.url, status: statusCode, message });
+      logger.warn('client error', { requestId, path: safeUrl(req.url), status: statusCode, message });
 
       return reply.status(statusCode).send({
         error: {
@@ -97,7 +98,7 @@ export function registerErrorHandler(app: FastifyInstance) {
 
     logger.error('unhandled exception', {
       requestId,
-      path: req.url,
+      path: safeUrl(req.url),
       method: req.method,
       // 兜底序列化：兼容非 Error 对象，避免日志出现 [object Object]
       message: error instanceof Error ? error.message : safeStringify(error),

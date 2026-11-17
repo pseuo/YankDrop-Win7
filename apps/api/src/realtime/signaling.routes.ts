@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { verifyAccessToken } from '../services/token.service.js';
 import { getRepos } from '../repositories/index.js';
 import { LanService } from '../services/lan.service.js';
+import { clientIp } from '../lib/client-ip.js';
 import { logger } from '../lib/logger.js';
 
 const JoinMessage = z.object({
@@ -90,6 +91,12 @@ export async function signalingRoutes(app: FastifyInstance) {
 
     const handle = async (parsed: z.infer<typeof ClientMessage>) => {
       if (parsed.type === 'join') {
+        /**
+         * 房间记录先取：sender 的房主校验、定向链接准入、lanOnly 通行证
+         * 三条判定都要用它。接收码在拿到记录之前只是一个「待验证的钥匙」。
+         */
+        const record = await repos.transfers.findByCode(parsed.code).catch(() => null);
+
         // 发送方必须认人；接收方凭接收码进入即可（零安装）
         let userId = '';
         /**
@@ -112,6 +119,19 @@ export async function signalingRoutes(app: FastifyInstance) {
             return;
           }
           userId = claims.sub;
+          /**
+           * 发送方必须是这条记录的房主（**任何**房间，不只 lanOnly）。
+           *
+           * 只验「令牌有效」等于任何登录者都能拿一个接收码占住发送槽：
+           * 同角色重连会把真正的发送方踢掉（见下方 existing 分支），
+           * 随后注入的 offer/ICE 就是攻击者的——直传字节从这里流出。
+           * 记录不存在同样拒绝：没有记录就无法证明「这个码是你的房间」。
+           */
+          if (!record || record.senderId !== userId) {
+            send(socket, { type: 'error', message: '你不是这个房间的创建者' });
+            socket.close(4403, 'not-room-owner');
+            return;
+          }
         } else if (parsed.token) {
           // 接收方若已登录就顺便认一下，纯属加分项，失败不拦
           const claims = await verifyAccessToken(parsed.token).catch(() => null);
@@ -129,7 +149,6 @@ export async function signalingRoutes(app: FastifyInstance) {
          * 准入判定与 REST 完全同一口径（邮箱匹配 / 已绑定 / 发送方本人），
          * 这里只做「有没有资格站在这个房间里」这件事。
          */
-        const record = await repos.transfers.findByCode(parsed.code).catch(() => null);
         if (record?.recipientOnly && parsed.role === 'receiver') {
           const target = record.recipientEmail?.trim().toLowerCase();
           const actual = viewerEmail.trim().toLowerCase();
@@ -216,7 +235,7 @@ export async function signalingRoutes(app: FastifyInstance) {
           code: parsed.code,
           role: parsed.role,
           userId: userId || '(anonymous)',
-          ip: req.ip,
+          ip: clientIp(req),
         });
         return;
       }
