@@ -35,7 +35,8 @@ function keysInBlock(locale: string): Set<string> {
   // 从该 locale 块起点扫到下一个 locale 块或文件末尾的字典结束
   const rest = source.slice(start + marker.length);
   const keys = new Set<string>();
-  for (const m of rest.matchAll(/'([a-zA-Z][\w.]*)':\s*'/g)) keys.add(m[1]!);
+  // 值可能是单引号或双引号（英文文案含撇号时 prettier/手写都会换成双引号），两种都要认
+  for (const m of rest.matchAll(/'([a-zA-Z][\w.]*)':\s*['"]/g)) keys.add(m[1]!);
   return keys;
 }
 
@@ -87,7 +88,8 @@ function clientKeys(locale: 'zh' | 'en'): Set<string> {
     : clientI18n.indexOf('\n};', start);
   const block = clientI18n.slice(start, end < 0 ? undefined : end);
   const out = new Set<string>();
-  for (const m of block.matchAll(/'([a-zA-Z][\w.-]*)':\s*'/g)) out.add(m[1]!);
+  // 同上：双引号值（含撇号的英文文案）也要认
+  for (const m of block.matchAll(/'([a-zA-Z][\w.-]*)':\s*['"]/g)) out.add(m[1]!);
   return out;
 }
 
