@@ -61,3 +61,6 @@ apps/client/release/
 apps/client/yankdrop-gui.exe
 apps/client/cmd/yankdrop-gui/wails.syso
 apps/client/cmd/yankdrop-gui/build/windows/nsis/MicrosoftEdgeWebView2Setup.exe
+
+# ZCode 内部计划/工作目录（会话产物，不属于代码库）
+.zcode/
