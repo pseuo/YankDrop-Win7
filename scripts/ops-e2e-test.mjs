@@ -11,7 +11,15 @@
  *
  * 运行：先起 API（需要后台凭证），再
  *   ADMIN_EMAIL=... ADMIN_PASSWORD=... node scripts/ops-e2e-test.mjs
- */
+ *
+ * **必须让 API 以 SITE_MODE=public 启动**，否则举报/申诉相关的 6 项必然失败：
+ * 内部模式下 `availableTicketKinds()` 不接受「举报」这类票据（服务端 403），
+ * 于是「重复举报去重 / 后台能看到举报 / 处置举报」整条链都断了。
+ * 这不是被测代码的问题，而是这个测试**场景本身就是公网运营场景**。
+ *
+ *   cd apps/api && SITE_MODE=public API_PORT=8799 npm run dev
+ *   ADMIN_EMAIL=... ADMIN_PASSWORD=... npm run test:ops-e2e
+ *
 const B = process.env.BASE_URL ?? 'http://127.0.0.1:8799';
 const j = async (r) => {
   const t = await r.text();
