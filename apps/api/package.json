@@ -29,11 +29,13 @@
     "jose": "^6.2.17",
     "pg": "^8.23.1",
     "sanitize-html": "^2.18.2",
+    "web-push": "^3.6.7",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
     "@types/sanitize-html": "^2.16.2",
+    "@types/web-push": "^3.6.4",
     "@types/ws": "^8.18.2",
     "prisma": "^7.10.1",
     "tsx": "^4.23.15",
