@@ -1,0 +1,79 @@
+name: Client Release
+
+# 打 v* tag 时产出 Windows 便携包 + NSIS 安装包。
+# 签名需要仓库 secrets：
+#   WINDOWS_CERT_PFX      —— base64 编码的 .pfx 证书
+#   WINDOWS_CERT_PASSWORD —— 证书密码
+# 未配置这两个 secret 时，签名步骤自动跳过，仍产出未签名包（适用于自测/内测）。
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # 版本从 go.mod 读取，避免 CI 与 go.mod 的 go 指令脱节
+          go-version-file: apps/client/go.mod
+          cache-dependency-path: apps/client/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build frontend
+        working-directory: apps/client/frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Build GUI binary
+        working-directory: apps/client
+        run: |
+          go build -trimpath -ldflags "-s -w" -o dist/yankdrop-gui.exe ./cmd/yankdrop-gui
+          go build -trimpath -ldflags "-s -w" -o dist/yankdrop.exe ./cmd/yankdrop
+
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+      - name: Build NSIS installer
+        working-directory: apps/client
+        # 若 project.nsi 尚不能无人值守构建，这里失败会暴露出来，便于补齐脚本。
+        run: makensis /DVERSION=${{ github.ref_name }} cmd/yankdrop-gui/build/windows/nsis/project.nsi
+
+      - name: Sign binaries (optional)
+        if: ${{ env.WINDOWS_CERT_PFX != '' }}
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+          $signtool = "${env:ProgramFiles(x86)}\Windows Kits\10\bin\x64\signtool.exe"
+          Get-ChildItem apps/client/dist/*.exe | ForEach-Object {
+            & $signtool sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /tr http://timestamp.digicert.com /td sha256 /fd sha256 $_.FullName
+          }
+          Remove-Item $pfx
+
+      - name: Package portable zip
+        working-directory: apps/client
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'ydpkg'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item dist/yankdrop-gui.exe, dist/yankdrop.exe -Destination $stage
+          Copy-Item release/YankDrop-Windows-x64-v0.3.0/README.txt -Destination $stage -ErrorAction SilentlyContinue
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/YankDrop-Windows-x64-${{ github.ref_name }}.zip"
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            apps/client/dist/*.zip
+            apps/client/dist/*.exe

@@ -1,0 +1,75 @@
+name: Client CI
+
+# 客户端 Go 代码的持续集成：每次 PR / push 跑静态检查 + 单元测试 + 交叉编译。
+# 注意 -race 需要 CGO + gcc，Linux runner 自带 gcc，单独在 race job 里跑。
+
+on:
+  push:
+    paths:
+      - 'apps/client/**'
+      - '.github/workflows/client-ci.yml'
+  pull_request:
+    paths:
+      - 'apps/client/**'
+
+defaults:
+  run:
+    working-directory: apps/client
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # 版本从 go.mod 读取，避免 CI 与 go.mod 的 go 指令脱节（曾经 1.24 vs 1.26 必失败）
+          go-version-file: apps/client/go.mod
+          cache-dependency-path: apps/client/go.sum
+      - name: vet
+        run: go vet ./internal/... ./cmd/yankdrop ./cmd/yankdrop-gui
+      - name: unit tests (short)
+        run: go test -short ./internal/... ./cmd/yankdrop ./cmd/yankdrop-gui
+
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # 版本从 go.mod 读取，避免 CI 与 go.mod 的 go 指令脱节（曾经 1.24 vs 1.26 必失败）
+          go-version-file: apps/client/go.mod
+          cache-dependency-path: apps/client/go.sum
+      - name: race detector
+        # Linux runner 自带 gcc，CGO 可用；-short 跳过 mDNS 组播 / 大文件用例
+        run: CGO_ENABLED=1 go test -race -short -count=1 ./internal/...
+
+  cross-build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { goos: linux,   goarch: amd64 }
+          - { goos: linux,   goarch: arm64 }
+          - { goos: darwin,  goarch: amd64 }
+          - { goos: darwin,  goarch: arm64 }
+          - { goos: windows, goarch: amd64, ext: .exe }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # 版本从 go.mod 读取，避免 CI 与 go.mod 的 go 指令脱节（曾经 1.24 vs 1.26 必失败）
+          go-version-file: apps/client/go.mod
+          cache-dependency-path: apps/client/go.sum
+      - name: build ${{ matrix.goos }}/${{ matrix.goarch }}
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w" -o "dist/yankdrop-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./cmd/yankdrop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yankdrop-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: apps/client/dist/
