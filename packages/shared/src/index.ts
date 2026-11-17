@@ -1335,6 +1335,10 @@ export const AdminSystem = z.object({
   }),
   storage: z.object({
     driver: z.string(),
+    /** 对象存储供应商 id（local 为 null）：amazon / aliyun-oss / tencent-cos / qiniu / s3-compatible */
+    provider: z.string().nullable(),
+    /** 供应商中文名（local 为 null），健康卡直接展示 */
+    providerLabel: z.string().nullable(),
     ready: z.boolean(),
     detail: z.string().nullable(),
   }),
@@ -1828,6 +1832,116 @@ export const UpdateSiteSettingsInput = z.object({
 });
 export type UpdateSiteSettingsInput = z.infer<typeof UpdateSiteSettingsInput>;
 
+/* ── 中转存储的后台配置 ─────────────────────────────── */
+
+/** 对象存储供应商。s3-compatible = 标准 S3 协议（MinIO / Ceph 等自建后端） */
+export const StorageProviderId = z.enum([
+  'amazon',
+  'aliyun-oss',
+  'tencent-cos',
+  'qiniu',
+  's3-compatible',
+]);
+export type StorageProviderId = z.infer<typeof StorageProviderId>;
+
+export const STORAGE_PROVIDER_LABEL: Record<StorageProviderId, string> = {
+  amazon: '亚马逊 S3',
+  'aliyun-oss': '阿里云 OSS',
+  'tencent-cos': '腾讯云 COS',
+  qiniu: '七牛 Kodo',
+  's3-compatible': 'S3 兼容存储',
+};
+
+/**
+ * 一条中转分片所在存储的「无密钥快照」。
+ *
+ * 建单时盖在 Transfer 上（storageRef）：之后后台切换存储，这条传输的
+ * 上传 / 续传 / 下载 / 过期清理仍按快照路由到原存储，不会因为切换而失联。
+ * 快照**永不携带密钥**——密钥按快照去「当前已知的存储配置」里匹配；
+ * 匹配不上时给出明确报错，而不是静默 404。
+ */
+export const StorageRefSnapshot = z.object({
+  driver: z.enum(['local', 's3']),
+  provider: StorageProviderId.nullable().default(null),
+  endpoint: z.string().nullable().default(null),
+  bucket: z.string().nullable().default(null),
+  region: z.string().nullable().default(null),
+  forcePathStyle: z.boolean().nullable().default(null),
+});
+export type StorageRefSnapshot = z.infer<typeof StorageRefSnapshot>;
+
+/**
+ * 后台「对象存储」页的配置记录。
+ *
+ * `secretKey` **永不回显**（读取时只给 hasSecret 布尔）；
+ * 更新时省略字段 = 保持不变，这由 UpdateStorageSettingInput 的可选性表达。
+ * `source` 不落库：它是「当前生效的是后台配置还是部署配置」的推导值。
+ */
+export const AdminStorageSetting = z.object({
+  driver: z.enum(['local', 's3']),
+  provider: StorageProviderId.nullable(),
+  endpoint: z.string().nullable(),
+  bucket: z.string().nullable(),
+  region: z.string().nullable(),
+  /** 是否已配置 AccessKey（值本身不回显） */
+  hasAccessKey: z.boolean(),
+  /** 是否已配置 SecretKey（值本身不回显） */
+  hasSecretKey: z.boolean(),
+  forcePathStyle: z.boolean().nullable(),
+  updatedAt: z.string(),
+  updatedBy: z.string().nullable(),
+  /** 当前生效配置的来源：backend = 后台已保存并生效；env = 跟随部署环境变量 */
+  source: z.enum(['backend', 'env']),
+});
+export type AdminStorageSetting = z.infer<typeof AdminStorageSetting>;
+
+/** 后台「对象存储」页的完整视图：后台保存的配置 + 当前实际生效的是哪一套 */
+export const AdminStorageView = z.object({
+  /** 后台保存的配置；null = 后台没设置过（当前生效 = 部署配置） */
+  saved: AdminStorageSetting.nullable(),
+  /** 当前生效的存储（快照形态，无密钥） */
+  active: StorageRefSnapshot.extend({
+    source: z.enum(['backend', 'env']),
+    /** 供应商中文名（local 为「服务器本地磁盘」），健康卡直接展示 */
+    providerLabel: z.string().nullable(),
+  }),
+});
+export type AdminStorageView = z.infer<typeof AdminStorageView>;
+
+/**
+ * 后台保存存储配置的入参。全部可选：
+ * - 省略 = 这次不动它（尤其密钥：改别的字段不会把密钥清掉）
+ * - driver='local' 表示「回到服务器本地磁盘」，其余云字段忽略
+ * - driver='s3' 时 bucket 必须有值（含沿用已保存的），云供应商可只给
+ *   region（endpoint 按预设推导）——完整性校验在服务层做，那里才拿得到合并后的配置
+ */
+export const UpdateStorageSettingInput = z.object({
+  driver: z.enum(['local', 's3']).optional(),
+  provider: StorageProviderId.nullable().optional(),
+  endpoint: z.string().url().nullable().optional(),
+  bucket: z.string().min(1).max(255).nullable().optional(),
+  region: z.string().max(64).nullable().optional(),
+  accessKey: z.string().max(256).nullable().optional(),
+  secretKey: z.string().max(256).nullable().optional(),
+  forcePathStyle: z.boolean().nullable().optional(),
+});
+export type UpdateStorageSettingInput = z.infer<typeof UpdateStorageSettingInput>;
+
+/** 测试连接的入参：与保存入参同形，但不落库——先验证再保存 */
+export const TestStorageSettingInput = UpdateStorageSettingInput;
+export type TestStorageSettingInput = z.infer<typeof TestStorageSettingInput>;
+
+/** 测试连接的结果 */
+export const StorageTestResult = z.object({
+  ok: z.boolean(),
+  /** 失败时的人类可读原因（含供应商名与端点，便于定位是哪家的配置错了） */
+  detail: z.string().nullable(),
+  /** 测试时实际使用的寻址方式 / 推导出的 endpoint（成功时回显给运维确认） */
+  resolvedEndpoint: z.string().nullable(),
+  resolvedRegion: z.string().nullable(),
+});
+export type StorageTestResult = z.infer<typeof StorageTestResult>;
+
 /**
  * 通道能力探测（匿名可读）。
  *
@@ -1852,8 +1966,40 @@ export const ChannelCapabilities = z.object({
   defaultRetentionHours: z.number().int().positive().default(DEFAULT_RETENTION_HOURS),
   /** 续约一次固定加多少小时 */
   renewalHours: z.number().int().positive().default(RENEWAL_HOURS),
+  /** 第三方 SSO（OIDC）是否已启用。登录页据此显示「SSO 登录」按钮 */
+  ssoEnabled: z.boolean().default(false),
+  /** SSO 按钮文案（运维可配，如「用公司账号登录」）；未启用时为空 */
+  ssoDisplayName: z.string().default(''),
 });
 export type ChannelCapabilities = z.infer<typeof ChannelCapabilities>;
+
+/* ─────────────── 桌面客户端更新通道 ─────────────── */
+
+/**
+ * 最新客户端版本元数据（匿名可读、纯拉取）。
+ *
+ * 这是「更新通道」的全部数据：版本号 + 下载链接 + 更新说明。
+ * 刻意**没有**任何客户端上报字段——没有设备名、IP、对端、文件名、
+ * 成功/失败计数。客户端装机后主动 GET 一次这个接口即可判断要不要提示更新；
+ * 服务端从头到尾不知道谁来看过，更不知道谁传过什么。
+ * 「纯局域网对传输零可见」这条承诺因此不被更新功能破坏。
+ */
+export const ClientRelease = z.object({
+  /** 最新版本号（与本地版本比大小决定提示） */
+  version: z.string().min(1),
+  /** 便携 zip 的外部下载地址；null = 运营尚未配置托管，页面提示「联系管理员」 */
+  downloadUrl: z.string().nullable(),
+  /** 下载页地址（二维码指向它而非 zip，链接可长期有效）；null = 未配置 */
+  downloadPageUrl: z.string().nullable(),
+  /** 更新说明（纯文本） */
+  notes: z.string(),
+  /** 发布日期 ISO 字符串；null = 未提供 */
+  releasedAt: z.string().nullable(),
+});
+export type ClientRelease = z.infer<typeof ClientRelease>;
+
+/** 桌面客户端当前版本（与 CLI/GUI 本地版本常量保持同步） */
+export const CLIENT_APP_VERSION = '0.4.0';
 
 /* ─────────────── 首页公告 / 广告位 ─────────────── */
 
@@ -2180,3 +2326,262 @@ export const OpenApiWhoAmI = z.object({
   expiresAt: z.string().nullable(),
 });
 export type OpenApiWhoAmI = z.infer<typeof OpenApiWhoAmI>;
+
+/* ─────────────── 用量周报（C 组）─────────────── */
+
+/**
+ * 周报的统计口径。
+ *
+ * 为什么周报只讲「发送方视角」：
+ * 收到的东西不需要提醒（对方已经拿到手了），而「我这周发了多少、有没有人取」
+ * 是唯一值得每周重复一遍的信息。收件方向的数据在传输记录页随时能查。
+ *
+ * 为什么全部按**自然周**（周一 00:00 UTC 起算）：按「最近 7 天」滚动的报表
+ * 会让每周同一封邮件里的数字重叠一天，同一件事在两个尺度上永远对不上。
+ */
+export interface WeeklyUsage {
+  /** 统计窗口起止（ISO）。左闭右开 */
+  from: string;
+  to: string;
+  /** 本周新建的传输数（文件 + 文本） */
+  created: number;
+  /** 其中成功完成的 */
+  completed: number;
+  /** 其中失败的（含打洞失败且降级失败） */
+  failed: number;
+  /** 走中转的字节数（这是唯一花服务器钱的部分） */
+  relayBytes: number;
+  /** 走直传的声称字节数（不过服务器） */
+  directBytes: number;
+  /**
+   * 取件率的分母：本周**完成**的传输条数。
+   *
+   * 为什么分子分母都下发而不是给一个比例：比率交给前端算，
+   * 就会变成「这个页面 63%、那个页面 62.4%」——分母算不算失败、
+   * 算不算已取消，每处都会各答一次。原始数交付，比率只在一处算。
+   */
+  completedForPickup: number;
+  /** 上述里面已被取件的条数（取件率的分子） */
+  pickedUp: number;
+  /** 本周最活跃的收件人（按次数降序，最多 3 个） */
+  topRecipients: Array<{ email: string; count: number }>;
+}
+
+/** 周报订阅状态（设置页展示 + 后台可读） */
+export const WeeklyDigestPref = z.object({
+  /** 是否订阅。默认开启——周报是「用得越多越有用」的东西，默认关等于没人会打开 */
+  enabled: z.boolean(),
+  /** 上次成功发出的时刻；null = 从未发过 */
+  lastSentAt: z.string().nullable(),
+});
+export type WeeklyDigestPref = z.infer<typeof WeeklyDigestPref>;
+
+export const UpdateWeeklyDigestInput = z.object({
+  enabled: z.boolean(),
+});
+export type UpdateWeeklyDigestInput = z.infer<typeof UpdateWeeklyDigestInput>;
+
+/**
+ * 周报发送星期与小时。
+ *
+ * 周一早上 9 点（服务端本地时区）：上一周刚结束，人对「上周我干了什么」
+ * 还有记忆；周五下午发等于让人在赶进度时读报表，结果一定是略过。
+ */
+export const WEEKLY_DIGEST_WEEKDAY = 1;
+export const WEEKLY_DIGEST_HOUR = 9;
+
+/* ─────────────── 审计日志外送 / webhook（C 组）─────────────── */
+
+/**
+ * 可外送的审计事件类型。
+ *
+ * **只有六种，且都是「已经发生的事实」**。不做「传输中」这类高频事件：
+ * webhook 的使用者是企业客户的 SIEM，它要的是可追溯的关键节点，
+ * 而不是把每一次分片上传都复制一份过去（那是日志平台该干的事）。
+ */
+export const AuditEventType = z.enum([
+  'transfer.created',
+  'transfer.completed',
+  'transfer.failed',
+  'transfer.downloaded',
+  'transfer.deleted',
+  'report.resolved',
+  'org.created',
+  'org.member.added',
+  'org.member.removed',
+  'org.deleted',
+]);
+export type AuditEventType = z.infer<typeof AuditEventType>;
+
+export const AUDIT_EVENT_LABEL: Record<AuditEventType, string> = {
+  'transfer.created': '传输已创建',
+  'transfer.completed': '传输已完成',
+  'transfer.failed': '传输失败',
+  'transfer.downloaded': '文件被取件',
+  'transfer.deleted': '传输被撤回或销毁',
+  'report.resolved': '举报已处置',
+  'org.created': '组织空间已创建',
+  'org.member.added': '组织成员已加入',
+  'org.member.removed': '组织成员已移除',
+  'org.deleted': '组织空间已删除',
+};
+
+/**
+ * 事件信封。
+ *
+ * 三条设计约束，全部是为了「接收方能安全地把它当成事实使用」：
+ *
+ * 1. **`id` 是投递幂等键**，不是事件 id。同一个事件重投时 id 不变，
+ *    接收方据此去重——网络重试必然带来重复，不给幂等键等于把去重推给每个接收方。
+ * 2. **`occurredAt` 是事件发生时刻**，不是投递时刻。重试的邮件里时间是原时刻。
+ * 3. **payload 已经脱敏**。详见 `AuditPayload`：不含文件名、不含令牌、不含 IP 全量。
+ */
+export const AuditEvent = z.object({
+  id: z.string(),
+  type: AuditEventType,
+  occurredAt: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+});
+export type AuditEvent = z.infer<typeof AuditEvent>;
+
+/**
+ * 脱敏口径（写在契约里，而不是交给每个发送点自觉）。
+ *
+ * 这几条是「企业客户最常问、也最容易做错」的部分：
+ * - **文件名不外送**：它经常就是敏感内容本身（「2026 裁员名单.xlsx」）。
+ *   只给个数与总字节。
+ * - **邮箱只给域**：`a***@corp.com`。SIEM 需要的是「谁和谁在同一个域内传东西」，
+ *   不需要知道具体是谁——而具体是谁一旦出境，就再也收不回来了。
+ * - **IP 不外送**：既是最容易被当成个人信息的一项，也是接收方已经有的一项
+ *   （它自己就在网络边界上，看得见来源）。
+ * - **receiveCode 只在创建事件里给**：它是取件凭证，放进 webhook 等于把链接
+ *   复制到第三方系统。其余事件用 `transferId` 关联，那个不可用于取件。
+ */
+export const AUDIT_MASK_NOTE =
+  '邮箱已脱敏为「前两字符***@域」；文件名与来源 IP 不外送；接收码仅在创建事件中出现';
+
+export const AuditWebhookInput = z.object({
+  /** 展示名，如「SIEM 生产环境」 */
+  name: z.string().trim().min(1, '请起个名字').max(48),
+  /** 投递地址。必须是 https（除 localhost，供自建测试） */
+  url: z.string().url('请填完整地址'),
+  /** 订阅哪些事件。空数组 = 不投递任何事件（与「全部」区分开） */
+  events: z.array(AuditEventType).max(AuditEventType.options.length),
+  /** 是否启用 */
+  enabled: z.boolean().default(true),
+});
+export type AuditWebhookInput = z.infer<typeof AuditWebhookInput>;
+
+export const AuditWebhookPatch = AuditWebhookInput.partial();
+export type AuditWebhookPatch = z.infer<typeof AuditWebhookPatch>;
+
+/** webhook 的公开视图。**绝不包含 secret**：明文只在创建时出现一次 */
+export const AuditWebhook = z.object({
+  id: z.string(),
+  name: z.string(),
+  url: z.string(),
+  events: z.array(AuditEventType),
+  enabled: z.boolean(),
+  /** 明文片段（whsec_a1b2…），用于辨认「这是哪一条」 */
+  secretHint: z.string(),
+  createdAt: z.string(),
+  /** 最近一次投递结果摘要，供后台一眼看出「这条还通不通」 */
+  lastDeliveryAt: z.string().nullable(),
+  lastDeliveryOk: z.boolean().nullable(),
+  lastDeliveryError: z.string().nullable(),
+});
+export type AuditWebhook = z.infer<typeof AuditWebhook>;
+
+export const CreatedAuditWebhook = z.object({
+  webhook: AuditWebhook,
+  /** 签名密钥明文。**只在这里出现一次**，用于接收方验签 */
+  secret: z.string(),
+});
+export type CreatedAuditWebhook = z.infer<typeof CreatedAuditWebhook>;
+
+/** 投递记录（后台排障用） */
+export const AuditDelivery = z.object({
+  id: z.string(),
+  webhookId: z.string(),
+  eventId: z.string(),
+  eventType: AuditEventType,
+  status: z.enum(['pending', 'delivered', 'failed', 'dead']),
+  attempts: z.number().int(),
+  /** HTTP 状态码；网络层失败时为 null */
+  responseStatus: z.number().int().nullable(),
+  /** 失败原因（已截断）。成功时为 null */
+  error: z.string().nullable(),
+  createdAt: z.string(),
+  lastAttemptAt: z.string().nullable(),
+});
+export type AuditDelivery = z.infer<typeof AuditDelivery>;
+
+export const AuditDeliveryPage = z.object({
+  rows: z.array(AuditDelivery),
+  total: z.number().int(),
+});
+export type AuditDeliveryPage = z.infer<typeof AuditDeliveryPage>;
+
+/** 签名密钥前缀。便于接收方一眼认出「这串是什么」，也便于泄露扫描 */
+export const AUDIT_SECRET_PREFIX = 'whsec_';
+
+/** 签名头。接收方据此验签：HMAC-SHA256(secret, `${timestamp}.${rawBody}`) */
+export const AUDIT_SIGNATURE_HEADER = 'x-yankdrop-signature';
+export const AUDIT_TIMESTAMP_HEADER = 'x-yankdrop-timestamp';
+export const AUDIT_EVENT_HEADER = 'x-yankdrop-event';
+
+/** 重试策略：指数退避，最多 6 次（约 1 分钟 → 8 小时），之后进死信 */
+export const AUDIT_MAX_ATTEMPTS = 6;
+export function auditRetryDelayMs(attempt: number): number {
+  // 1min, 5min, 30min, 2h, 6h, 8h
+  const table = [60_000, 300_000, 1_800_000, 7_200_000, 21_600_000, 28_800_000];
+  return table[Math.min(Math.max(attempt, 1), table.length) - 1] ?? 28_800_000;
+}
+
+/** 单个 webhook 的投递超时。SIEM 侧处理慢是常态，但不该无限等 */
+export const AUDIT_DELIVERY_TIMEOUT_MS = 10_000;
+
+/* ── 组织空间（NEW-6：团队/部门级的传文件边界）── */
+
+/** 成员角色。库存 string，未知值读取时按 member 处理（与 reports.kind 同理） */
+export const ORG_ROLES = ['owner', 'member'] as const;
+export type OrgRole = (typeof ORG_ROLES)[number];
+
+/** 组织的完整视图（含成员者可见的一切）。没有秘密字段：组织没有「密钥」这种东西 */
+export const Org = z.object({
+  id: z.string(),
+  name: z.string(),
+  slug: z.string(),
+  /** 组织在途中转上限（字节）；null = 不设组织级上限 */
+  maxRelayBytes: z.number().nullable(),
+  createdAt: z.string(),
+});
+export type Org = z.infer<typeof Org>;
+
+/** 建空间入参。slug 可省略：省略时由服务端从 name 推导并去重 */
+export const CreateOrgInput = z.object({
+  name: z.string().trim().min(2, '空间名至少 2 个字符').max(48),
+  slug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9][a-z0-9-]{1,47}$/, '标识只能用小写字母、数字与中划线，2~48 位')
+    .optional(),
+});
+export type CreateOrgInput = z.infer<typeof CreateOrgInput>;
+
+/** 成员视图（owner 看到的名单）。邮箱与昵称用于「这个人是谁」的辨认 */
+export const OrgMember = z.object({
+  userId: z.string(),
+  email: z.string().nullable(),
+  displayName: z.string().nullable(),
+  role: z.string(),
+  createdAt: z.string(),
+});
+export type OrgMember = z.infer<typeof OrgMember>;
+
+/** 加成员入参：按邮箱邀请（收件人必须已是本站注册账号——组织空间不是注册通道） */
+export const AddOrgMemberInput = z.object({
+  email: z.string().trim().toLowerCase().email('请填一个邮箱'),
+});
+export type AddOrgMemberInput = z.infer<typeof AddOrgMemberInput>;
