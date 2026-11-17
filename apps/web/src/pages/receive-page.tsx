@@ -19,33 +19,26 @@ import {
 import {
   availableTicketKinds,
   blockedExtensionListText,
-  categoriesForKind,
   formatBytes,
   formatRelativeTime,
   formatRemaining,
   isBlockedFileName,
-  REPORT_CATEGORY_LABEL,
   type ReportKind,
-  type ReportTransferInput,
   type Transfer,
 } from '@yankdrop/shared';
 import { cn } from '@/lib/cn';
-import { useCapabilities, useIssueReceivePass, useReceiveGate, useReceiveInfo, useReportDownload, useReportTransfer, useReportVerify, useUnlockTransfer, transferKeys } from '@/hooks/use-transfers';
+import { useCapabilities, useIssueReceivePass, useReceiveGate, useReceiveInfo, useReportDownload, useReportVerify, transferKeys } from '@/hooks/use-transfers';
 import { useAuth } from '@/hooks/use-auth';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/separator';
-import { Input, Label, Textarea } from '@/components/ui/input';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { FileGlyph } from '@/components/dropzone';
+import { LockedGate } from '@/components/receive/locked-gate';
+import { TicketDialog } from '@/components/receive/ticket-dialog';
+import { SaveToDeviceHint } from '@/components/save-to-device-hint';
+import { useI18n } from '@/lib/i18n';
 import { receiveDirect } from '@/lib/direct';
 import { saveReceivedFiles, type ReceiveProgress } from '@/lib/direct/receiver';
 import { fetchRelayStatus, triggerRelayDownload, triggerRelayArchiveDownload } from '@/lib/relay-uploader';
@@ -59,6 +52,7 @@ import { toast } from 'sonner';
 export function ReceivePage() {
   const { code } = useParams<{ code: string }>();
   const navigate = useNavigate();
+  const { t } = useI18n();
   const { status } = useAuth();
   const [input, setInput] = useState('');
 
@@ -81,9 +75,9 @@ export function ReceivePage() {
           <span className="mx-auto grid h-11 w-11 place-items-center rounded-lg bg-pah-500/12 text-pah-300">
             <HardDriveDownload className="h-5 w-5" />
           </span>
-          <h1 className="display mt-4 text-2xl text-ink">输入接收码</h1>
+          <h1 className="display mt-4 text-2xl text-ink">{t('receive.enterCode')}</h1>
           <p className="mt-1.5 text-[13px] leading-relaxed text-ink-muted">
-            对方发你的链接里带着 8 位码，也可以直接贴在这里。
+            {t('receive.enterCodeHint')}
           </p>
 
           <form
@@ -91,7 +85,7 @@ export function ReceivePage() {
               e.preventDefault();
               const clean = input.trim().toLowerCase();
               if (clean.length < 4) {
-                toast.error('接收码太短了');
+                toast.error(t('receive.codeTooShort'));
                 return;
               }
               navigate(`/receive/${clean}`);
@@ -101,7 +95,7 @@ export function ReceivePage() {
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="例如 4k2m9xqz"
+              placeholder={t('receive.codePlaceholder')}
               autoFocus
               maxLength={32}
               className={cn(
@@ -112,7 +106,7 @@ export function ReceivePage() {
               )}
             />
             <Button type="submit" variant="pah" size="lg" block>
-              取件
+              {t('receive.pickup')}
             </Button>
           </form>
         </div>
@@ -149,12 +143,12 @@ export function ReceivePage() {
             <Lock className="h-5 w-5 text-warn" />
           </span>
           <h1 className="display mt-4 text-2xl text-ink">
-            {needLogin ? '这条链接要指定的人才能取' : '你不是这条链接的收件人'}
+            {needLogin ? t('receive.linkRestrictedTitle') : t('receive.notRecipientTitle')}
           </h1>
           <p className="mx-auto mt-2 max-w-sm text-[13px] leading-relaxed text-ink-muted">
             {needLogin
-              ? '发送方指定了收件人。用他填的那个邮箱登录（或注册一次）就能打开，文件一直都在。'
-              : '发送方把这条链接限定给了别人的邮箱。如果你觉得自己被搞错了，直接问他要一个普通链接。'}
+              ? t('receive.linkRestrictedDesc')
+              : t('receive.notRecipientDesc')}
           </p>
           <div className="mt-5 flex flex-col items-center gap-2 sm:flex-row sm:justify-center">
             {needLogin && (
@@ -165,12 +159,12 @@ export function ReceivePage() {
                 // 登录后回到同一条链接：不用他再点一次聊天记录里的地址
               >
                 <Link to={`/login?next=${encodeURIComponent(`/receive/${code}`)}`}>
-                  用指定邮箱登录
+                  {t('receive.loginAsRecipient')}
                 </Link>
               </Button>
             )}
             <Button asChild variant="secondary" size="md">
-              <a href="/receive">换个接收码</a>
+              <a href="/receive">{t('receive.tryAnotherCode')}</a>
             </Button>
           </div>
         </div>
@@ -182,13 +176,13 @@ export function ReceivePage() {
         <span className="mx-auto grid h-12 w-12 place-items-center rounded-xl border border-danger/25 bg-danger/10">
           <AlertTriangle className="h-5 w-5 text-danger" />
         </span>
-        <h1 className="display mt-4 text-2xl text-ink">这份已经没了</h1>
+        <h1 className="display mt-4 text-2xl text-ink">{t('receive.goneTitle')}</h1>
         <p className="mx-auto mt-2 max-w-xs text-[13px] leading-relaxed text-ink-muted">
-          {error instanceof Error ? error.message : '接收码无效或文件已过期销毁。'}
-          中转文件到保留期后自动销毁，连备份一起清掉。
+          {error instanceof Error ? error.message : t('receive.invalidCodeOrExpired')}
+          {t('receive.relayDestroyNote')}
         </p>
         <Button asChild variant="secondary" size="md" className="mt-5">
-          <a href="/receive">换个接收码</a>
+          <a href="/receive">{t('receive.tryAnotherCode')}</a>
         </Button>
       </div>
     );
@@ -205,80 +199,6 @@ export function ReceivePage() {
   }
 
   return <ReceiveDetail transfer={data} isLoggedIn={status === 'authenticated'} />;
-}
-
-/**
- * 提取码输入页（U6）。
- *
- * 刻意只显示 fileCount 与 totalBytes：让接收方判断「值不值得去问提取码」，
- * 又不泄露任何内容信息。这也是把 files 置空后仍然保留 fileCount 的原因。
- */
-function LockedGate({ transfer }: { transfer: Transfer }) {
-  const [pin, setPin] = useState('');
-  const unlock = useUnlockTransfer(transfer.code);
-
-  return (
-    <div className="mx-auto max-w-md py-12">
-      <div className="card-surface animate-yank-in rounded-xl p-7 text-center">
-        <span className="mx-auto grid h-11 w-11 place-items-center rounded-lg bg-warn/12 text-warn">
-          <Lock className="h-5 w-5" />
-        </span>
-        <h1 className="display mt-4 text-2xl text-ink">这条链接带锁</h1>
-        <p className="mt-1.5 text-[13px] leading-relaxed text-ink-muted">
-          发送方设了提取码。输入正确后才能看到文件名并下载。
-        </p>
-
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[12px] text-ink-faint">
-          <span className="tabular">{transfer.fileCount} 个文件</span>
-          <span>·</span>
-          <span className="tabular">{formatBytes(transfer.totalBytes)}</span>
-          {transfer.expiresAt && (
-            <>
-              <span>·</span>
-              <span className="inline-flex items-center gap-1 text-pah-300/80">
-                <Clock className="h-2.5 w-2.5" />
-                {formatRemaining(transfer.expiresAt)}
-              </span>
-            </>
-          )}
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const clean = pin.trim();
-            if (!clean) {
-              toast.error('请输入提取码');
-              return;
-            }
-            unlock.mutate(clean);
-          }}
-          className="mt-5 space-y-3"
-        >
-          <input
-            value={pin}
-            onChange={(e) => setPin(e.target.value)}
-            placeholder="输入提取码"
-            autoFocus
-            maxLength={12}
-            className={cn(
-              'h-14 w-full rounded-lg border border-line bg-canvas px-4 text-center',
-              'text-xl tracking-[0.2em] text-ink placeholder:tracking-normal placeholder:text-ink-faint',
-              'transition-colors hover:border-line-strong',
-              'focus:border-pah-500/50 focus:outline-none focus:ring-2 focus:ring-pah-500/15',
-            )}
-          />
-          <Button type="submit" variant="pah" size="lg" block loading={unlock.isPending}>
-            解锁
-          </Button>
-        </form>
-
-        <p className="mt-4 text-[11.5px] leading-relaxed text-ink-faint">
-          提取码由发送方另外告诉你。如果拿不到，直接问他要。
-        </p>
-      </div>
-    </div>
-  );
 }
 
 type DownloadStage =
@@ -311,6 +231,7 @@ const IDLE_VIEW: DownloadView = {
 };
 
 function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedIn: boolean }) {
+  const { t } = useI18n();
   /**
    * 传输模式是**可变的**，不能从 props 一次性算死。
    *
@@ -436,7 +357,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
       const pending = status.files
         .filter((f) => !f.completed)
         .map((f) => `${f.name}（${f.receivedParts.length}/${f.totalChunks}）`);
-      throw new Error(`发送方还在上传：${pending.join('、')}`);
+      throw new Error(t('receive.senderUploading', { names: pending.join('、') }));
     }
 
     /**
@@ -446,7 +367,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
      */
     const pass = await obtainPass(true);
 
-    setStage({ stage: 'transferring', message: '正在从中转拉取……' });
+    setStage({ stage: 'transferring', message: t('receive.relayFetching') });
 
     /**
      * 选择集（A6）决定打哪个下载口：
@@ -457,7 +378,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
     const selected = transfer.files.map((_, i) => i).filter((i) => picked.has(i));
 
     if (selected.length === 0) {
-      throw new Error('先勾上至少一个文件，或者点「全选」');
+      throw new Error(t('receive.pickFirstHint'));
     }
 
     if (selected.length === 1 && transfer.files.length > 1) {
@@ -470,7 +391,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
         ratio: 1,
         bytesDone: transfer.files[only]!.size,
         totalBytes: transfer.files[only]!.size,
-        message: '已开始下载选中的 1 个文件',
+        message: t('receive.startedSelectedOne'),
       });
       return;
     }
@@ -493,12 +414,12 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
         bytesDone: pickedBytes,
         totalBytes: pickedBytes,
         message: partial
-          ? `已开始下载选中的 ${selected.length} 个文件（zip）`
-          : '已开始下载打包文件（zip）',
+          ? t('receive.startedZipPicked', { count: selected.length })
+          : t('receive.startedZipAll'),
       });
       return;
     }
-  }, [transfer, obtainPass, picked, pickedBytes, setStage]);
+  }, [transfer, obtainPass, picked, pickedBytes, setStage, t]);
 
   /**
    * 直传失败后回查记录：发送方是不是已经改走中转了？
@@ -523,8 +444,8 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
     if (next.mode !== 'relay') return false;
 
     setMode('relay');
-    toast('对方改走服务器了', {
-      description: '直连没打通，文件已经在服务器上，这就从中转取。',
+    toast(t('receive.fallbackRelayTitle'), {
+      description: t('receive.fallbackRelayDesc'),
     });
 
     try {
@@ -533,7 +454,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
     } catch {
       return false;
     }
-  }, [qc, transfer.code, downloadViaRelay]);
+  }, [qc, transfer.code, downloadViaRelay, t]);
 
   /**
    * 直传：接收方必须先进信令房间，发送方才能发 offer。
@@ -548,7 +469,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
       ...IDLE_VIEW,
       stage: 'checking',
       totalBytes: transfer.totalBytes,
-      message: isLan ? '正在与对方建立直连……' : '正在检查文件是否就绪……',
+      message: isLan ? t('receive.directConnecting') : t('receive.checkingReady'),
     });
 
     /**
@@ -585,10 +506,10 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
               stage,
               message:
                 stage === 'signaling'
-                  ? '正在等发送方……'
+                  ? t('receive.waitingSender')
                   : stage === 'connecting'
-                    ? '正在打通点对点通道……'
-                    : '正在直传接收，不经过服务器',
+                    ? t('receive.p2pOpening')
+                    : t('receive.directReceiving'),
             });
           },
           onProgress: (p: ReceiveProgress) => {
@@ -600,8 +521,8 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
               bytesPerSecond: p.bytesPerSecond,
               currentFileName: p.currentFileName,
               message: p.verifying
-                ? '字节已收齐，正在逐文件核对 sha256……'
-                : '正在直传接收，不经过服务器',
+                ? t('receive.verifyingSha')
+                : t('receive.directReceiving'),
             });
           },
         });
@@ -644,7 +565,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
          */
         if (result.verify === 'failed') {
           const names = (result.mismatches ?? []).map((m) => m.name).join('、');
-          const msg = `sha256 与发送方不一致：${names || '部分文件'}。文件已保存但内容可能有损坏，建议让对方重传。`;
+          const msg = t('receive.shaMismatch', { names: names || t('receive.someFiles') });
           setView({
             ...IDLE_VIEW,
             stage: 'error',
@@ -653,7 +574,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
             totalBytes: result.totalBytes,
             message: msg,
           });
-          toast.error('校验没通过', { description: msg });
+          toast.error(t('receive.verifyFailed'), { description: msg });
           return;
         }
 
@@ -665,13 +586,14 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
           bytesDone: result.totalBytes,
           totalBytes: result.totalBytes,
           message: verified
-            ? '直传完成，sha256 已与发送方核对一致'
-            : '直传完成，文件已保存（本次未做校验）',
+            ? t('receive.directDoneVerified')
+            : t('receive.directDoneUnverified'),
         });
-        toast.success('文件已收到', {
-          description: `${result.files.length} 个文件 · ${formatBytes(result.totalBytes)}${
-            verified ? ' · 已校验' : ''
-          }`,
+        toast.success(t('receive.received'), {
+          description: `${t('receive.receivedDesc', {
+            count: result.files.length,
+            size: formatBytes(result.totalBytes),
+          })}${verified ? t('receive.verifiedTag') : ''}`,
         });
         return;
         } catch (directErr) {
@@ -691,21 +613,21 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
       await downloadViaRelay();
     } catch (err) {
       if (controller.signal.aborted) {
-        setView({ ...IDLE_VIEW, stage: 'idle', message: '已取消' });
+        setView({ ...IDLE_VIEW, stage: 'idle', message: t('receive.canceled') });
         return;
       }
-      const message = err instanceof Error ? err.message : '下载失败';
+      const message = err instanceof Error ? err.message : t('receive.downloadFailed');
       setView((v) => ({ ...v, stage: 'error', message }));
-      toast.error('没收成', { description: message });
+      toast.error(t('receive.receiveFailed'), { description: message });
     } finally {
       abortRef.current = null;
     }
-  }, [isLan, running, setStage, transfer, reportDownload, reportVerify, downloadViaRelay]);
+  }, [isLan, running, setStage, transfer, reportDownload, reportVerify, downloadViaRelay, t]);
 
   const cancel = () => {
     abortRef.current?.abort();
     abortRef.current = null;
-    setView({ ...IDLE_VIEW, stage: 'idle', message: '已取消' });
+    setView({ ...IDLE_VIEW, stage: 'idle', message: t('receive.canceled') });
   };
 
   const percent = Math.round(view.ratio * 100);
@@ -716,7 +638,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
       <header className="animate-yank-in">
         <div className="flex items-center gap-2">
           <Badge tone={isLan ? 'yank' : 'pah'} dot>
-            {isLan ? '局域网直传' : '服务器中转'}
+            {isLan ? t('receive.modeLan') : t('receive.modeRelay')}
           </Badge>
           {transfer.expiresAt && (
             <Badge tone="pah">
@@ -733,10 +655,10 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
            * 用户会以为页面加载坏了。三种情况分开，才能让标题回答「我现在看到的是什么」。
            */}
           {transfer.kind === 'text'
-            ? '有人给你甩了一段文本'
+            ? t('receive.textReceivedTitle')
             : transfer.files.length > 1
-              ? `${transfer.files.length} 个文件，一起拽过来`
-              : '有人给你拽了个文件'}
+              ? t('receive.multiFilesTitle', { count: transfer.files.length })
+              : t('receive.singleFileTitle')}
         </h1>
         <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ink-muted">
           {/**
@@ -744,12 +666,12 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
            * 改用「一段文本」这四个字，把重点还给内容本身。
            */}
           <span className="tabular">
-            {transfer.kind === 'text' ? '一段文本' : formatBytes(transfer.totalBytes)}
+            {transfer.kind === 'text' ? t('receive.textBadge') : formatBytes(transfer.totalBytes)}
           </span>
           <span className="text-ink-faint/50">·</span>
-          <span>来自 {transfer.counterpartLabel}</span>
+          <span>{t('receive.from', { name: transfer.counterpartLabel })}</span>
           <span className="text-ink-faint/50">·</span>
-          <span className="tabular text-ink-soft">接收码 {transfer.code}</span>
+          <span className="tabular text-ink-soft">{t('receive.codeDisplay', { code: transfer.code })}</span>
         </p>
       </header>
 
@@ -765,7 +687,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
        */}
       {transfer.note && (
         <div className="animate-slide-up relative rounded-xl border border-yank-400/25 bg-yank-400/[0.06] px-4 py-3">
-          <p className="eyebrow mb-1.5">对方的留言</p>
+          <p className="eyebrow mb-1.5">{t('receive.senderNote')}</p>
           <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-ink-soft">
             {transfer.note}
           </p>
@@ -779,11 +701,9 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
        * 让他知道为什么不该随便转发，也解释了为什么别人打不开。
        */}
       {transfer.recipientOnly && (
-        <p className="flex items-start gap-1.5 rounded-lg border border-line bg-white/[0.02] px-3 py-2 text-[11.5px] leading-relaxed text-ink-muted">
+        <p className="flex items-start gap-1.5 rounded-lg border border-line bg-wash px-3 py-2 text-[11.5px] leading-relaxed text-ink-muted">
           <Lock className="mt-px h-3 w-3 shrink-0 text-ink-faint" />
-          <span>
-            发送方把这条链接限定给了指定收件人，别人打开会看不到内容。转发出去没有用。
-          </span>
+          <span>{t('receive.recipientOnlyNote')}</span>
         </p>
       )}
 
@@ -810,7 +730,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line/60 bg-canvas-raised/40 px-4 py-2.5">
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted">
               <ShieldAlert className="h-3 w-3 shrink-0 text-ink-faint" />
-              这批文件有问题？
+              {t('receive.ticketPrompt')}
             </span>
             {ticketKinds.map((kind) => (
               <button
@@ -824,15 +744,15 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
                   'inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] transition-colors',
                   kind === 'report'
                     ? 'text-ink-faint hover:bg-danger/10 hover:text-danger'
-                    : 'text-ink-faint hover:bg-white/[0.06] hover:text-ink-soft',
+                    : 'text-ink-faint hover:bg-wash-strong hover:text-ink-soft',
                 )}
               >
                 <Flag className="h-3 w-3" />
                 {kind === 'report'
-                  ? '举报内容'
+                  ? t('receive.ticketReport')
                   : kind === 'feedback'
-                    ? '反馈问题'
-                    : '对处置申诉'}
+                    ? t('receive.ticketFeedback')
+                    : t('receive.ticketAppeal')}
               </button>
             ))}
           </div>
@@ -852,7 +772,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
                   type="checkbox"
                   checked={picked.has(i)}
                   onChange={() => togglePick(i)}
-                  aria-label={`选择 ${f.name}`}
+                  aria-label={t('receive.pickFile', { name: f.name })}
                   className="h-3.5 w-3.5 shrink-0 accent-yank-400"
                 />
               )}
@@ -877,14 +797,14 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
                     void obtainPass(true)
                       .then((pass) => triggerRelayDownload(transfer.code, i, f.name, pass))
                       .catch((err: unknown) =>
-                        toast.error('没收成', {
-                          description: err instanceof Error ? err.message : '通行证获取失败',
+                        toast.error(t('receive.receiveFailed'), {
+                          description: err instanceof Error ? err.message : t('receive.passFailed'),
                         }),
                       );
                   }}
                 >
                   <Download className="h-3 w-3" />
-                  单个
+                  {t('receive.single')}
                 </Button>
               )}
             </div>
@@ -896,12 +816,18 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
             {isLan ? (
               <>
                 <Radio className="h-3 w-3 shrink-0 text-yank-400" />
-                <span>直传不经过服务器，字节点对点流过，速度取决于你们之间的网络。</span>
+                <span>{t('receive.directFootnote')}</span>
               </>
             ) : (
               <>
                 <Globe2 className="h-3 w-3 shrink-0 text-pah-400" />
-                <span>经服务器中转，{formatRemaining(transfer.expiresAt)}连备份一起清掉。</span>
+                {/* 永久保存的中转没有过期时刻，formatRemaining 会退回「直传无期限」——
+                    对一条中转记录说「直传」是错话。按意图分两支说清楚 */}
+                <span>
+                  {transfer.permanent
+                    ? t('receive.relayPermanent')
+                    : t('receive.relayUntil', { remaining: formatRemaining(transfer.expiresAt) })}
+                </span>
               </>
             )}
           </div>
@@ -924,16 +850,16 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
                       }),
                     )
                     .catch((err: unknown) =>
-                      toast.error('打包没成功', {
-                        description: err instanceof Error ? err.message : '通行证获取失败',
+                      toast.error(t('receive.zipFailed'), {
+                        description: err instanceof Error ? err.message : t('receive.passFailed'),
                       }),
                     );
                 }}
               >
                 <Archive className="h-3 w-3" />
                 {picked.size === transfer.files.length
-                  ? '打包成一个 zip 下载'
-                  : `只打包选中的 ${picked.size} 个`}
+                  ? t('receive.zip')
+                  : t('receive.zipPicked', { count: picked.size })}
               </Button>
 
               {/* 全选 / 取消全选：文件多时逐个点太累，而这两件事都是高频 */}
@@ -942,7 +868,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
                 onClick={togglePickAll}
                 className="text-[11px] text-ink-faint underline-offset-2 transition-colors hover:text-ink-soft hover:underline"
               >
-                {allPicked ? '取消全选' : '全选'}
+                {allPicked ? t('receive.deselectAll') : t('receive.selectAll')}
               </button>
             </div>
           )}
@@ -964,7 +890,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
           {running ? (
             <>
               <RotateCw className="h-4 w-4 animate-spin" />
-              {view.stage === 'transferring' ? '正在接收……' : '正在连接……'}
+              {view.stage === 'transferring' ? t('receive.downloading') : t('receive.connecting')}
             </>
           ) : (
             <>
@@ -974,13 +900,14 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
                * 勾了 3 个却写「下载全部（120 MB）」，用户会以为自己的勾选没用——
                * 而这时候他已经准备点下去了。
                */}
-              {isLan
-                ? `下载全部（${formatBytes(transfer.totalBytes)}）`
-                : allPicked
-                  ? `下载全部（${formatBytes(transfer.totalBytes)}）`
-                  : picked.size === 0
-                    ? '先勾选要下载的文件'
-                    : `下载选中的 ${picked.size} 个（${formatBytes(pickedBytes)}）`}
+              {isLan || allPicked
+                ? t('receive.downloadAll', { size: formatBytes(transfer.totalBytes) })
+                : picked.size === 0
+                  ? t('receive.selectHint')
+                  : t('receive.downloadPicked', {
+                      count: picked.size,
+                      size: formatBytes(pickedBytes),
+                    })}
             </>
           )}
         </Button>
@@ -991,7 +918,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[12.5px] font-medium text-ink">
-                  {view.currentFileName || '准备中'}
+                  {view.currentFileName || t('receive.preparing')}
                 </p>
                 <p className="mt-0.5 text-[11.5px] text-ink-muted">{view.message}</p>
               </div>
@@ -1002,7 +929,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
                 className="shrink-0 text-ink-faint hover:text-danger"
               >
                 <X className="h-3.5 w-3.5" />
-                取消
+                {t('action.cancel')}
               </Button>
             </div>
             <div className="mt-2.5 space-y-1.5">
@@ -1034,14 +961,22 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
           <p className="text-center text-[11.5px] text-ok">{view.message}</p>
         )}
 
+        {/**
+         * 移动端收件闭环的最后一环：零安装用户点完下载后最关心「文件去哪了」。
+         * 桌面端组件内部返回 null，不会打扰；iOS/Android 按平台与文件类型给可操作指引。
+         */}
+        {view.stage === 'done' && transfer.kind === 'file' && (
+          <SaveToDeviceHint files={transfer.files} />
+        )}
+
         {!isLoggedIn && isLan && (
           <p className="text-center text-[11.5px] leading-relaxed text-ink-faint">
-            收文件不需要登录。想留下接收记录，登录一次就行。
+            {t('receive.loginHint')}
           </p>
         )}
         {!isLoggedIn && !isLan && (
           <p className="text-center text-[11.5px] leading-relaxed text-ink-faint">
-            收文件不需要登录。想留下接收记录，登录一次就行。
+            {t('receive.loginHint')}
           </p>
         )}
       </div>
@@ -1053,13 +988,14 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
           <div className="min-w-0">
             <p className="text-[12.5px] font-medium text-danger">
-              这批文件里有 {riskyFiles.length} 个可执行 / 脚本类文件
+              {t('receive.riskyFiles', { count: riskyFiles.length })}
             </p>
             <p className="mt-1 text-[11.5px] leading-relaxed text-ink-muted">
               {riskyFiles.map((f) => f.name).join('、')}
               <br />
-              新发起的传输已不允许这类文件（{blockedExtensionListText()}）。这份是存量记录，
-              如果来源不可信，请不要打开。
+              {t('receive.riskyBlockedNew', { exts: blockedExtensionListText() })}
+              <br />
+              {t('receive.riskyDontOpen')}
             </p>
           </div>
         </div>
@@ -1070,7 +1006,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" />
         <div className="min-w-0 flex-1">
           <p className="text-[12px] leading-relaxed text-ink-muted">
-            只下载你认得的人发来的文件。链接本身就是凭证，别转发给第三方。
+            {t('receive.safetyNote')}
           </p>
           {/**
            * 票据入口只在文件清单**没渲染**时补在这里。
@@ -1096,10 +1032,10 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
                 >
                   <Flag className="h-3 w-3" />
                   {kind === 'report'
-                    ? '举报这条内容'
+                    ? t('receive.ticketReportFull')
                     : kind === 'feedback'
-                      ? '下载出问题了'
-                      : '我对处置有异议'}
+                      ? t('receive.downloadIssue')
+                      : t('receive.ticketAppealFull')}
                 </button>
               ))}
             </div>
@@ -1138,6 +1074,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
  * 这时提示用户手动选中——`select-none` 不在这里用，正是为了让「选中复制」这条路永远可行。
  */
 function TextReceivePanel({ text, capturedAt }: { text: string | null; capturedAt: string }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
   /**
@@ -1147,7 +1084,7 @@ function TextReceivePanel({ text, capturedAt }: { text: string | null; capturedA
   if (text === null) {
     return (
       <div className="animate-slide-up rounded-xl border border-line bg-surface/40 px-4 py-6 text-center">
-        <p className="text-[12.5px] text-ink-muted">这段文本还没有解锁。</p>
+        <p className="text-[12.5px] text-ink-muted">{t('receive.textLocked')}</p>
       </div>
     );
   }
@@ -1158,8 +1095,8 @@ function TextReceivePanel({ text, capturedAt }: { text: string | null; capturedA
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      toast.error('复制失败', {
-        description: '浏览器限制了剪贴板访问（需要 HTTPS 或 localhost）。可以手动选中复制。',
+      toast.error(t('receive.copyFailed'), {
+        description: t('receive.copyFailedDesc'),
       });
     }
   };
@@ -1172,11 +1109,11 @@ function TextReceivePanel({ text, capturedAt }: { text: string | null; capturedA
       <div className="card-surface overflow-hidden rounded-xl">
         <div className="flex items-center justify-between gap-3 border-b border-line/60 px-4 py-2.5">
           <p className="text-[11.5px] text-ink-faint">
-            一段文本 · {text.length} 字 · {formatBytes(bytes)}
+            {t('receive.textMeta', { count: text.length, size: formatBytes(bytes) })}
           </p>
           <Button variant="ghost" size="sm" className="text-ink-soft hover:text-ink" onClick={() => void copy()}>
             {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-            {copied ? '已复制' : '复制'}
+            {copied ? t('action.copied') : t('action.copy')}
           </Button>
         </div>
         <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-[12.5px] leading-relaxed text-ink-soft">
@@ -1193,153 +1130,14 @@ function TextReceivePanel({ text, capturedAt }: { text: string | null; capturedA
           className="flex items-center justify-center gap-1.5 rounded-lg border border-yank-400/30 bg-yank-400/[0.06] px-3 py-2 text-[12px] text-yank-300 transition-colors hover:bg-yank-400/[0.1]"
         >
           <Globe2 className="h-3.5 w-3.5" />
-          打开这个链接
+          {t('receive.openLink')}
         </a>
       )}
 
       <p className="text-[11px] leading-relaxed text-ink-faint">
-        {formatRelativeTime(capturedAt)}发来。文本同样按保留期销毁，到期后这段字就没了。
+        {t('receive.textArrived', { time: formatRelativeTime(capturedAt) })}
       </p>
     </div>
   );
 }
 
-/**
- * 票据弹窗（举报 / 反馈 / 申诉共用）。
- * 不需要登录（举报人正是打开链接的外人），所以表单必须足够短：
- * 分类必填、说明选填。要求填一堆东西的入口，等于没有入口。
- *
- * 三个类型的差异只在「标题 + 分类选项」：
- * - 举报：内容违规 → 核实后下架
- * - 反馈：传输本身坏了 → 定位故障（不该下架任何东西）
- * - 申诉：发送方对被下架有异议 → 复议
- * 分类选项由 `categoriesForKind(kind)` 给出，与服务端校验用的是同一张表，
- * 因此不会出现「前端能选、后端拒收」这种最难排查的组合。
- */
-function TicketDialog({
-  code,
-  kind,
-  open,
-  onClose,
-}: {
-  code: string;
-  kind: ReportKind;
-  open: boolean;
-  onClose: () => void;
-}) {
-  const categories = categoriesForKind(kind);
-  const [category, setCategory] = useState<ReportTransferInput['category']>(categories[0] ?? 'other');
-  const [detail, setDetail] = useState('');
-  const [contactEmail, setContactEmail] = useState('');
-  const report = useReportTransfer(code, kind);
-
-  const close = () => {
-    setDetail('');
-    setContactEmail('');
-    setCategory(categories[0] ?? 'other');
-    onClose();
-  };
-
-  const submit = async () => {
-    try {
-      await report.mutateAsync({
-        kind,
-        category,
-        detail: detail.trim() || undefined,
-        contactEmail: contactEmail.trim() || undefined,
-      });
-      close();
-    } catch {
-      /* 错误提示已在 mutation 层处理 */
-    }
-  };
-
-  const copy =
-    kind === 'report'
-      ? {
-          title: '举报这条内容',
-          desc: '举报不需要登录。核实后我们会下架内容并处理发送方，你可以选择留一个邮箱接收结果。',
-          action: '提交举报',
-        }
-      : kind === 'feedback'
-        ? {
-            title: '反馈一个问题',
-            desc: '下载失败、文件损坏、内容对不上——这些不需要下架任何东西，告诉我们就好。留个邮箱可以收到处理进展。',
-            action: '提交反馈',
-          }
-        : {
-            title: '我对处置有异议',
-            desc: '这条传输被下架了，如果你认为处置有误，可以在这里申诉。我们会重新核对一次。',
-            action: '提交申诉',
-          };
-
-  return (
-    <Dialog open={open} onOpenChange={(v) => !v && close()}>
-      <DialogContent size="sm">
-        <DialogHeader>
-          <DialogTitle>{copy.title}</DialogTitle>
-          <DialogDescription>{copy.desc}</DialogDescription>
-        </DialogHeader>
-
-        <div className="space-y-3">
-          <div className="space-y-1.5">
-            <Label>{kind === 'feedback' ? '遇到什么情况' : '问题类型'}</Label>
-            <div className="flex flex-wrap gap-1.5">
-              {categories.map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setCategory(key)}
-                  className={cn(
-                    'rounded-md border px-2.5 py-1.5 text-[11.5px] transition-colors',
-                    category === key
-                      ? 'border-danger/50 bg-danger/12 text-danger'
-                      : 'border-line text-ink-muted hover:border-line-strong hover:text-ink-soft',
-                  )}
-                >
-                  {REPORT_CATEGORY_LABEL[key]}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="report-detail">补充说明（选填）</Label>
-            <Textarea
-              id="report-detail"
-              placeholder={
-                kind === 'feedback'
-                  ? '比如「点下载后一直卡在 0%」「解压出来是乱码」'
-                  : '简单说一句你看到了什么，能帮我们更快判断'
-              }
-              value={detail}
-              maxLength={500}
-              onChange={(e) => setDetail(e.target.value)}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="report-email">你的邮箱（选填）</Label>
-            <Input
-              id="report-email"
-              type="email"
-              placeholder="留了就能收到处理结果"
-              value={contactEmail}
-              onChange={(e) => setContactEmail(e.target.value)}
-            />
-          </div>
-
-          <Button
-            variant={kind === 'feedback' ? 'primary' : 'danger'}
-            block
-            loading={report.isPending}
-            onClick={() => void submit()}
-          >
-            <Flag className="h-3.5 w-3.5" />
-            {copy.action}
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}

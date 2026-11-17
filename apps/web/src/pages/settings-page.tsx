@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import {
+  Bell,
   Check,
   Copy,
   Download,
   KeyRound,
   LogOut,
+  Mail as MailIcon,
   Monitor,
   Pencil,
   ShieldAlert,
@@ -29,10 +31,14 @@ import {
   SCOPE_SHORT_LABEL,
   tokenStatusLabel,
   useCreateToken,
+  usePreviewWeeklyDigest,
   useRevokeToken,
   useTokens,
+  useUpdateWeeklyDigest,
+  useWeeklyDigestPref,
 } from '@/hooks/use-new-entry';
 import { api, endpoints, friendlyMessage, getAccessToken } from '@/lib/api';
+import { isPushSupported, pushConsent, subscribePush, unsubscribePush } from '@/lib/push';
 import { Button } from '@/components/ui/button';
 import { FieldError, Input, Label } from '@/components/ui/input';
 import { Separator, Skeleton } from '@/components/ui/separator';
@@ -46,8 +52,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
+import { useI18n, type Locale } from '@/lib/i18n';
+import { useTheme, type ThemeMode } from '@/lib/theme';
+import { OrgsSection } from '@/components/orgs-section';
 
 export function SettingsPage() {
+  const { t, locale, setLocale } = useI18n();
+  const { mode: themeMode, setMode: setThemeMode } = useTheme();
   const { logout } = useAuth();
   const profile = useProfile();
   const sessions = useSessions();
@@ -58,9 +69,69 @@ export function SettingsPage() {
   return (
     <div className="mx-auto max-w-2xl space-y-8">
       <header className="animate-yank-in">
-        <p className="eyebrow">设置</p>
-        <h1 className="display mt-1.5 text-3xl text-ink">账号与设备</h1>
+        <p className="eyebrow">{t('settings.title')}</p>
+        <h1 className="display mt-1.5 text-3xl text-ink">{t('settings.account')}</h1>
       </header>
+
+      {/* 语言：默认中文，可切英文。切换立即生效并持久化（见 lib/i18n） */}
+      <section className="card-surface animate-slide-up rounded-xl p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-[13.5px] font-semibold text-ink">{t('settings.language')}</h2>
+            <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-faint">
+              {t('settings.languageDesc')}
+            </p>
+          </div>
+          <div className="flex shrink-0 rounded-md border border-line p-0.5" role="group" aria-label={t('settings.language')}>
+            {(['zh-CN', 'en-US'] as Locale[]).map((l) => (
+              <button
+                key={l}
+                type="button"
+                aria-pressed={locale === l}
+                onClick={() => setLocale(l)}
+                className={cn(
+                  'rounded px-2.5 py-1 text-[11.5px] transition-colors',
+                  locale === l
+                    ? 'bg-yank-400 text-yank-ink'
+                    : 'text-ink-muted hover:text-ink',
+                )}
+              >
+                {t(l === 'zh-CN' ? 'settings.languageZh' : 'settings.languageEn')}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* 外观：与顶栏快捷按钮共享同一份 ThemeProvider 状态 */}
+      <section className="card-surface animate-slide-up rounded-xl p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-[13.5px] font-semibold text-ink">{t('settings.appearance')}</h2>
+            <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-faint">
+              {t('settings.appearanceDesc')}
+            </p>
+          </div>
+          <div className="flex shrink-0 rounded-md border border-line p-0.5" role="group" aria-label={t('settings.appearance')}>
+            {(['system', 'light', 'dark'] as ThemeMode[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                aria-pressed={themeMode === m}
+                onClick={() => setThemeMode(m)}
+                className={cn(
+                  'rounded px-2.5 py-1 text-[11.5px] transition-colors',
+                  themeMode === m
+                    ? 'bg-yank-400 text-yank-ink'
+                    : 'text-ink-muted hover:text-ink',
+                )}
+              >
+                {t(m === 'system' ? 'settings.themeSystem' : m === 'light' ? 'settings.themeLight' : 'settings.themeDark')}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
 
       {editingName && (
         <ProfileNameDialog
@@ -68,6 +139,9 @@ export function SettingsPage() {
           onClose={() => setEditingName(false)}
         />
       )}
+
+      {/* 组织空间：加入/建空间/成员管理（发送页选空间后，额度与归属按空间算） */}
+      <OrgsSection />
 
       {/* 账号 */}
       <section className="card-surface animate-slide-up rounded-xl p-5">
@@ -87,7 +161,7 @@ export function SettingsPage() {
                   type="button"
                   aria-label="修改昵称"
                   onClick={() => setEditingName(true)}
-                  className="grid h-6 w-6 place-items-center rounded-xs text-ink-faint transition-colors hover:bg-white/[0.06] hover:text-ink-soft"
+                  className="grid h-6 w-6 place-items-center rounded-xs text-ink-faint transition-colors hover:bg-wash-strong hover:text-ink-soft"
                 >
                   <Pencil className="h-3 w-3" />
                 </button>
@@ -139,7 +213,7 @@ export function SettingsPage() {
                   'transition-colors hover:border-line-strong',
                 )}
               >
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-sm bg-white/[0.05] text-ink-muted">
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-sm bg-wash text-ink-muted">
                   {deviceIcon(s.userAgent)}
                 </span>
                 <div className="min-w-0 flex-1">
@@ -173,6 +247,12 @@ export function SettingsPage() {
 
       {/* 我的数据（U7）：个人信息合规里最常被问到的两项之一 */}
       <DataSection />
+
+      {/* 用量周报（C 组） */}
+      <WeeklyDigestSection />
+
+      {/* 浏览器推送（取件回执 / 到期提醒的第二通道） */}
+      <PushNotificationSection />
 
       {/* 访问令牌（B 组：开放 API） */}
       <TokenSection />
@@ -908,4 +988,180 @@ function deviceLabel(ua: string | null) {
   if (/iPhone/i.test(s)) return 'iPhone';
   if (/Android/i.test(s)) return 'Android 设备';
   return '未知设备';
+}
+
+/* ─────────────── 用量周报（C 组）─────────────── */
+
+/**
+ * 周报订阅开关。
+ *
+ * 三条 UI 决策，都是为了「别让这封信变成垃圾邮件」：
+ *
+ * 1. **默认是开的，但开关就摆在设置页**，而且写明「随时可关」。
+ *    做不到的可撤销性不该卖，做得到的就该说清楚。
+ * 2. **给一个「发一封给我看看」**。周报只在周一发，改完设置没有任何即时反馈，
+ *    用户只能等一周才知道自己点了个什么——那时候他已经忘了。
+ * 3. **不放在危险区、不用红色**。它不是营销邮件，是「你自己发出去的东西的回执」，
+ *    语气应当与「设备会话」同一档。
+ */
+function WeeklyDigestSection() {
+  const pref = useWeeklyDigestPref();
+  const update = useUpdateWeeklyDigest();
+  const preview = usePreviewWeeklyDigest();
+
+  const enabled = pref.data?.enabled ?? false;
+
+  return (
+    <section className="card-surface animate-slide-up rounded-xl p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-[13.5px] font-semibold text-ink">用量周报</h2>
+          <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-faint">
+            每周一给你发一封：上周发了多少、对方取走多少、走中转占了多少字节。
+            只统计你自己发出去的东西。
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-label="用量周报开关"
+          disabled={pref.isLoading || update.isPending}
+          onClick={() => update.mutate(!enabled)}
+          className={cn(
+            'relative mt-1 h-6 w-11 shrink-0 rounded-full transition-colors',
+            enabled ? 'bg-yank-400' : 'bg-white/12',
+            (pref.isLoading || update.isPending) && 'opacity-50',
+          )}
+        >
+          <span
+            className={cn(
+              'absolute top-0.5 h-5 w-5 rounded-full bg-ink transition-transform',
+              enabled ? 'translate-x-5.5' : 'translate-x-0.5',
+            )}
+          />
+        </button>
+      </div>
+
+      <Separator className="my-4" />
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-[11.5px] leading-relaxed text-ink-muted">
+          {pref.isLoading
+            ? '正在读取…'
+            : enabled
+              ? pref.data?.lastSentAt
+                ? `上次发送：${formatRelativeTime(pref.data.lastSentAt)}`
+                : '还没发过第一封——下周一你会收到。'
+              : '已关闭。想看了随时打开，不会补发历史周报。'}
+        </p>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={preview.isPending}
+          onClick={() => preview.mutate()}
+          className="shrink-0"
+        >
+          <MailIcon className="h-3.5 w-3.5" />
+          {preview.isPending ? '发送中…' : '发一封给我看看'}
+        </Button>
+      </div>
+
+      <p className="mt-3 text-[11px] leading-relaxed text-ink-faint">
+        上周没有任何传输时不发信——零数据的周报只是噪音。
+      </p>
+    </section>
+  );
+}
+
+/**
+ * 浏览器推送开关。
+ *
+ * 三条设计判断：
+ * 1. **只服务登录用户**：匿名收件人没有账号、无法持有订阅，所以这里明确写清
+ *    「接收方是匿名的，收不到推送」——与其让用户困惑「为什么对方没收到」，
+ *    不如 upfront 说清它是「你自己发出去的东西的回执」通道。
+ * 2. **权限弹窗由点击触发**：subscribePush 内部才 requestPermission，
+ *    进设置页不弹窗。拒绝过的人浏览器会记住，这里给出「去浏览器设置放行」的提示。
+ * 3. **不支持就整块隐藏**：iOS Safari / 未装 SW 的环境看不到这块，
+ *    而不是显示一个点了没反应的开关。
+ */
+function PushNotificationSection() {
+  const [enabled, setEnabled] = useState(pushConsent);
+  const [busy, setBusy] = useState(false);
+  const supported = isPushSupported();
+
+  if (!supported) return null;
+
+  const toggle = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (enabled) {
+        await unsubscribePush((path, body) => api.post(path, body));
+        setEnabled(false);
+        toast.success('已关闭浏览器推送');
+      } else {
+        const result = await subscribePush((path, body) => api.post(path, body));
+        if (result === 'subscribed') {
+          setEnabled(true);
+          toast.success('已开启浏览器推送');
+        } else if (result === 'permission-denied') {
+          toast.error('浏览器通知权限被拒绝，请在浏览器设置里允许后重试');
+        } else if (result === 'disabled') {
+          toast.error('服务端未开启推送通道，请联系管理员');
+        } else if (result === 'unsupported') {
+          toast.error('当前浏览器不支持推送通知');
+        } else {
+          toast.error('订阅失败，请稍后重试');
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="card-surface animate-slide-up rounded-xl p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-[13.5px] font-semibold text-ink">浏览器推送</h2>
+          <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-faint">
+            对方取件、或文件快到期时，直接在设备上提醒你——不用等邮件。
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-label="浏览器推送开关"
+          disabled={busy}
+          onClick={() => void toggle()}
+          className={cn(
+            'relative mt-1 h-6 w-11 shrink-0 rounded-full transition-colors',
+            enabled ? 'bg-yank-400' : 'bg-white/12',
+            busy && 'opacity-50',
+          )}
+        >
+          <span
+            className={cn(
+              'absolute top-0.5 h-5 w-5 rounded-full bg-ink transition-transform',
+              enabled ? 'translate-x-5.5' : 'translate-x-0.5',
+            )}
+          />
+        </button>
+      </div>
+
+      <Separator className="my-4" />
+
+      <div className="flex items-start gap-2.5">
+        <Bell className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-faint" />
+        <p className="text-[11px] leading-relaxed text-ink-muted">
+          推送发给<strong className="font-medium text-ink">登录的发送方</strong>
+          。接收方用取件码就能下载，无需账号，因此收不到推送——这是刻意的零门槛设计。
+          关闭后邮件通道仍然照常工作。
+        </p>
+      </div>
+    </section>
+  );
 }

@@ -28,6 +28,7 @@ import {
   type LanRoomCreated,
 } from '@yankdrop/shared';
 import { cn } from '@/lib/cn';
+import { useI18n } from '@/lib/i18n';
 import { useAuth } from '@/hooks/use-auth';
 import { useCreateLanRoom, useCloseLanRoom } from '@/hooks/use-lan-room';
 import { buildJoinUrl, probeLocalNetwork, type LocalNetworkInfo } from '@/lib/lan-network';
@@ -53,6 +54,7 @@ import { toast } from 'sonner';
  * 字节根本不经过服务器；因此跨网的人会被明确挡在外面，并被引导回首页走中转通道。
  */
 export function LanPage() {
+  const { t } = useI18n();
   const { status } = useAuth();
   /** 与首页一致：用 CollectedFile 保留目录结构（局域网传项目目录同样是真实场景） */
   const [files, setFiles] = useState<CollectedFile[]>([]);
@@ -85,8 +87,11 @@ export function LanPage() {
   const addFiles = useCallback((incoming: CollectedFile[]) => {
     const tooBig = incoming.filter((f) => f.file.size > MAX_FILE_SIZE_BYTES);
     if (tooBig.length > 0) {
-      toast.error('有文件超过单文件上限', {
-        description: `${tooBig[0]!.file.name} 超过 ${formatBytes(MAX_FILE_SIZE_BYTES)}`,
+      toast.error(t('lan.fileTooLargeTitle'), {
+        description: t('lan.fileTooLargeDesc', {
+          name: tooBig[0]!.file.name,
+          size: formatBytes(MAX_FILE_SIZE_BYTES),
+        }),
       });
     }
     const ok = incoming.filter((f) => f.file.size <= MAX_FILE_SIZE_BYTES);
@@ -105,7 +110,7 @@ export function LanPage() {
       }
       return merged.slice(0, 500);
     });
-  }, []);
+  }, [t]);
 
   const startRoom = async () => {
     if (files.length === 0) return;
@@ -121,7 +126,7 @@ export function LanPage() {
           // 目录结构：局域网房间同样保留（接收端按 path 重建目录）
           path: f.path,
         })),
-        label: '本机',
+        label: t('lan.thisDevice'),
         fingerprint: { localIps: info.localIps, publicIp: info.publicIp },
       });
       setRoom(created);
@@ -146,25 +151,24 @@ export function LanPage() {
       <section className="animate-yank-in space-y-4 text-center">
         <div className="flex justify-center">
           <Badge tone="yank" dot pulse>
-            同网直连 · 不占服务器
+            {t('lan.badgeDirect')}
           </Badge>
         </div>
         <h1 className="display mx-auto max-w-3xl text-4xl text-balance sm:text-5xl">
-          同一个网，
-          <span className="text-yank-300">字节不落地</span>
+          {t('lan.titleLine1')}
+          <span className="text-yank-300">{t('lan.titleHighlight')}</span>
         </h1>
         <p className="mx-auto max-w-xl text-[14.5px] leading-relaxed text-ink-muted text-balance">
-          给同办公室、同 Wi-Fi 的同事传大文件：生成二维码让对方扫，字节只在你俩的网里跑，
-          不占服务器带宽也不占存储。对方不在同一个网时会被挡在门外，改走首页的中转通道。
+          {t('lan.heroDesc')}
         </p>
       </section>
 
       {status !== 'authenticated' && (
         <div className="animate-pop-in flex flex-col items-center gap-3 rounded-xl border border-yank-400/25 bg-yank-400/[0.06] px-5 py-4 sm:flex-row sm:justify-between">
-          <p className="text-[13.5px] text-ink-soft">建房间需要登录一次，接收方不用。</p>
+          <p className="text-[13.5px] text-ink-soft">{t('lan.loginRequiredHint')}</p>
           <Button asChild variant="primary" size="sm">
             <Link to="/login">
-              登录 / 注册
+              {t('nav.login')}
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           </Button>
@@ -193,9 +197,9 @@ export function LanPage() {
             <div className="card-surface rounded-2xl p-5">
               <div className="mb-4 flex items-end justify-between">
                 <div>
-                  <p className="eyebrow">待发送</p>
+                  <p className="eyebrow">{t('lan.pending')}</p>
                   <p className="display mt-1 text-2xl text-ink">
-                    {files.length} 个文件
+                    {t('lan.fileCount', { count: files.length })}
                     <span className="ml-2 tabular text-base font-normal text-ink-muted">
                       {formatBytes(totalBytes)}
                     </span>
@@ -208,7 +212,7 @@ export function LanPage() {
                   className="text-ink-faint hover:text-danger"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  清空
+                  {t('lan.clear')}
                 </Button>
               </div>
 
@@ -242,7 +246,7 @@ export function LanPage() {
                 loading={createRoom.isPending}
                 onClick={() => void startRoom()}
               >
-                {status !== 'authenticated' ? '登录后才能建房' : '生成二维码'}
+                {status !== 'authenticated' ? t('lan.loginToCreate') : t('lan.createQr')}
                 {status === 'authenticated' && !createRoom.isPending && (
                   <QrIcon className="h-4 w-4" />
                 )}
@@ -275,6 +279,7 @@ function RoomPanel({
   net: LocalNetworkInfo | null;
   send: ReturnType<typeof useLanSender>;
 }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const closeRoom = useCloseLanRoom();
   const [closed, setClosed] = useState(false);
@@ -283,10 +288,10 @@ function RoomPanel({
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      toast.success(`${label}已复制`);
+      toast.success(t('lan.copiedLabel', { label }));
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      toast.error('复制失败，请手动选择文本');
+      toast.error(t('lan.copyFailed'));
     }
   };
 
@@ -295,8 +300,8 @@ function RoomPanel({
   if (closed) {
     return (
       <div className="mx-auto max-w-md py-14 text-center">
-        <h2 className="display text-2xl text-ink">房间已关闭</h2>
-        <p className="mt-2 text-[13px] text-ink-muted">刷新页面可以重新建一个。</p>
+        <h2 className="display text-2xl text-ink">{t('lan.roomClosed')}</h2>
+        <p className="mt-2 text-[13px] text-ink-muted">{t('lan.roomClosedHint')}</p>
       </div>
     );
   }
@@ -308,12 +313,12 @@ function RoomPanel({
           {/* 二维码：主视觉 */}
           <div className="shrink-0 text-center">
             <QrCode value={joinUrl} size={188} />
-            <p className="mt-2 text-[11.5px] text-ink-faint">用手机相机扫，直接进</p>
+            <p className="mt-2 text-[11.5px] text-ink-faint">{t('lan.scanHint')}</p>
           </div>
 
           <div className="min-w-0 flex-1 space-y-4">
             <div>
-              <p className="eyebrow">房间号</p>
+              <p className="eyebrow">{t('lan.roomCode')}</p>
               <div className="mt-1 flex items-baseline gap-3">
                 <p className="tabular text-3xl font-semibold tracking-[0.16em] text-yank-300">
                   {code}
@@ -321,20 +326,20 @@ function RoomPanel({
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="复制房间号"
-                  onClick={() => void copy(code, '房间号')}
+                  aria-label={t('lan.copyRoomCodeAria')}
+                  onClick={() => void copy(code, t('lan.roomCode'))}
                 >
                   {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 </Button>
               </div>
               <p className="mt-1 text-[12px] text-ink-muted">
-                {room.fileCount} 个文件 · {formatBytes(room.totalBytes)} · 房间 2 小时内有效
+                {t('lan.roomMeta', { count: room.fileCount, size: formatBytes(room.totalBytes) })}
               </p>
             </div>
 
             {/* 链接 */}
             <div>
-              <p className="eyebrow mb-1.5">链接</p>
+              <p className="eyebrow mb-1.5">{t('lan.linkLabel')}</p>
               <div className="flex items-center gap-2 rounded-md border border-line bg-canvas px-3 py-2">
                 <p className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-muted">
                   {joinUrl}
@@ -343,17 +348,17 @@ function RoomPanel({
                   variant="secondary"
                   size="sm"
                   className="shrink-0"
-                  onClick={() => void copy(joinUrl, '链接')}
+                  onClick={() => void copy(joinUrl, t('lan.linkLabel'))}
                 >
                   <Copy className="h-3.5 w-3.5" />
-                  复制
+                  {t('action.copy')}
                 </Button>
                 <Button
                   asChild
                   variant="ghost"
                   size="icon-sm"
                   className="shrink-0"
-                  aria-label="在新标签页打开"
+                  aria-label={t('lan.openNewTab')}
                 >
                   <a href={joinUrl} target="_blank" rel="noreferrer">
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -380,14 +385,14 @@ function RoomPanel({
                 {net.localIps.slice(0, 3).map((ip) => (
                   <code
                     key={ip}
-                    className="tabular rounded-xs bg-white/[0.06] px-1.5 py-0.5 text-[10.5px] text-ink-soft"
+                    className="tabular rounded-xs bg-wash-strong px-1.5 py-0.5 text-[10.5px] text-ink-soft"
                   >
                     {ip}
                   </code>
                 ))}
                 {net.publicIp && (
                   <code className="tabular rounded-xs bg-yank-400/10 px-1.5 py-0.5 text-[10.5px] text-yank-300">
-                    出口 {net.publicIp}
+                    {t('lan.egressIp', { ip: net.publicIp })}
                   </code>
                 )}
               </div>
@@ -410,7 +415,7 @@ function RoomPanel({
             className="text-ink-faint hover:text-danger"
           >
             <X className="h-3.5 w-3.5" />
-            关闭房间
+            {t('lan.closeRoom')}
           </Button>
           <Button
             variant="secondary"
@@ -418,7 +423,7 @@ function RoomPanel({
             onClick={() => window.location.reload()}
           >
             <QrIcon className="h-3.5 w-3.5" />
-            再开一个
+            {t('lan.newRoom')}
           </Button>
         </div>
       </div>
@@ -426,9 +431,7 @@ function RoomPanel({
       <div className="flex items-start gap-2.5 rounded-lg border border-line bg-surface/40 px-4 py-3">
         <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" />
         <p className="text-[12px] leading-relaxed text-ink-muted">
-          这个房间只认同一个局域网：服务端按真实来源地址判定，对不上就拒绝——
-          这样才敢保证字节从不经过服务器。房间号给外网的人也没用，
-          对方只会看到「不在同一个网」的提示。
+          {t('lan.roomScopeNote')}
         </p>
       </div>
     </section>
@@ -445,6 +448,7 @@ function SendStatus({
   onCancel: () => void;
   onRetryWait: () => void;
 }) {
+  const { t } = useI18n();
   const waiting = view.stage === 'waiting' || view.stage === 'signaling' || view.stage === 'idle';
   const percent = Math.round(view.ratio * 100);
 
@@ -458,9 +462,9 @@ function SendStatus({
               <span className="h-2 w-2 rounded-full bg-warn" />
             </span>
             <div className="min-w-0">
-              <p className="text-[13px] font-semibold text-ink">房间还开着</p>
+              <p className="text-[13px] font-semibold text-ink">{t('lan.roomStillOpen')}</p>
               <p className="mt-1 text-[12px] leading-relaxed text-ink-muted">
-                {view.message || '还没等到对方进来。房间 2 小时内有效，随时可以接着等。'}
+                {view.message || t('lan.waitingHint')}
               </p>
             </div>
           </div>
@@ -471,7 +475,7 @@ function SendStatus({
             className="shrink-0"
           >
             <RotateCw className="h-3.5 w-3.5" />
-            继续等待
+            {t('lan.keepWaiting')}
           </Button>
         </div>
       </div>
@@ -485,19 +489,19 @@ function SendStatus({
           <div className="flex flex-wrap items-center gap-2">
             <p className="truncate text-[13px] font-semibold text-ink">
               {view.stage === 'done'
-                ? '全部传完了'
+                ? t('lan.allDone')
                 : view.stage === 'error'
-                  ? '这次没传成'
+                  ? t('lan.transferFailed')
                   : view.stage === 'connecting'
-                    ? '对方已进来，正在打通'
+                    ? t('lan.peerConnecting')
                     : view.stage === 'transferring'
-                      ? view.currentFileName || '正在传输'
-                      : '等对方扫码'}
+                      ? view.currentFileName || t('lan.transferring')
+                      : t('lan.waitingScan')}
             </p>
-            {view.stage === 'done' && <Badge tone="ok">已完成</Badge>}
-            {view.stage === 'error' && <Badge tone="danger">失败</Badge>}
+            {view.stage === 'done' && <Badge tone="ok">{t('lan.badgeDone')}</Badge>}
+            {view.stage === 'error' && <Badge tone="danger">{t('lan.badgeFailed')}</Badge>}
             {!view.peerJoined && view.stage === 'signaling' && (
-              <Badge tone="warn">还没人进来</Badge>
+              <Badge tone="warn">{t('lan.badgeNobody')}</Badge>
             )}
           </div>
           <p className="mt-1 text-[11.5px] leading-relaxed text-ink-muted">{view.message}</p>
@@ -510,7 +514,7 @@ function SendStatus({
             className="shrink-0 text-ink-faint hover:text-danger"
           >
             <X className="h-3.5 w-3.5" />
-            取消
+            {t('action.cancel')}
           </Button>
         )}
       </div>
@@ -546,11 +550,12 @@ function LocalAddressPanel({
   net: LocalNetworkInfo | null;
   probing: boolean;
 }) {
+  const { t } = useI18n();
   if (probing) {
     return (
       <div className="flex items-center gap-3 rounded-lg border border-line bg-canvas-raised px-4 py-3">
         <span className="h-2 w-2 animate-pulse rounded-full bg-warn" />
-        <p className="text-[12.5px] text-ink-muted">正在探测本机网络地址……</p>
+        <p className="text-[12.5px] text-ink-muted">{t('lan.probing')}</p>
       </div>
     );
   }
@@ -574,24 +579,22 @@ function LocalAddressPanel({
         </span>
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-semibold text-ink">
-            {net.onLocalhost ? '当前用 localhost 打开' : '本机地址已就绪'}
+            {net.onLocalhost ? t('lan.onLocalhost') : t('lan.addressReady')}
           </p>
           <p className="mt-1 text-[12px] leading-relaxed text-ink-muted">
-            {net.onLocalhost
-              ? '二维码会自动换成本机内网地址。如果手机扫不开，请确认两台设备连的是同一个 Wi-Fi。'
-              : '二维码用的是当前访问地址，同一局域网内的设备可以直接打开。'}
+            {net.onLocalhost ? t('lan.localhostHint') : t('lan.addressHint')}
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {net.localIps.slice(0, 4).map((ip) => (
               <code
                 key={ip}
-                className="tabular rounded-xs bg-white/[0.06] px-1.5 py-0.5 text-[10.5px] text-ink-soft"
+                className="tabular rounded-xs bg-wash-strong px-1.5 py-0.5 text-[10.5px] text-ink-soft"
               >
                 {ip}
               </code>
             ))}
             {net.localIps.length === 0 && (
-              <span className="text-[11px] text-ink-faint">未探测到内网地址</span>
+              <span className="text-[11px] text-ink-faint">{t('lan.noLocalIps')}</span>
             )}
           </div>
         </div>
@@ -627,6 +630,7 @@ function LocalAddressPanel({
  * 弹错误提示只会让用户以为产品坏了，而他本来也没在等这个结果。
  */
 function NearbyDevicesPanel() {
+  const { t } = useI18n();
   const { user } = useAuth();
   const nearby = useNearbyDevices();
   /** 上一次心跳成功后，本轮会话里登记过的名字（用于「给自己这台起名」） */
@@ -679,12 +683,10 @@ function NearbyDevicesPanel() {
         <div>
           <h2 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-ink">
             <Radar className="h-3.5 w-3.5 text-yank-300" />
-            局域网里的设备
+            {t('lan.devicesTitle')}
           </h2>
           <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-faint">
-            {nearby.data?.basis === 'server-ip'
-              ? '由服务端根据连接来源判定是否同网——浏览器拿不到 mDNS，所以看不到「广播」，只看到「跟我连同一台服务器的人」。'
-              : '服务端暂时拿不到你的来源地址，无法判定同网。'}
+            {nearby.data?.basis === 'server-ip' ? t('lan.basisServerIp') : t('lan.basisUnknown')}
           </p>
         </div>
         <Button
@@ -694,7 +696,7 @@ function NearbyDevicesPanel() {
           onClick={() => setRenaming(true)}
         >
           <Pencil className="h-3.5 w-3.5" />
-          我这台叫
+          {t('lan.renameMine')}
         </Button>
       </div>
 
@@ -707,10 +709,10 @@ function NearbyDevicesPanel() {
         </div>
       ) : devices.length === 0 ? (
         <div className="py-4 text-center">
-          <p className="text-[12.5px] text-ink-soft">这台网里还没有别的设备在线</p>
+          <p className="text-[12.5px] text-ink-soft">{t('lan.noDevices')}</p>
           <p className="mx-auto mt-1 max-w-sm text-[11.5px] leading-relaxed text-ink-faint">
-            让对方打开这个页面（或跑一次 <code className="font-mono">yankdrop list</code>），
-            就会出现在这里。设备要保持在线，页面得开着。
+            {t('lan.noDevicesHintBefore')} <code className="font-mono">yankdrop list</code>
+            {t('lan.noDevicesHintAfter')}
           </p>
         </div>
       ) : (
@@ -723,7 +725,7 @@ function NearbyDevicesPanel() {
               <span
                 className={cn(
                   'grid h-8 w-8 shrink-0 place-items-center rounded-md',
-                  d.sameNetwork ? 'bg-yank-400/12 text-yank-300' : 'bg-white/[0.04] text-ink-faint',
+                  d.sameNetwork ? 'bg-yank-400/12 text-yank-300' : 'bg-wash text-ink-faint',
                 )}
               >
                 {d.platform === 'cli' ? (
@@ -738,14 +740,14 @@ function NearbyDevicesPanel() {
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="truncate text-[13px] text-ink">
-                    {d.deviceName || '未命名设备'}
+                    {d.deviceName || t('lan.unnamedDevice')}
                   </span>
                   {d.sameNetwork ? (
-                    <Badge tone="ok">同网</Badge>
+                    <Badge tone="ok">{t('lan.sameNet')}</Badge>
                   ) : (
-                    <Badge tone="neutral">不同网</Badge>
+                    <Badge tone="neutral">{t('lan.diffNet')}</Badge>
                   )}
-                  {d.roomCode && <Badge tone="yank">可加入</Badge>}
+                  {d.roomCode && <Badge tone="yank">{t('lan.joinable')}</Badge>}
                 </div>
                 <p className="mt-0.5 truncate text-[11px] text-ink-faint">
                   {d.ownerLabel} · {d.ipMasked} · {formatRelativeTime(d.lastSeenAt)}
@@ -755,12 +757,12 @@ function NearbyDevicesPanel() {
               {d.roomCode ? (
                 <Button asChild size="sm" variant="secondary" className="shrink-0">
                   <Link to={`/lan/${d.roomCode}`}>
-                    加入
+                    {t('lan.join')}
                     <ArrowRight className="h-3 w-3" />
                   </Link>
                 </Button>
               ) : (
-                <span className="shrink-0 text-[11px] text-ink-faint">没开房间</span>
+                <span className="shrink-0 text-[11px] text-ink-faint">{t('lan.noRoom')}</span>
               )}
             </li>
           ))}
@@ -769,8 +771,7 @@ function NearbyDevicesPanel() {
 
       {online.length > 0 && (
         <p className="mt-3 text-[11px] leading-relaxed text-ink-faint">
-          有 {online.length} 台设备跟你同网。同网传输字节不经过服务器，
-          所以网内传多大的文件都不占额度。
+          {t('lan.sameNetCount', { count: online.length })}
         </p>
       )}
 
@@ -778,11 +779,8 @@ function NearbyDevicesPanel() {
       <Dialog open={renaming} onOpenChange={setRenaming}>
         <DialogContent size="sm">
           <DialogHeader>
-            <DialogTitle>这台设备叫什么</DialogTitle>
-            <DialogDescription>
-              别人在设备列表里看到的就是这个名字。留空就显示「未命名设备」。
-              它只影响显示，不参与任何同网判定。
-            </DialogDescription>
+            <DialogTitle>{t('lan.deviceNameTitle')}</DialogTitle>
+            <DialogDescription>{t('lan.deviceNameDesc')}</DialogDescription>
           </DialogHeader>
           <NameEditor initial={myName} onSave={(v) => void saveName(v)} onCancel={() => setRenaming(false)} />
         </DialogContent>
@@ -804,20 +802,21 @@ function NameEditor({
   onCancel: () => void;
 }) {
   const [value, setValue] = useState(initial);
+  const { t } = useI18n();
   return (
     <div className="space-y-3">
       <Input
-        placeholder="我的笔记本"
+        placeholder={t('lan.deviceNamePlaceholder')}
         value={value}
         maxLength={48}
         onChange={(e) => setValue(e.target.value)}
       />
       <div className="flex gap-2">
         <Button variant="ghost" block onClick={onCancel}>
-          取消
+          {t('action.cancel')}
         </Button>
         <Button variant="primary" block onClick={() => onSave(value)}>
-          保存
+          {t('lan.save')}
         </Button>
       </div>
     </div>

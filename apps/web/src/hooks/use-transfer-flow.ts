@@ -106,6 +106,8 @@ export interface StartTransferArgs {
   recipientOnly?: boolean;
   /** 收件邮箱：定向链接必填；普通链接填了就顺手发一封取件通知 */
   recipientEmail?: string;
+  /** 组织空间归属（NEW-6）：选中的空间一起算额度与归属；不选 = 个人传输 */
+  orgId?: string;
 }
 
 export function useTransferOrchestrator() {
@@ -205,6 +207,7 @@ export function useTransferOrchestrator() {
           note: args.note,
           recipientOnly: args.recipientOnly,
           recipientEmail: args.recipientEmail,
+          orgId: args.orgId,
         });
       } catch (err) {
         // 建单失败：这时候还没有链接可给，只能如实报错

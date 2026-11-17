@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowRight, AtSign, KeyRound, Ticket, User as UserIcon, Zap } from 'lucide-react';
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { ArrowRight, AtSign, KeyRound, ShieldCheck, Ticket, User as UserIcon, Zap } from 'lucide-react';
 import { LoginInput, RegisterInput } from '@yankdrop/shared';
 import { cn } from '@/lib/cn';
 import { useAuth } from '@/hooks/use-auth';
@@ -17,12 +17,15 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
+import { useI18n } from '@/lib/i18n';
 
 type Mode = 'login' | 'register';
 
 export function LoginPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  const location = useLocation();
+  const { t } = useI18n();
   const { login, register, status } = useAuth();
   const capabilities = useCapabilities();
   const [mode, setMode] = useState<Mode>('login');
@@ -35,6 +38,17 @@ export function LoginPage() {
     displayName: '',
     inviteCode: '',
   });
+
+  /**
+   * 来源页恢复：RequireAuth 把「用户本来要去哪」放在 location.state.from，
+   * 邮件重置链接等场景则放在 ?next=。登录成功后回到那里，而不是每次都回首页——
+   * 「被踢到登录页、登录后还得重新找入口」是反馈最多的一类小挫败。
+   */
+  const next =
+    (location.state as { from?: string } | null)?.from ??
+    (params.get('next')?.startsWith('/') && !params.get('next')?.startsWith('//')
+      ? params.get('next')!
+      : '/');
 
   /**
    * 从邀请链接进来时（`/login?invite=xxx`）：
@@ -50,10 +64,12 @@ export function LoginPage() {
 
   const emailEnabled = capabilities.data?.email ?? false;
   const inviteRequired = capabilities.data?.inviteRequired ?? false;
+  const ssoEnabled = capabilities.data?.ssoEnabled ?? false;
+  const ssoDisplayName = capabilities.data?.ssoDisplayName || t('login.sso');
 
-  // 已登录直接回去（用 Navigate 而不是 render 期 navigate，避免渲染副作用）
+  // 已登录直接回去——去「来源页」而不是首页（用 Navigate 避免渲染期副作用）
   if (status === 'authenticated') {
-    return <Navigate to="/" replace />;
+    return <Navigate to={next} replace />;
   }
 
   const setField = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -102,7 +118,8 @@ export function LoginPage() {
         );
         toast.success('注册好了，直接开始传');
       }
-      navigate('/', { replace: true });
+      // 回到登录前想去的页面；没有来源信息时回首页
+      navigate(next, { replace: true });
     } catch (err) {
       setErrors({ form: friendlyMessage(err) });
     } finally {
@@ -143,10 +160,10 @@ export function LoginPage() {
             <Tabs value={mode} onValueChange={(v) => { setMode(v as Mode); setErrors({}); }}>
               <TabsList className="w-full">
                 <TabsTrigger value="login" className="flex-1 justify-center">
-                  登录
+                  {t('login.title')}
                 </TabsTrigger>
                 <TabsTrigger value="register" className="flex-1 justify-center">
-                  注册
+                  {t('login.register')}
                 </TabsTrigger>
               </TabsList>
             </Tabs>
@@ -155,11 +172,11 @@ export function LoginPage() {
           <form onSubmit={(e) => void submit(e)} className="space-y-3.5" noValidate>
             {mode === 'register' && (
               <div className="space-y-1.5">
-                <Label htmlFor="displayName">昵称</Label>
+                <Label htmlFor="displayName">{t('login.nickname')}</Label>
                 <Input
                   id="displayName"
                   autoComplete="nickname"
-                  placeholder="对方看到的名字"
+                  placeholder={t('login.nicknameHint')}
                   icon={<UserIcon />}
                   value={form.displayName}
                   onChange={setField('displayName')}
@@ -170,7 +187,7 @@ export function LoginPage() {
             )}
 
             <div className="space-y-1.5">
-              <Label htmlFor="email">邮箱</Label>
+              <Label htmlFor="email">{t('login.email')}</Label>
               <Input
                 id="email"
                 type="email"
@@ -186,16 +203,16 @@ export function LoginPage() {
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <Label htmlFor="password">密码</Label>
+                <Label htmlFor="password">{t('login.password')}</Label>
                 {mode === 'register' ? (
-                  <span className="text-[11px] text-ink-faint">至少 8 位</span>
+                  <span className="text-[11px] text-ink-faint">{t('login.passwordHint')}</span>
                 ) : emailEnabled ? (
                   <button
                     type="button"
                     onClick={() => setForgotOpen(true)}
                     className="text-[11px] text-ink-faint transition-colors hover:text-ink-soft"
                   >
-                    忘记密码？
+                    {t('login.forgot')}
                   </button>
                 ) : null}
               </div>
@@ -216,15 +233,15 @@ export function LoginPage() {
             {mode === 'register' && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <Label htmlFor="inviteCode">邀请码</Label>
+                  <Label htmlFor="inviteCode">{t('login.invite')}</Label>
                   <span className="text-[11px] text-ink-faint">
-                    {inviteRequired ? '当前仅限受邀注册' : '有就填，没有可留空'}
+                    {inviteRequired ? t('login.inviteRequired') : t('login.inviteOptional')}
                   </span>
                 </div>
                 <Input
                   id="inviteCode"
                   autoComplete="off"
-                  placeholder={inviteRequired ? '请填写邀请码' : '选填'}
+                  placeholder={inviteRequired ? t('login.invitePlaceholder') : t('login.optional')}
                   icon={<Ticket />}
                   value={form.inviteCode}
                   onChange={setField('inviteCode')}
@@ -254,21 +271,45 @@ export function LoginPage() {
               loading={pending}
               className="mt-1"
             >
-              {mode === 'login' ? '进去' : '注册并进去'}
+              {mode === 'login' ? t('login.enter') : t('login.registerAndEnter')}
               <ArrowRight className="h-4 w-4" />
             </Button>
           </form>
 
+          {/* SSO 入口：能力接口说启用才显示（与邮件通道同一套「入口即承诺」策略）。
+              走整页跳转：state 必须在服务端生成登记，前端拼 authorize URL 会让 CSRF 防护失效 */}
+          {ssoEnabled && (
+            <>
+              <div className="mt-5 flex items-center gap-3">
+                <span className="h-px flex-1 bg-line" />
+                <span className="text-[11px] text-ink-faint">{t('login.or')}</span>
+                <span className="h-px flex-1 bg-line" />
+              </div>
+              <a
+                href={`${(import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')}/api/auth/sso/start?next=${encodeURIComponent(next)}`}
+                className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-canvas-raised px-4 py-2.5 text-[13.5px] font-medium text-ink transition-colors hover:border-yank-400/60 hover:bg-canvas-hover"
+              >
+                <ShieldCheck className="h-4 w-4 text-ink-faint" />
+                {ssoDisplayName}
+              </a>
+              {params.get('sso') === 'error' && (
+                <p className="mt-3 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] text-danger">
+                  {t('login.ssoError')}
+                </p>
+              )}
+            </>
+          )}
+
           <p className="mt-4 text-center text-[11.5px] leading-relaxed text-ink-faint">
-            令牌只留在内存里，不写 localStorage、不放 URL。
+            {t('login.tokenNote1')}
             <br />
-            关闭页面就得重新登录——这是有意的。
+            {t('login.tokenNote2')}
           </p>
         </div>
 
         <p className="mt-6 text-center text-[11.5px] text-ink-faint">
           <Link to="/" className="transition-colors hover:text-ink-soft">
-            先随便看看 →
+            {t('login.lookAround')}
           </Link>
         </p>
       </div>

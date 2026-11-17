@@ -21,6 +21,8 @@ import {
   type Transfer,
 } from '@yankdrop/shared';
 import { cn } from '@/lib/cn';
+import { getAccessToken } from '@/lib/api';
+import { toast } from 'sonner';
 import { useDeleteTransfer, useExtendTransfer, useTransfers } from '@/hooks/use-transfers';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
@@ -49,6 +51,38 @@ export function TransfersPage() {
   const { data, isLoading } = useTransfers('all');
   const [filter, setFilter] = useState<Filter>('all');
   const [keyword, setKeyword] = useState('');
+  const [exporting, setExporting] = useState(false);
+
+  /**
+   * 导出走 fetch + Authorization 头，而不是 `<a download>`：
+   * 访问令牌只存内存（不写 cookie、不进 URL），原生 `<a>` 带不上它——
+   * 点击后拿到的只会是一份 401 JSON 存成的「假 csv」。fetch 拿 Blob 再触发下载，
+   * 令牌从头到尾只出现在这次请求头里。
+   */
+  const exportCsv = async () => {
+    setExporting(true);
+    try {
+      const base = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
+      const res = await fetch(`${base}/api/transfers/export`, {
+        headers: { Authorization: `Bearer ${getAccessToken() ?? ''}` },
+        credentials: 'include',
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `yankdrop-transfers-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error('导出失败', { description: err instanceof Error ? err.message : '请稍后再试' });
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const rows = useMemo(() => {
     let list = data ?? [];
@@ -169,11 +203,15 @@ export function TransfersPage() {
             没有记录时不渲染：一个点了什么都不会发生的按钮比没有按钮更糟。
           */}
           {rows.length > 0 && (
-            <Button asChild variant="secondary" size="sm" className="h-9 shrink-0">
-              <a href="/api/transfers/export" download>
-                <Sheet className="h-3.5 w-3.5" />
-                导出
-              </a>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-9 shrink-0"
+              loading={exporting}
+              onClick={() => void exportCsv()}
+            >
+              <Sheet className="h-3.5 w-3.5" />
+              导出
             </Button>
           )}
         </div>
@@ -307,20 +345,20 @@ function TransferCard({ transfer }: { transfer: Transfer }) {
 
           {/* 发件备注（A2）：这是发送方自己写的那句话，记录页要能回看 */}
           {transfer.note && (
-            <p className="mt-1.5 line-clamp-2 rounded-sm bg-white/[0.03] px-2 py-1.5 text-[11px] leading-relaxed text-ink-soft">
+            <p className="mt-1.5 line-clamp-2 rounded-sm bg-wash px-2 py-1.5 text-[11px] leading-relaxed text-ink-soft">
               “{transfer.note}”
             </p>
           )}
 
           {/* 过期说明 */}
           {transfer.status === 'expired' && (
-            <p className="mt-2 rounded-sm bg-white/[0.03] px-2 py-1.5 text-[11px] text-ink-faint">
+            <p className="mt-2 rounded-sm bg-wash px-2 py-1.5 text-[11px] text-ink-faint">
               {transfer.errorMessage ?? '已超过保留期，文件实体已销毁'}
             </p>
           )}
 
           {transfer.status === 'canceled' && (
-            <p className="mt-2 rounded-sm bg-white/[0.03] px-2 py-1.5 text-[11px] text-ink-faint">
+            <p className="mt-2 rounded-sm bg-wash px-2 py-1.5 text-[11px] text-ink-faint">
               {transfer.errorMessage ?? '这条传输已取消，文件实体已销毁'}
             </p>
           )}
@@ -401,7 +439,7 @@ function VerifyLine({ transfer }: { transfer: Transfer }) {
         'mt-1.5 rounded-sm px-2 py-1.5 text-[11px]',
         outcome === 'verified' && 'bg-ok/[0.06] text-ok',
         outcome === 'failed' && 'bg-danger/[0.08] text-danger',
-        outcome === 'skipped' && 'bg-white/[0.03] text-ink-faint',
+        outcome === 'skipped' && 'bg-wash text-ink-faint',
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -485,7 +523,7 @@ function RetentionLine({ transfer }: { transfer: Transfer }) {
   const permanent = transfer.permanent;
 
   return (
-    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line/60 bg-white/[0.02] px-2 py-1.5">
+    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line/60 bg-wash px-2 py-1.5">
       <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
         <Clock className="h-3 w-3 shrink-0" />
         {dead ? (
@@ -601,7 +639,7 @@ function PickupLine({ transfer }: { transfer: Transfer }) {
   // 直传没有过期时间：对方没取就是「等对方进房间」，不该催
   if (!transfer.expiresAt) {
     return (
-      <div className="mt-2 flex items-center justify-between rounded-sm bg-white/[0.03] px-2 py-1.5">
+      <div className="mt-2 flex items-center justify-between rounded-sm bg-wash px-2 py-1.5">
         <span className="inline-flex items-center gap-1 text-[11px] text-ink-faint">
           <Clock className="h-3 w-3" />
           还没取件，等对方进房间
@@ -617,7 +655,7 @@ function PickupLine({ transfer }: { transfer: Transfer }) {
     <div
       className={cn(
         'mt-2 flex flex-wrap items-center justify-between gap-2 rounded-sm px-2 py-1.5',
-        urgent ? 'bg-warn/[0.08]' : 'bg-white/[0.03]',
+        urgent ? 'bg-warn/[0.08]' : 'bg-wash',
       )}
     >
       <span

@@ -77,6 +77,8 @@ export function useCreateTransfer() {
       recipientOnly?: boolean;
       /** 收件邮箱：定向链接必填，普通链接也可填（填了就发取件通知） */
       recipientEmail?: string;
+      /** 组织空间归属（NEW-6）：服务端会校验成员身份，非成员 403 */
+      orgId?: string;
     }): Promise<Transfer> => {
       if (USE_MOCK) return mockApi.createTransfer(args.files, args.preferDirect);
       const payload: CreateTransferInput & { probe: RouteProbeResult | null } = {
@@ -106,8 +108,19 @@ export function useCreateTransfer() {
          */
         recipientOnly: args.recipientOnly ?? false,
         ...(args.recipientEmail?.trim() ? { recipientEmail: args.recipientEmail.trim() } : {}),
+        // 组织空间只在明确选择时带上：省略 = 个人传输（服务端对 null 一视同仁）
+        ...(args.orgId ? { orgId: args.orgId } : {}),
       };
-      return api.post<Transfer>(endpoints.transfers, payload);
+      return api.post<Transfer>(endpoints.transfers, payload, {
+        headers: {
+          /**
+           * Idempotency-Key：每次「点发送」一个键。
+           * 网络超时后重试、组件重挂载导致的重复提交，服务端都只建一条记录。
+           * 键是本次调用生成的随机值——同一次发送永远同键，两次发送各自不同。
+           */
+          'Idempotency-Key': crypto.randomUUID(),
+        },
+      });
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: transferKeys.all });
@@ -324,6 +337,8 @@ export function useCapabilities() {
           retentionOptions: [1, 3, 6, 12, 24, 48],
           defaultRetentionHours: 6,
           renewalHours: 3,
+          ssoEnabled: false,
+          ssoDisplayName: '',
         };
       }
       return api.get<ChannelCapabilities>(endpoints.capabilities, { anonymous: true });
