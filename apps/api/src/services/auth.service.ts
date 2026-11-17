@@ -221,7 +221,12 @@ export class AuthService {
     return toPublicUser(user);
   }
 
-  private async issueSession(
+  /**
+   * 签发会话（公开）：密码登录与 SSO 回调共用同一条会话签发路径。
+   * SSO 拿到 IdP 鉴定的账号后调它，拿到的会话与密码登录完全同构
+   * （同样的刷新令牌轮转、同样的访问令牌 TTL），不做「SSO 特权会话」。
+   */
+  async issueSession(
     user: {
       id: string;
       email: string;

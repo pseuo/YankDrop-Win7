@@ -37,8 +37,16 @@ import { nowIso, shortCode } from '../lib/id.js';
 import { hashPassword, verifyPassword } from '../lib/password.js';
 import { config } from '../lib/env.js';
 import { logger } from '../lib/logger.js';
-import type { Repos, TransferRecord } from '../repositories/types.js';
+import { activeStorageRef } from '../storage/index.js';
+import type {
+  Repos,
+  RelayQuotaCheck,
+  TransferCreateInput,
+  TransferRecord,
+} from '../repositories/types.js';
 import type { ExpiryIndex } from './expiry-index.js';
+import { maskEmailForAudit as maskEmail } from './audit.service.js';
+import { emitAudit } from './audit-bus.js';
 
 /**
  * 「这次访问者是谁」。
@@ -56,8 +64,7 @@ export interface ReceiveViewer {
   email?: string;
 }
 
-export interface CreateTransferContext {  userId: string;
-  senderLabel: string;
+export interface CreateTransferContext {  userId: string;  senderLabel: string;
   /** 客户端探测结论：是否同网。缺省按直传处理 */
   probe?: RouteProbeResult | null;
   /**
@@ -73,6 +80,28 @@ export interface CreateTransferContext {  userId: string;
    * 而路由层本来就已经在做身份判定。
    */
   canUploadPermanent?: boolean;
+  /**
+   * 服务端观察到的发送方来源地址。仅用于按 IP 的中转日额度与滥用归因；
+   * 直传（lan）记录同样存（它是「谁从哪来」的事实），但从不参与任何同网判定。
+   */
+  senderIp?: string | null;
+  /**
+   * 客户端提供的创建幂等键（Idempotency-Key 头）。
+   * 同键重试返回已创建的那条记录，而不是再建一个房间——
+   * 网络超时后的自动重试、双击发送按钮都依赖这一条。
+   */
+  idempotencyKey?: string | null;
+  /** 组织空间归属。路由层必须先校验发送方是该组织的成员才能传入 */
+  orgId?: string | null;
+}
+
+/**
+ * 一条配额规则 = 原子校验条件 + 该维度的失败文案。
+ * 校验条件交给仓储层原子执行；文案由这里声明（哪个维度越线说什么话）。
+ */
+interface QuotaRule {
+  check: RelayQuotaCheck;
+  describe: (used: number, limit: number) => string;
 }
 
 const ALLOWED_TRANSITIONS: Record<TransferStatus, TransferStatus[]> = {
@@ -96,6 +125,26 @@ export class TransferService {
   ) {}
 
   async create(input: CreateTransferInput, ctx: CreateTransferContext): Promise<Transfer> {
+    /**
+     * 幂等重试（Idempotency-Key）：同键请求直接返回已创建的记录。
+     *
+     * 快路径在这里（先查）；并发窗口内两个请求同时通过快路径的情况
+     * 由仓储层的唯一约束兜底——后到者拿到先到者的记录，绝不产生第二条。
+     * 只认「自己创建的」记录：拿到别人的键等于拿到别人的房间，必须拒绝。
+     */
+    if (ctx.idempotencyKey) {
+      const existing = await this.repos.transfers.findByIdempotencyKey(ctx.idempotencyKey).catch(
+        () => null,
+      );
+      if (existing && existing.senderId === ctx.userId) {
+        logger.info('transfer create replayed by idempotency key', {
+          transferId: existing.id,
+          userId: ctx.userId,
+        });
+        return toTransferDto(existing, ctx.userId);
+      }
+    }
+
     this.assertFilesWithinLimits(input.files);
 
     /**
@@ -137,26 +186,16 @@ export class TransferService {
     /**
      * 走服务器的那条路才查配额。
      * 同网直传不落盘、不占带宽，用配额去卡它等于白白牺牲体验。
+     *
+     * 三条维度规则在这里**组装**、在仓储层**原子执行**：
+     * 「先查额度再插入」若发生在两个请求里，就是读-改-写竞态——
+     * 两个并发建单都通过检查再双双插入，配额被突破两倍。
+     * createWithRelayQuota 把「汇总 → 校验 → 插入」放进同一个临界区。
      */
+    const quotaRules = this.buildQuotaRules(input, ctx, mode, files, totalBytes);
     if (mode === 'relay') {
-      /**
-       * 匿名账号用另一套更紧的限额。
-       *
-       * 注意它**仍然是「按账号」**的：影子账号就是账号。
-       * 这不是「给匿名开一条特殊通道」，而是「同一个配额模型、不同的档位」——
-       * 之所以区分，是因为匿名账号的额度无法靠「这个人会心疼自己的账号」来约束。
-       */
-      if (ctx.senderKind === 'anon') {
-        /*
-         * 文本不走匿名单文件/单次上限那两道闸（它们衡量的是「传了多少字节」），
-         * 但**仍然走每日额度**：文本极小的代价不代表「可以无限建房间」。
-         * 房间数本身由速率限制兜底（全局 300/分钟 + 建单限流）。
-         */
-        this.assertAnonQuota(files, totalBytes);
-        await this.assertAnonDailyQuota(totalBytes, ctx.userId);
-      } else {
-        await this.assertRelayQuota(files, totalBytes, ctx.userId);
-      }
+      // 单文件 / 单房间上限是纯输入校验（与并发无关），留在服务层
+      this.assertRelayLimits(files, totalBytes, ctx.senderKind === 'anon');
     }
 
     /**
@@ -214,7 +253,14 @@ export class TransferService {
       }
     }
 
-    const record = await this.repos.transfers.create({
+    /**
+     * 盖存储戳（仅中转）：这条传输的分片从此固定在「当前生效存储」上。
+     * 之后后台切换存储，它的上传 / 下载 / 过期清理仍按这个快照路由回原存储；
+     * 直传不落盘，没有这个维度。
+     */
+    const storageRef = mode === 'relay' ? await activeStorageRef() : null;
+
+    const recordInput: TransferCreateInput = {
       code: shortCode(8),
       senderId: ctx.userId,
       recipientEmail: input.recipientEmail ?? null,
@@ -248,7 +294,18 @@ export class TransferService {
       recipientOnly,
       kind,
       text,
-    });
+      // 配额与归属维度 / 幂等
+      senderIp: ctx.senderIp ?? null,
+      orgId: ctx.orgId ?? null,
+      idempotencyKey: ctx.idempotencyKey ?? null,
+      // 存储快照（中转才有）：见上方「盖存储戳」
+      storageRef,
+    };
+
+    const record =
+      mode === 'relay' && quotaRules.length > 0
+        ? await this.createWithinQuota(recordInput, quotaRules)
+        : await this.repos.transfers.create(recordInput);
 
     // 只有真正会过期销毁的中转记录才进索引；永久与直传都不进，登记失败不影响创建
     if (expiresAt) await this.scheduleExpiry(record.id, expiresAt);
@@ -260,6 +317,32 @@ export class TransferService {
         mode,
       });
     }
+
+    /*
+     * 审计外送。
+     *
+     * 唯一会带 receiveCode 的事件（见共享契约里的脱敏说明）：
+     * 创建是「下游需要知道这条链接存在」的唯一时机，而后续事件用
+     * transferId 关联即可——那个 id 不可用于取件，泄露面完全不同。
+     *
+     * 不 await：审计是旁路，让它在请求路径上等一次数据库查询
+     * 会让每次建单多一次往返，而它失败与否都不该影响建单结果。
+     */
+    void emitAudit('transfer.created', {
+      transferId: record.id,
+      receiveCode: record.code,
+      mode: record.mode,
+      kind: record.kind,
+      fileCount: record.files.length,
+      totalBytes: record.totalBytes,
+      retentionHours: record.retentionHours,
+      permanent: record.permanent,
+      recipientOnly: record.recipientOnly,
+      // 收件人与发送人都脱敏：SIEM 要的是「谁和谁在哪个域之间传」，
+      // 不需要具体是谁——而具体是谁一旦出境就收不回来
+      senderEmail: ctx.senderLabel.includes('@') ? maskEmail(ctx.senderLabel) : null,
+      recipientEmail: record.recipientEmail ? maskEmail(record.recipientEmail) : null,
+    });
 
     return toTransferDto(record, ctx.userId);
   }
@@ -561,41 +644,70 @@ export class TransferService {
     if (!row.expiresAt) {
       throw Errors.conflict('这条传输是永久保存的，不会过期，不需要续约');
     }
-    if (row.extendedCount >= MAX_RENEWALS) {
-      throw Errors.conflict(
-        `每条传输只能续约 ${MAX_RENEWALS} 次，这条已经用过了。` +
-          `如需更长的保留时间，请重新选择保留时长再发一次`,
-      );
-    }
 
     /**
-     * 基准取「现在」与「原到期时刻」中较晚的那个。
+     * CAS 循环：把「读到的旧值」写进条件更新，数据库核对不匹配即失败。
      *
-     * 已经过期但还没被巡检清掉的记录，续约要能救回来——
-     * 此时从原到期时刻往后加毫无意义（那是过去），必须从现在起算。
+     * 两个并发续约若不做这件事：都读到 extendedCount=0，都通过上限检查，
+     * 各自写 1 —— 「只能续一次」变成两次，且过期索引登记的时刻互相覆盖。
      */
-    const baseMs = Math.max(Date.now(), new Date(row.expiresAt).getTime());
-    const nextMs = baseMs + RENEWAL_HOURS * 3600_000;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (row.extendedCount >= MAX_RENEWALS) {
+        throw Errors.conflict(
+          `每条传输只能续约 ${MAX_RENEWALS} 次，这条已经用过了。` +
+            `如需更长的保留时间，请重新选择保留时长再发一次`,
+        );
+      }
 
-    const updated = await this.repos.transfers.update(id, {
-      expiresAt: new Date(nextMs).toISOString(),
-      extendedCount: row.extendedCount + 1,
-      // 续约后允许重新提醒一次：上一轮的提醒已经发过了
-      notifiedAt: null,
-    });
-    if (!updated) throw Errors.notFound('传输记录不存在');
+      /**
+       * 基准取「现在」与「原到期时刻」中较晚的那个。
+       *
+       * 已经过期但还没被巡检清掉的记录，续约要能救回来——
+       * 此时从原到期时刻往后加毫无意义（那是过去），必须从现在起算。
+       */
+      const baseMs = Math.max(Date.now(), new Date(row.expiresAt).getTime());
+      const nextMs = baseMs + RENEWAL_HOURS * 3600_000;
 
-    // 过期索引必须跟着改，否则巡检会按旧时刻把它清掉
-    await this.scheduleExpiry(updated.id, updated.expiresAt!);
+      const updated = await this.repos.transfers.conditionalUpdate(
+        id,
+        { extendedCount: row.extendedCount, expiresAt: row.expiresAt },
+        {
+          expiresAt: new Date(nextMs).toISOString(),
+          extendedCount: row.extendedCount + 1,
+          // 续约后允许重新提醒一次：上一轮的提醒已经发过了
+          notifiedAt: null,
+        },
+      );
 
-    logger.info('transfer renewed', {
-      transferId: id,
-      hours: RENEWAL_HOURS,
-      expiresAt: updated.expiresAt,
-      extendedCount: updated.extendedCount,
-    });
+      if (updated) {
+        // 过期索引必须跟着改，否则巡检会按旧时刻把它清掉
+        await this.scheduleExpiry(updated.id, updated.expiresAt!);
 
-    return toTransferDto(updated, userId);
+        logger.info('transfer renewed', {
+          transferId: id,
+          hours: RENEWAL_HOURS,
+          expiresAt: updated.expiresAt,
+          extendedCount: updated.extendedCount,
+        });
+        return toTransferDto(updated, userId);
+      }
+
+      // 条件不匹配：有并发修改。重读后按最新状态重判（上限、状态、过期时刻）
+      const fresh = await this.repos.transfers.findById(id);
+      if (!fresh) throw Errors.notFound('传输记录不存在');
+      if (fresh.senderId !== userId) throw Errors.forbidden('只有发送方可以续约');
+      if (fresh.status === 'expired' || fresh.status === 'canceled') {
+        throw Errors.conflict('这条传输已经结束，无法续约');
+      }
+      if (!fresh.expiresAt) {
+        throw Errors.conflict('这条传输是永久保存的，不会过期，不需要续约');
+      }
+      row.extendedCount = fresh.extendedCount;
+      row.expiresAt = fresh.expiresAt;
+    }
+
+    // 三轮都有并发修改：让调用方重试，而不是带着不断变化的基准硬闯
+    throw Errors.conflict('续约请求冲突，请稍后重试');
   }
 
   /**
@@ -642,6 +754,14 @@ export class TransferService {
       errorMessage: '发送方已提前删除，文件实体已销毁',
     });
     if (!updated) throw Errors.notFound('传输记录不存在');
+
+    void emitAudit('transfer.deleted', {
+      transferId: updated.id,
+      reason: 'sender-deleted',
+      mode: updated.mode,
+      fileCount: updated.files.length,
+      totalBytes: updated.totalBytes,
+    });
 
     // 已取消的记录不该再被巡检扫到，从索引里摘掉省一轮无用的查询
     await this.expiryIndex?.forget([updated.id]);
@@ -745,6 +865,25 @@ export class TransferService {
 
     const firstTime = row.firstDownloadedAt === null;
     const updated = await this.repos.transfers.markDownloaded(row.id, nowIso());
+
+    /*
+     * 只在**第一次**取件时外送。
+     *
+     * 一个多文件的传输，用户会逐个点下载，每次都发一条会让下游收到
+     * 「同一份文件被取了 12 次」的假象——而事实是他点了 12 个文件名。
+     * 「第一次被取走」才是 audit 意义上的那个事实；重复计数属于统计口径，
+     * 由 downloadCount 列负责，不占用外送通道。
+     */
+    if (firstTime) {
+      void emitAudit('transfer.downloaded', {
+        transferId: row.id,
+        mode: row.mode,
+        fileCount: row.files.length,
+        totalBytes: row.totalBytes,
+        // 取件人身份一律不外送：那是「谁在看这份文件」，与审计目的无关
+      });
+    }
+
     // 计数失败不该让下载失败——文件已经能下，回执是附属动作
     return { firstTime, count: updated?.downloadCount ?? row.downloadCount + 1 };
   }
@@ -782,12 +921,24 @@ export class TransferService {
       throw Errors.conflict('这条传输已被其他账号接收');
     }
 
-    const updated = await this.repos.transfers.update(row.id, {
-      recipientUserId,
-      status: row.status === 'pending' ? 'connecting' : row.status,
-      counterpartLabel: `${row.counterpartLabel.split('（')[0]} → 已接收`,
-    });
-    if (!updated) throw Errors.notFound('传输记录不存在');
+    /**
+     * 绑定用 CAS：期望「recipientUserId 仍是读到的那个值」。
+     *
+     * 两个账号同时点开同一条普通链接、同时 accept：
+     * 不加条件的话两个 UPDATE 都会生效，后写者把先写者的归属顶掉——
+     * 取件回执（firstDownloadedAt 之外唯一的身份归属）就这么丢了。
+     * 条件更新保证只有一个赢家，输家在这里拿到明确的冲突提示。
+     */
+    const updated = await this.repos.transfers.conditionalUpdate(
+      row.id,
+      { recipientUserId: row.recipientUserId },
+      {
+        recipientUserId,
+        status: row.status === 'pending' ? 'connecting' : row.status,
+        counterpartLabel: `${row.counterpartLabel.split('（')[0]} → 已接收`,
+      },
+    );
+    if (!updated) throw Errors.conflict('这条传输已被其他账号接收');
     return toTransferDto(updated, recipientUserId);
   }
 
@@ -818,6 +969,40 @@ export class TransferService {
     });
 
     if (!updated) throw Errors.notFound('传输记录不存在');
+
+    /*
+     * 只有两个状态值得外送：完成与失败。
+     *
+     * pending / connecting / transferring 都是过程态，变化频繁且不构成
+     * 「已发生的事实」——把它们也发出去，下游收到的会是「同一件事的五条记录」，
+     * 而 SIEM 要的是可追溯的关键节点，不是进度条。
+     */
+    if (status === 'completed') {
+      void emitAudit('transfer.completed', {
+        transferId: updated.id,
+        mode: updated.mode,
+        kind: updated.kind,
+        fileCount: updated.files.length,
+        totalBytes: updated.totalBytes,
+        // 与创建事件同一口径：脱敏后再外送
+        senderEmail: maskEmail(updated.counterpartLabel.includes('@') ? updated.counterpartLabel : ''),
+      });
+    } else if (status === 'failed') {
+      void emitAudit('transfer.failed', {
+        transferId: updated.id,
+        mode: updated.mode,
+        /**
+         * 失败原因**原文外送**。
+         *
+         * 这一条与其它字段相反：它是「为什么失败」的唯一线索，
+         * 脱敏后只剩「失败了」三个字，对排障毫无价值。
+         * 风险可控是因为 errorMessage 由服务端或客户端的固定文案产生
+         * （不含文件名、不含路径、不含收件人身份）。
+         */
+        reason: updated.errorMessage?.slice(0, 200) ?? null,
+      });
+    }
+
     return toTransferDto(updated, userId);
   }
 
@@ -880,6 +1065,8 @@ export class TransferService {
       errorMessage: null,
       degradedAt: nowIso(),
       degradeReason: reason.slice(0, 200),
+      // 降级后才第一次落盘：此刻盖存储戳（与建单盖戳同一套语义）
+      storageRef: await activeStorageRef(),
     });
     if (!updated) throw Errors.notFound('传输记录不存在');
 
@@ -973,6 +1160,28 @@ export class TransferService {
       if (updated) {
         cleaned.push(updated);
         toForget.push(row.id);
+
+        /*
+         * 销毁也外送一条。
+         *
+         * 这是合规场景里价值最高的一条：客户要能证明「这份文件确实在
+         * 6 小时后被销毁了」，而不是只听我们口头承诺。
+         *
+         * 不会重复：这个循环只处理「当前状态还不是 expired」的记录，
+         * 每条记录一生只会在这里被改写成 expired 一次。
+         *
+         * 局域网房间不报：它从来没存过字节，销毁的是一个见面凭据。
+         */
+        if (!row.lanOnly) {
+          void emitAudit('transfer.deleted', {
+            transferId: updated.id,
+            reason: 'expired',
+            mode: updated.mode,
+            fileCount: updated.files.length,
+            totalBytes: updated.totalBytes,
+            retentionHours: updated.retentionHours,
+          });
+        }
       }
     }
 
@@ -1022,97 +1231,152 @@ export class TransferService {
   }
 
   /**
-   * 匿名发送的单文件 / 单房间限额（U1）。
+   * 组装本次建单要执行的配额规则。
    *
-   * 比注册用户严一个数量级，理由很直接：这是唯一一条「不用留下任何可追责身份」
-   * 的上传路径。额度宽松就等于送给别人一个免费图床。
+   * 规则只在这里「声明」，执行交给 createWithinQuota → createWithRelayQuota
+   * （原子临界区）。条目按「越具体越先报」排：账号 → 组织 → IP。
    */
-  private assertAnonQuota(files: FileMeta[], totalBytes: number): void {
-    const quota = config.anon;
-
-    const tooBig = files.find((f) => f.size > quota.maxFileSize);
-    if (tooBig) {
-      throw Errors.tooLarge(
-        `匿名发送单个文件不能超过 ${formatBytes(quota.maxFileSize)}。` +
-          `登录后可以传更大的文件，同网传输也不占额度`,
-      );
-    }
-
-    if (totalBytes > quota.maxRoomBytes) {
-      throw Errors.tooLarge(
-        `匿名发送一次最多 ${formatBytes(quota.maxRoomBytes)}，这次是 ${formatBytes(totalBytes)}。请登录后再传`,
-      );
-    }
-  }
-
-  /**
-   * 匿名每日额度（U1）。
-   *
-   * 用 sumRelayBytesForUser 而不是另建计数器：
-   * 影子账号每天都是一个新账号（见 shadow-account.ts），
-   * 所以「这个账号当前占用的字节」天然就是「今天的用量」——
-   * 只要把阈值换成日额度即可，不需要任何额外字段或巡检任务。
-   *
-   * 这是「配额按账号算」这条承诺在匿名场景下的直接红利：
-   * 打开匿名通道没有新增一个配额维度，只是给影子账号配了一个更小的数。
-   */
-  private async assertAnonDailyQuota(totalBytes: number, userId: string): Promise<void> {
-    const limit = config.anon.dailyBytes;
-    if (limit <= 0) return;
-
-    const used = await this.repos.transfers.sumRelayBytesForUser(userId, nowIso());
-    if (used + totalBytes > limit) {
-      const left = Math.max(0, limit - used);
-      throw Errors.tooLarge(
-        `今天的匿名额度不够：已用 ${formatBytes(used)}，剩余 ${formatBytes(left)}，` +
-          `本次需要 ${formatBytes(totalBytes)}。登录后额度更大`,
-      );
-    }
-  }
-
-  /**
-   * 中转配额校验。
-   *
-   * 这里刻意在建房时就拒，而不是等分片上传到一半：
-   * 用户已经等了半小时上传，突然在第 90% 被拒，比一开始就不让点更糟。
-   *
-   * 三道关卡按「越具体越先报」排：
-   * 1. 单文件中转上限 —— 明确指出是哪个文件
-   * 2. 单房间总量上限 —— 这批文件合起来太大
-   * 3. 账号在途总量上限 —— 历史未过期房间已经占满了
-   */
-  private async assertRelayQuota(
+  private buildQuotaRules(
+    _input: CreateTransferInput,
+    ctx: CreateTransferContext,
+    mode: TransferMode,
     files: FileMeta[],
     totalBytes: number,
-    userId: string,
-  ): Promise<void> {
-    const quota = config.relayQuota;
+  ): QuotaRule[] {
+    void files;
+    if (mode !== 'relay') return [];
 
-    const tooBig = files.filter((f) => f.size > quota.maxFileSize);
+    const rules: QuotaRule[] = [];
+
+    /**
+     * 账号维度。
+     *
+     * 匿名账号用另一套更紧的额度——它**仍然是「按账号」**的：影子账号就是账号。
+     * 注意匿名日额度按「今天发过多少」算（影子账号每天都是新账号，
+     * 在途口径天然等价，见 shadow-account.ts）；这里统一交给仓储层按维度执行。
+     */
+    if (ctx.senderKind === 'anon') {
+      if (config.anon.dailyBytes > 0) {
+        rules.push({
+          check: {
+            dimension: 'user',
+            key: ctx.userId,
+            limitBytes: config.anon.dailyBytes,
+            incomingBytes: totalBytes,
+          },
+          describe: (used, limit) =>
+            `今天的匿名额度不够：已用 ${formatBytes(used)}，剩余 ${formatBytes(Math.max(0, limit - used))}，` +
+            `本次需要 ${formatBytes(totalBytes)}。登录后额度更大`,
+        });
+      }
+    } else if (config.relayQuota.maxUserBytes > 0) {
+      rules.push({
+        check: {
+          dimension: 'user',
+          key: ctx.userId,
+          limitBytes: config.relayQuota.maxUserBytes,
+          incomingBytes: totalBytes,
+        },
+        describe: (used, limit) =>
+          `服务器中转额度不够：你还有 ${formatBytes(used)} 未过期，` +
+          `剩余额度 ${formatBytes(Math.max(0, limit - used))}，本次需要 ${formatBytes(totalBytes)}。` +
+          `同网传输不占额度`,
+      });
+    }
+
+    /**
+     * 组织维度（NEW：按组织算额度）。
+     * 团队空间的价值就是「成本由空间承担」——没有这一条，
+     * 组织只是个名字，谁来中转都花自己的额度，空间形同虚设。
+     */
+    if (ctx.orgId && config.org.maxRelayBytes > 0) {
+      rules.push({
+        check: {
+          dimension: 'org',
+          key: ctx.orgId,
+          limitBytes: config.org.maxRelayBytes,
+          incomingBytes: totalBytes,
+        },
+        describe: (used, limit) =>
+          `组织空间的中转额度不够：该空间已占用 ${formatBytes(used)}，剩余 ${formatBytes(Math.max(0, limit - used))}，` +
+          `本次需要 ${formatBytes(totalBytes)}。请清理已完成的传输或联系管理员调整`,
+      });
+    }
+
+    /**
+     * IP 维度（NEW：按来源地址算当日额度）。
+     *
+     * 为什么登录用户也受限：滥用者可以批量注册账号绕过账号额度，
+     * 而出口 IP 换不了。默认关闭（0）——办公室 NAT 出口后是几十个正常人，
+     * 打开前想清楚你们的网络形态。
+     */
+    if (config.limits.ipDailyRelayBytes > 0 && ctx.senderIp) {
+      rules.push({
+        check: {
+          dimension: 'ip',
+          key: ctx.senderIp,
+          limitBytes: config.limits.ipDailyRelayBytes,
+          incomingBytes: totalBytes,
+        },
+        describe: (used, limit) =>
+          `当前网络今天的传输额度已用完：已用 ${formatBytes(used)}，剩余 ${formatBytes(Math.max(0, limit - used))}，` +
+          `本次需要 ${formatBytes(totalBytes)}。同网直传不受影响`,
+      });
+    }
+
+    return rules;
+  }
+
+  /**
+   * 中转的纯输入上限（单文件 / 单房间）。
+   *
+   * 与并发无关，留在服务层；账号/组织/IP 维度走原子建单。
+   * 刻意在建房时就拒，而不是等分片上传到一半：
+   * 用户已经等了半小时上传，突然在第 90% 被拒，比一开始就不让点更糟。
+   */
+  private assertRelayLimits(files: FileMeta[], totalBytes: number, isAnon: boolean): void {
+    const maxFile = isAnon ? config.anon.maxFileSize : config.relayQuota.maxFileSize;
+    const maxRoom = isAnon ? config.anon.maxRoomBytes : config.relayQuota.maxRoomBytes;
+
+    const tooBig = files.filter((f) => f.size > maxFile);
     if (tooBig.length > 0) {
       throw Errors.tooLarge(
-        `「${tooBig[0]!.name}」超过服务器中转单文件上限 ${formatBytes(quota.maxFileSize)}，` +
-          `请改用局域网传输，或压缩后再发`,
+        isAnon
+          ? `匿名发送单个文件不能超过 ${formatBytes(maxFile)}。登录后可以传更大的文件，同网传输也不占额度`
+          : `「${tooBig[0]!.name}」超过服务器中转单文件上限 ${formatBytes(maxFile)}，` +
+              `请改用局域网传输，或压缩后再发`,
       );
     }
 
-    if (totalBytes > quota.maxRoomBytes) {
+    if (totalBytes > maxRoom) {
       throw Errors.tooLarge(
-        `这批文件共 ${formatBytes(totalBytes)}，超过单次中转上限 ${formatBytes(quota.maxRoomBytes)}`,
+        isAnon
+          ? `匿名发送一次最多 ${formatBytes(maxRoom)}，这次是 ${formatBytes(totalBytes)}。请登录后再传`
+          : `这批文件共 ${formatBytes(totalBytes)}，超过单次中转上限 ${formatBytes(maxRoom)}`,
       );
     }
+  }
 
-    if (quota.maxUserBytes > 0) {
-      const inUse = await this.repos.transfers.sumRelayBytesForUser(userId, nowIso());
-      if (inUse + totalBytes > quota.maxUserBytes) {
-        const left = Math.max(0, quota.maxUserBytes - inUse);
-        throw Errors.tooLarge(
-          `服务器中转额度不够：你还有 ${formatBytes(inUse)} 未过期，` +
-            `剩余额度 ${formatBytes(left)}，本次需要 ${formatBytes(totalBytes)}。` +
-            `同网传输不占额度`,
-        );
-      }
-    }
+  /**
+   * 在配额守卫下原子建单。
+   *
+   * 失败语义在服务层拼装：仓储层只回「哪个维度、用了多少、上限多少」，
+   * 面向用户的文案（该去清理、该登录、该联系谁）由规则声明方负责。
+   */
+  private async createWithinQuota(
+    record: TransferCreateInput,
+    rules: QuotaRule[],
+  ): Promise<TransferRecord> {
+    const result = await this.repos.transfers.createWithRelayQuota(
+      record,
+      rules.map((r) => r.check),
+    );
+    if (result.ok) return result.record;
+
+    const rule = rules.find((r) => r.check.dimension === result.dimension);
+    throw rule
+      ? Errors.tooLarge(rule.describe(result.used, result.limit))
+      : Errors.tooLarge('服务器中转额度不足');
   }
 }
 

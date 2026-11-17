@@ -9,6 +9,7 @@
  * 3. **不承诺做不到的事**。模板里不写「附件已加密」这类听起来很美但没实现的话——
  *    用户按邮件里的描述去理解产品，写错一句就是一次信任损失。
  */
+import type { WeeklyUsage } from '@yankdrop/shared';
 import type { MailMessage } from '../lib/smtp.js';
 
 export interface MailBranding {
@@ -342,4 +343,114 @@ export function costAlertMail(
       '这条告警来自中转成本阈值配置（RELAY_WARN_*）。阈值设为 0 可关闭。',
     ),
   };
+}
+
+/* ─────────────── 8. 用量周报（发给账号本人，C 组）─────────────── */
+
+/**
+ * 用量周报。
+ *
+ * 三条内容原则，都与「这封信会不会被当成噪音」有关：
+ *
+ * 1. **先给结论，再给数字**。第一句就是「发了 12 次，对方取走 9 次」，
+ *    而不是先摆一张表格让人自己算。周报的价值是省掉「我得点进去看」。
+ * 2. **不制造焦虑**。取件率低不写「你的文件没人要」这类措辞；
+ *    未取件是对方还没打开，不是发送方做错了什么。
+ * 3. **退订入口必须可见且一句话说清**。写信箱里最忌讳「找不到怎么退」——
+ *    用户找不到退订按钮时，下一步就是把这封信标成垃圾邮件，
+ *    那会连带影响所有系统通知的送达率（取件回执、密码重置都走同一条通道）。
+ */
+export function weeklyDigestMail(
+  brand: MailBranding,
+  input: {
+    displayName: string;
+    window: { from: string; to: string };
+    usage: WeeklyUsage;
+    usageText: {
+      relayBytesText: string;
+      directBytesText: string;
+      pickupRateText: string;
+      successRateText: string;
+    };
+  },
+): MailMessage {
+  const { usage, usageText } = input;
+  const subject = `上周你拽了 ${usage.created} 次${
+    usage.completed > 0 ? `，对方取走 ${usage.pickedUp} 次` : ''
+  }`;
+
+  const rangeText = `${formatRangeDate(input.window.from)} — ${formatRangeDate(input.window.to)}`;
+
+  const rows: Array<{ label: string; value: string }> = [
+    { label: '发起的传输', value: `${usage.created} 次` },
+    { label: '成功完成', value: `${usage.completed} 次（${usageText.successRateText}）` },
+    { label: '已被取件', value: `${usage.pickedUp} 次（${usageText.pickupRateText}）` },
+    { label: '走中转的字节', value: usageText.relayBytesText },
+    { label: '同网直传的字节', value: `${usageText.directBytesText}（没经过服务器）` },
+  ];
+
+  if (usage.failed > 0) {
+    rows.push({ label: '失败', value: `${usage.failed} 次` });
+  }
+
+  const top = usage.topRecipients.length
+    ? `这周你最常投给：${usage.topRecipients.map((r) => `${r.email}（${r.count} 次）`).join('、')}。`
+    : '';
+
+  /**
+   * 「走中转的字节」这一行刻意保留，即使它是 0。
+   *
+   * 因为它正是产品最强的卖点所在：同网直传一个字节都不上传。
+   * 一个 0 在这里不是「没数据」，而是「你这周没花服务器一分钱」——
+   * 那是值得每周说一次的事实。
+   */
+  const textLines = [
+    `${input.displayName}，上周（${rangeText}）的使用情况：`,
+    '',
+    ...rows.map((r) => `  ${r.label}：${r.value}`),
+    ...(top ? ['', top] : []),
+    '',
+    '想看看具体是哪几条？打开传输记录：',
+    `${brand.origin}/transfers`,
+    '',
+    '不想每周收到这封信？在设置页关掉「用量周报」即可：',
+    `${brand.origin}/settings`,
+    '',
+    '—— 拽一下 YankDrop',
+  ];
+
+  const tableRows = rows
+    .map(
+      (r) =>
+        `<tr><td style="padding:7px 0;font-size:12.5px;color:#98a2ab;">${escapeHtml(r.label)}</td>
+         <td style="padding:7px 0;font-size:12.5px;color:#1b1f22;text-align:right;font-weight:600;">${escapeHtml(r.value)}</td></tr>`,
+    )
+    .join('');
+
+  return {
+    to: '',
+    subject,
+    text: textLines.join('\n'),
+    html: shell(
+      subject,
+      para(`统计区间 ${escapeHtml(rangeText)}。`) +
+        `<table role="presentation" style="width:100%;border-collapse:collapse;">${tableRows}</table>` +
+        (top ? para(escapeHtml(top)) : '') +
+        button(`${brand.origin}/transfers`, '查看传输记录') +
+        para('同网直传的字节完全没经过服务器；只有跨网的那部分才会占用中转配额。') +
+        para(
+          `<span style="font-size:12px;color:#98a2ab;">不想每周收到这封信？在 <a href="${escapeHtml(
+            `${brand.origin}/settings`,
+          )}" style="color:#5b6b7a;">设置页</a>关掉「用量周报」即可。</span>`,
+        ),
+      '你收到这封信，是因为你在这个账号的设置里开着「用量周报」。',
+    ),
+  };
+}
+
+/** 2026-11-09T00:00:00.000Z → 11 月 9 日 */
+function formatRangeDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${d.getUTCMonth() + 1} 月 ${d.getUTCDate()} 日`;
 }

@@ -30,6 +30,7 @@ import { config } from '../lib/env.js';
 import { Errors } from '../lib/errors.js';
 import { nowIso } from '../lib/id.js';
 import { logger } from '../lib/logger.js';
+import { emitAudit } from './audit-bus.js';
 import type {
   CostAggregate,
   FunnelAggregate,
@@ -40,7 +41,7 @@ import type {
   UserListQuery,
   UserRecord,
 } from '../repositories/types.js';
-import type { RelayService } from './relay.service.js';
+import type { RelayForPurge, RelayService } from './relay.service.js';
 import type { ExpiryIndex } from './expiry-index.js';
 import { toTransferDto } from './transfer.service.js';
 
@@ -70,8 +71,11 @@ export class AdminService {
   constructor(
     private readonly repos: Repos,
     private readonly deps: {
-      /** 作废记录时顺手删实体；未配置存储时传 null */
-      relay: RelayService | null;
+      /**
+       * 作废记录时删实体的存储解析器（按传输快照路由到原存储）。
+       * 返回 null = 存储暂不可用，调用方跳过实体删除。
+       */
+      relayFor: RelayForPurge;
       expiryIndex: ExpiryIndex | null;
       /**
        * 举报处置回执（A3）的发信函数。
@@ -276,21 +280,25 @@ export class AdminService {
     const ids = rows.map((r) => r.id);
     const now = nowIso();
 
-    // 并发取三类聚合，避免对每个用户在循环里各发三条查询
+    /*
+     * 三类聚合都走**一次**分组查询（O(pageSize) 条 SQL 变成 3 条）：
+     * 之前的写法是「每用户两条查询」——20 行的页面就是 40 条 SQL，
+     * 且随页大小线性增长。这正是列表页打开慢的头号原因。
+     */
     const [relayBytes, transferCounts, sessionCounts] = await Promise.all([
-      Promise.all(ids.map((id) => this.repos.transfers.sumRelayBytesForUser(id, now))),
-      Promise.all(ids.map((id) => this.repos.transfers.countForSender(id))),
+      this.repos.transfers.sumRelayBytesForUsers(ids, now),
+      this.repos.transfers.countForSenders(ids),
       this.repos.refreshTokens.countActiveByUser(ids),
     ]);
 
-    return rows.map((r, i) => ({
+    return rows.map((r) => ({
       id: r.id,
       email: r.email,
       displayName: r.displayName,
       createdAt: r.createdAt,
       disabledAt: r.disabledAt,
-      relayBytesInUse: relayBytes[i] ?? 0,
-      transferCount: transferCounts[i] ?? 0,
+      relayBytesInUse: relayBytes[r.id] ?? 0,
+      transferCount: transferCounts[r.id] ?? 0,
       activeSessionCount: sessionCounts[r.id] ?? 0,
       canUploadPermanent: r.canUploadPermanent,
     }));
@@ -310,8 +318,9 @@ export class AdminService {
     if (!record) throw Errors.notFound('传输记录不存在');
     if (record.status === 'expired') throw Errors.conflict('该传输已过期，无需再作废');
 
-    if (record.mode === 'relay' && this.deps.relay) {
-      await this.deps.relay.purge(record.id);
+    if (record.mode === 'relay') {
+      const relay = await this.deps.relayFor(record);
+      if (relay) await relay.purge(record.id);
     }
 
     const updated = await this.repos.transfers.update(record.id, {
@@ -387,8 +396,9 @@ export class AdminService {
      */
     if (kind === 'report' && input.status === 'resolved' && transfer) {
       if (transfer.status !== 'expired' && transfer.status !== 'canceled') {
-        if (transfer.mode === 'relay' && this.deps.relay) {
-          await this.deps.relay.purge(transfer.id).catch((err) => {
+        if (transfer.mode === 'relay') {
+          const relay = await this.deps.relayFor(transfer);
+          await (relay ? relay.purge(transfer.id) : Promise.resolve()).catch((err) => {
             // 实体删失败不阻断处置：记录会被置为 canceled，巡检也不会再碰它，
             // 所以必须记 error 让运维手工清，而不是静默放过
             logger.error('purge on report resolve failed', {
@@ -494,6 +504,27 @@ export class AdminService {
       }
     }
 
+    /*
+     * 审计外送（C 组）：处置是「合规事实」，属于最该被外送的一类。
+     *
+     * 只送终态。reviewing 是内部流转，外送出去会让下游收到
+     * 「同一个工单被处置了三次」——而 SIEM 的处置日志是用来对账的，
+     * 不是用来记流水账的。
+     */
+    if (finalState) {
+      void emitAudit('report.resolved', {
+        reportId: report.id,
+        transferId: report.transferId,
+        kind,
+        status: input.status,
+        // 处置说明里可能含被举报人的描述，但那是管理员写的判定依据，
+        // 属于审计必需内容；截断只是防止一坨长文本撑爆下游
+        resolution: (input.resolution ?? '').slice(0, 300) || null,
+        senderDisabled: input.disableSender,
+        by: input.adminId,
+      });
+    }
+
     logger.info('ticket resolved', {
       reportId: report.id,
       kind,
@@ -516,6 +547,8 @@ export class AdminService {
     repositoryReady: boolean;
     storageReady: boolean;
     storageDriver: string;
+    storageProvider: string | null;
+    storageProviderLabel: string | null;
     storageDetail: string | null;
     expiryBackend: string;
     expiryAvailable: boolean;
@@ -531,6 +564,8 @@ export class AdminService {
       repository: { driver: this.repos.driver, ready: probe.repositoryReady },
       storage: {
         driver: probe.storageDriver,
+        provider: probe.storageProvider,
+        providerLabel: probe.storageProviderLabel,
         ready: probe.storageReady,
         detail: probe.storageDetail,
       },

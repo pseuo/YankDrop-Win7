@@ -11,6 +11,7 @@ import { RELAY_CHUNK_SIZE } from '@yankdrop/shared';
 import { Errors } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { fileScope, partKey, transferPrefix, type RelayStorage } from '../storage/types.js';
+import { getStorage } from '../storage/index.js';
 import type { TransferRecord } from '../repositories/types.js';
 
 /** 第 part 个分片（1 基）应有的字节数 */
@@ -22,6 +23,36 @@ export function expectedPartSize(fileSize: number, part: number): number {
 export function totalChunksOf(fileSize: number): number {
   return Math.ceil(fileSize / RELAY_CHUNK_SIZE);
 }
+
+/**
+ * 「按传输快照路由存储」的清理回调。
+ *
+ * 每条传输的分片落在建单时盖章的那个存储上（Transfer.storageRef）——
+ * 后台切换存储只影响新传输，存量传输的清理必须回到原存储去删。
+ * 存储初始化失败（配错 / 暂不可用）时**跳过实体删除**并记日志，
+ * 让调用方继续推进状态：记录很快会被过期巡检再扫到，届时再删；
+ * 实体操作本身的失败如实抛出（巡检会整条重试）。
+ */
+export function relayPurge(): (row: Pick<TransferRecord, 'id' | 'storageRef'>) => Promise<void> {
+  return async (row) => {
+    let relay: RelayService;
+    try {
+      relay = new RelayService(await getStorage(row.storageRef));
+    } catch (err) {
+      logger.warn('storage unavailable, purge deferred', {
+        transferId: row.id,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+    await relay.purge(row.id);
+  };
+}
+
+/** 按传输取存储实例；返回 null = 存储暂不可用（调用方决定跳过还是报错） */
+export type RelayForPurge = (
+  row: Pick<TransferRecord, 'id' | 'storageRef'>,
+) => Promise<RelayService | null>;
 
 export class RelayService {
   constructor(private readonly storage: RelayStorage) {}

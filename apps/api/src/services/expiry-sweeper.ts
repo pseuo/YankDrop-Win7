@@ -17,13 +17,18 @@
  * 时间窗口互相错开，日志里变成两条不相干的时间线。
  */
 import { getRepos } from '../repositories/index.js';
-import { getStorage } from '../storage/index.js';
-import { RelayService } from '../services/relay.service.js';
+import { relayPurge } from '../services/relay.service.js';
 import { TransferService } from '../services/transfer.service.js';
 import { getExpiryIndex, resetExpiryIndex, type ExpiryIndex } from '../services/expiry-index.js';
 import { getMailService } from '../services/mail.service.js';
+import { getPushService } from '../services/push.service.js';
 import { notifyExpiryReminder } from '../services/notifier.js';
+import { formatRemaining } from '@yankdrop/shared';
 import { maybeAlertCost } from '../services/cost-guard.js';
+import { WeeklyDigestService } from '../services/weekly-digest.js';
+import { getAudit } from '../services/audit-bus.js';
+import { refreshOpsMetrics } from '../services/ops-metrics.js';
+import { expirySweptTotal, expirySweepRunsTotal } from '../lib/metrics.js';
 import { config } from '../lib/env.js';
 import { logger } from '../lib/logger.js';
 
@@ -94,15 +99,16 @@ export function startExpirySweeper() {
     const fullScan = ticks % FULL_SCAN_EVERY === 1;
     try {
       const repos = await getRepos();
-      const relay = new RelayService(await getStorage());
       const service = new TransferService(repos, index);
 
-      // 先删实体再标记过期：实体删失败时状态保持不变，下一轮还会被扫到
-      const cleaned = await service.sweepExpired((row) => relay.purge(row.id), {
+      // 先删实体再标记过期：实体删失败时状态保持不变，下一轮还会被扫到。
+      // 每条记录按自己的存储快照路由（存量传输可能还在后台切换前的存储上）
+      const cleaned = await service.sweepExpired(relayPurge(), {
         useIndex: !fullScan,
       });
 
       if (cleaned.length > 0) {
+        expirySweptTotal.inc({ path: fullScan ? 'full-scan' : 'index' }, cleaned.length);
         logger.info('expiry sweep completed', {
           count: cleaned.length,
           path: fullScan ? 'full-scan' : 'index',
@@ -115,7 +121,76 @@ export function startExpirySweeper() {
 
       // 成本告警：同一轮里检查阈值，避免再开一个定时器
       await maybeAlertCost(repos, getMailService());
+
+      /*
+       * 审计外送投递：同一轮里顺带跑。
+       *
+       * 为什么挂在清理巡检里而不是自带定时器：outbox 的语义就是
+       * 「攒着，等到下一次有人经过时送出去」。它的延迟容忍度是分钟级
+       * （下游是 SIEM，不是实时告警），与过期清理的时间尺度一致。
+       * 单独开一个 5 秒的定时器只会让日志里多一条无关的时间线。
+       */
+      try {
+        const audit = getAudit();
+        const result = await audit.dispatchDue();
+        if (result.attempted > 0) {
+          logger.info('audit dispatch completed', result);
+        }
+      } catch (err) {
+        // 审计服务未初始化（比如某个测试只起了部分依赖）不该拖垮清理
+        logger.warn('audit dispatch unavailable', {
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+
+      /*
+       * 用量周报：只在「周一 9 点之后」的轮次里尝试。
+       *
+       * 判重交给 markWeeklyDigestSent（同一天后续轮次会被跳过），
+       * 所以这里用「>= 9 点」而不是「正好 9:00」——进程恰好在 9:00 重启
+       * 不能让整批用户这一周都收不到信。
+       */
+      if (config.weeklyDigest.enabled && WeeklyDigestService.inSendWindow(Date.now())) {
+        const digest = new WeeklyDigestService(repos, getMailService());
+        const result = await digest.run();
+        if (result.sent > 0) {
+          logger.info('weekly digest batch', result);
+        }
+      }
+
+      /*
+       * 本地审计事件的保留期清理（NEW-3）：每小时跑一次（每 60 轮）。
+       * 本地留存不是「永远留着」：合规留存期默认 90 天，
+       * 到期清理是刻意的——审计表无限增长会让每次翻页越来越慢，
+       * 而 90 天是绝大多数合规要求（等保 / ISO 27001 例行做法）的下限。
+       */
+      if (ticks % 60 === 0) {
+        try {
+          const before = new Date(Date.now() - 90 * 24 * 3600_000).toISOString();
+          const purged = await repos.auditEvents.purgeOld(before);
+          if (purged > 0) {
+            logger.info('audit events purged', { count: purged, olderThan: before });
+          }
+        } catch (err) {
+          logger.warn('audit events purge failed', {
+            reason: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      /*
+       * 指标快照：放在最后。
+       *
+       * 顺序是有意的——它的两个数（中转占用 / outbox 积压）恰好是
+       * 这一轮前面几步的结果，所以放在最后才能反映「本轮清理之后」的真实水位。
+       * 它也不会抛（见 services/ops-metrics.ts），放最后同时保证
+       * 「即使它出问题，前面该干的活已经干完了」。
+       */
+      await refreshOpsMetrics(repos);
+
+      expirySweepRunsTotal.inc({ result: 'ok' });
     } catch (err) {
+      expirySweepRunsTotal.inc({ result: 'error' });
       logger.error('expiry sweep failed, will retry next round', {
         reason: err instanceof Error ? err.message : String(err),
       });
@@ -147,10 +222,12 @@ async function sendReminders(
   repos: Awaited<ReturnType<typeof getRepos>>,
   service: TransferService,
 ): Promise<void> {
-  if (!config.mail.enabled) return;
+  // 邮件与 Push 任一通道开着就跑：只配了 VAPID 的部署也需要到期提醒
+  if (!config.mail.enabled && !config.webPush.enabled) return;
   if (remindedIds.size > 5000) remindedIds.clear();
 
   const mail = getMailService();
+  const push = getPushService(repos);
   const now = Date.now();
   const lead = now + REMINDER_LEAD_MS;
 
@@ -180,13 +257,32 @@ async function sendReminders(
     if (expiresAt - now > reminderLeadMs(row.retentionHours)) continue;
 
     remindedIds.add(row.id);
-    try {
-      await notifyExpiryReminder(mail, repos, row);
-    } catch (err) {
-      logger.warn('expiry reminder failed', {
-        transferId: row.id,
-        reason: err instanceof Error ? err.message : String(err),
-      });
+    // 两个通道各自独立try：一个失败不该拖累另一个，更不该让巡检这一轮崩掉
+    if (config.mail.enabled) {
+      try {
+        await notifyExpiryReminder(mail, repos, row);
+      } catch (err) {
+        logger.warn('expiry reminder failed', {
+          channel: 'mail',
+          transferId: row.id,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    if (config.webPush.enabled) {
+      try {
+        await push.notifyExpiry({
+          senderId: row.senderId,
+          code: row.code,
+          remainingText: formatRemaining(row.expiresAt),
+        });
+      } catch (err) {
+        logger.warn('expiry reminder failed', {
+          channel: 'push',
+          transferId: row.id,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   }
 
