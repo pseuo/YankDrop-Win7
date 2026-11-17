@@ -284,6 +284,8 @@ type FileMeta struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
 	Mime string `json:"mime"`
+	// Path 是相对路径（目录传输时保留结构）。服务端默认空串。
+	Path string `json:"path,omitempty"`
 }
 
 // Transfer 是传输记录的视图。

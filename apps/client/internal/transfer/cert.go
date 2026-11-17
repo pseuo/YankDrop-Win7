@@ -1,79 +1,195 @@
 package transfer
 
+// 自签证书：局域网里没有 PKI，QUIC 又强制 TLS，所以只能自签。
+//
+// v0.4 之前每次启动重新生成，因此对端无法记住「这是上次那台机器」，
+// 也就没法做 TOFU（首次信任）与防冒充。v0.5 起改为**落盘持久化**：
+//   Windows: %AppData%/yankdrop/cert.pem + key.pem
+//   macOS:   ~/Library/Application Support/yankdrop/…
+//   Linux:   $XDG_CONFIG_HOME/yankdrop/…
+//
+// 文件权限 0600（仅本用户可读），与 settings.json / history.jsonl 同一目录。
+// 指纹（sha256 of DER，小写十六进制）写进 mDNS TXT，对端拨号时用它校验，
+// 从而把「同网段任何人都能冒充接收方」这条口子堵上。
+//
+// SAN 不再塞本机 IP：指纹校验与地址无关，而 IP 一旦变化证书就要重签，
+// 重签就换指纹，等于每次换网络都要重新配对——得不偿失。
+
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
 	"math/big"
 	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
 
-// 自签证书只生一次，进程内复用。
-//
-// 为什么每次启动重新生成而不是落盘持久化：
-// 这个证书只用于「同一片局域网内的一次连接」，没有身份连续性需求；
-// 落盘反而会引入「证书文件被读走」的额外风险面，还得处理文件权限。
-// 生成一张 ECDSA P-256 自签证书只需一两毫秒，没必要缓存到磁盘。
 var (
-	certOnce sync.Once
-	certVal  tls.Certificate
+	certOnce   sync.Once
+	certVal    tls.Certificate
+	certPrint  string
+	certLoaded bool
 )
 
-// selfSignedCert 生成（或复用）一张自签证书。
-//
-// SAN 里塞上所有本机地址：QUIC 客户端虽然跳过了证书校验，
-// 但有些实现仍会检查 SAN 是否匹配目标地址，填全一点省掉一类诡异失败。
+const (
+	certFileName = "cert.pem"
+	keyFileName  = "key.pem"
+)
+
+func configDir() string {
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		return ""
+	}
+	return filepath.Join(base, "yankdrop")
+}
+
+// selfSignedCert 返回本机长期身份证书（首次调用时读盘或生成并落盘）。
 func selfSignedCert() tls.Certificate {
-	certOnce.Do(func() {
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			// 没有可用的随机源属于环境级故障，直接 panic 比静默降级好：
-			// 静默降级会让 QUIC 完全不可用而错误信息指向别处。
-			panic("生成 ECDSA 密钥失败：" + err.Error())
-		}
-
-		serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-		if err != nil {
-			panic("生成序列号失败：" + err.Error())
-		}
-
-		template := x509.Certificate{
-			SerialNumber: serial,
-			Subject: pkix.Name{
-				CommonName:   "yankdrop-local",
-				Organization: []string{"YankDrop"},
-			},
-			// 只用于局域网直连，有效期给一年省得反复生成
-			NotBefore: time.Now().Add(-time.Hour),
-			NotAfter:  time.Now().Add(365 * 24 * time.Hour),
-
-			KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
-
-			BasicConstraintsValid: true,
-			DNSNames:              []string{"yankdrop-local", "localhost"},
-			IPAddresses:           localIPs(),
-		}
-
-		der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
-		if err != nil {
-			panic("签发自签证书失败：" + err.Error())
-		}
-
-		certVal = tls.Certificate{
-			Certificate: [][]byte{der},
-			PrivateKey:  key,
-		}
-	})
+	loadOrCreateCert()
 	return certVal
 }
 
-// localIPs 收集本机所有非回环 IP，填进证书 SAN。
+// CertificateFingerprint 返回本机证书指纹（小写十六进制 sha256）。
+// mDNS 广播与 UI 展示都用它。
+func CertificateFingerprint() string {
+	loadOrCreateCert()
+	return certPrint
+}
+
+// FingerprintOfDER 计算一张 DER 证书的指纹，口径与 CertificateFingerprint 一致。
+func FingerprintOfDER(der []byte) string {
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:])
+}
+
+// PeerFingerprint 从 TLS 连接状态里取对端证书指纹。
+// 对端没出示证书（理论上 QUIC 不会）时返回空串。
+func PeerFingerprint(state tls.ConnectionState) string {
+	if len(state.PeerCertificates) == 0 {
+		return ""
+	}
+	return FingerprintOfDER(state.PeerCertificates[0].Raw)
+}
+
+func loadOrCreateCert() {
+	certOnce.Do(func() {
+		if c, p, ok := loadCertFromDisk(); ok {
+			certVal, certPrint, certLoaded = c, p, true
+			return
+		}
+		certVal = generateCert()
+		certPrint = FingerprintOfDER(certVal.Certificate[0])
+		persistCert(certVal)
+	})
+}
+
+func loadCertFromDisk() (tls.Certificate, string, bool) {
+	dir := configDir()
+	if dir == "" {
+		return tls.Certificate{}, "", false
+	}
+	certPEM, err := os.ReadFile(filepath.Join(dir, certFileName))
+	if err != nil {
+		return tls.Certificate{}, "", false
+	}
+	keyPEM, err := os.ReadFile(filepath.Join(dir, keyFileName))
+	if err != nil {
+		return tls.Certificate{}, "", false
+	}
+	c, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil || len(c.Certificate) == 0 {
+		return tls.Certificate{}, "", false
+	}
+	// 过期证书直接弃用（一年有效期，到期自动换新，指纹随之变化，
+	// 对端会提示「设备指纹已变化」，这是正确且必要的行为）。
+	leaf, err := x509.ParseCertificate(c.Certificate[0])
+	if err != nil || time.Now().After(leaf.NotAfter.Add(-24*time.Hour)) {
+		return tls.Certificate{}, "", false
+	}
+	c.Leaf = leaf
+	return c, FingerprintOfDER(c.Certificate[0]), true
+}
+
+func persistCert(c tls.Certificate) {
+	dir := configDir()
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Certificate[0]})
+	keyDER, err := x509.MarshalECPrivateKey(c.PrivateKey.(*ecdsa.PrivateKey))
+	if err != nil {
+		return
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	writeAtomic(filepath.Join(dir, certFileName), certPEM)
+	writeAtomic(filepath.Join(dir, keyFileName), keyPEM)
+}
+
+func writeAtomic(path string, data []byte) {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		_ = os.WriteFile(path, data, 0o600)
+	}
+}
+
+func generateCert() tls.Certificate {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		// 没有可用的随机源属于环境级故障，直接 panic 比静默降级好：
+		// 静默降级会让 QUIC 完全不可用而错误信息指向别处。
+		panic("生成 ECDSA 密钥失败：" + err.Error())
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		panic("生成序列号失败：" + err.Error())
+	}
+	template := x509.Certificate{
+		SerialNumber: serial,
+		Subject: pkix.Name{
+			CommonName:   "yankdrop-local",
+			Organization: []string{"YankDrop"},
+		},
+		NotBefore: time.Now().Add(-time.Hour),
+		NotAfter:  time.Now().Add(365 * 24 * time.Hour),
+
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+
+		BasicConstraintsValid: true,
+		DNSNames:              []string{"yankdrop-local", "localhost"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	if err != nil {
+		panic("签发自签证书失败：" + err.Error())
+	}
+	leaf, _ := x509.ParseCertificate(der)
+	return tls.Certificate{
+		Certificate: [][]byte{der},
+		PrivateKey:  key,
+		Leaf:        leaf,
+	}
+}
+
+// localIPs 收集本机所有非回环 IP。证书 SAN 不再使用，但保留给调试与
+// 命令行 `--version` 输出场景（见 cli 侧使用），避免重复实现。
 func localIPs() []net.IP {
 	ips := []net.IP{net.ParseIP("127.0.0.1")}
 	addrs, err := net.InterfaceAddrs()
@@ -86,4 +202,18 @@ func localIPs() []net.IP {
 		}
 	}
 	return ips
+}
+
+// ShortFingerprint 把 64 位十六进制压成 4 组便于人眼核对的短码，
+// 例如 a1b2-c3d4-e5f6-7890。用于 UI 展示「指纹」，不用于校验。
+func ShortFingerprint(fp string) string {
+	fp = strings.ToLower(strings.TrimSpace(fp))
+	if len(fp) < 12 {
+		return fp
+	}
+	parts := make([]string, 0, 4)
+	for i := 0; i < 16 && i+4 <= len(fp); i += 4 {
+		parts = append(parts, fp[i:i+4])
+	}
+	return strings.Join(parts, "-")
 }

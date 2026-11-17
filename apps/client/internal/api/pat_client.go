@@ -1,0 +1,341 @@
+// 开放 API（/api/v1）客户端：个人访问令牌那条路。
+//
+// ## 与 client.go 的分工
+//
+// client.go 走的是**前台会话**（邮箱密码 → 15 分钟访问令牌 + HttpOnly 刷新 Cookie），
+// 那条路要 CookieJar、要 401 刷新重放，对命令行工具来说全是多余状态。
+//
+// 这个文件走的是**个人访问令牌**：一个静态字符串，没有刷新、没有 Cookie。
+// 因此它刻意**不复用 Client**——共用一个结构体会让「令牌是哪种」
+// 变成一个运行时的 if，而这两种令牌在加密层就是互不认账的（audience 不同）。
+//
+// ## 为什么客户端要支持这条路
+//
+// 客户端原来的定位是「只在同一片局域网、只走 QUIC 直连」，跨网时明确报错。
+// 这个取舍是对的，但它留下一个空洞：换个网络 `yankdrop push` 就走不通，
+// 而用户得自己意识到「该改用网页版」。
+// 有了 /api/v1 之后，只需一把可撤销、作用域受限的 PAT 就能补上这条路。
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"strings"
+	"time"
+)
+
+// PatClient 是用个人访问令牌调 /api/v1 的客户端。
+//
+// 无 Cookie、无刷新：令牌要么有效要么无效，中间没有第三种状态。
+// 这让整条路径的错误处理简单到只剩「401 就提示换一把」。
+type PatClient struct {
+	baseURL string
+	token   string
+	http    *http.Client
+}
+
+// NewPatClient 创建客户端。token 为空时返回错误而不是延迟到首次请求：
+// 「配置缺了一项」应当在命令开始时就暴露，而不是传了半小时才在最后一步失败。
+func NewPatClient(baseURL, token string) (*PatClient, error) {
+	if strings.TrimSpace(baseURL) == "" {
+		return nil, errors.New("必须指定服务器地址（--server 或 YANKDROP_SERVER）")
+	}
+	if strings.TrimSpace(token) == "" {
+		return nil, errors.New("必须提供访问令牌（--token、YANKDROP_TOKEN 或先运行 yankdrop login）")
+	}
+	return &PatClient{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		token:   strings.TrimSpace(token),
+		http: &http.Client{
+			// 元数据请求给 30 秒；上传分片单独用更长的超时（见 UploadPart）
+			Timeout: 30 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				// 不跟随跨 host 重定向：避免把 Authorization 头带到别处
+				if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+					return http.ErrUseLastResponse
+				}
+				return nil
+			},
+		},
+	}, nil
+}
+
+// WhoAmI 对应 GET /api/v1/me。脚本用它确认「这把令牌是什么权限」。
+type WhoAmI struct {
+	UserID    string   `json:"userId"`
+	Email     string   `json:"email"`
+	TokenName string   `json:"tokenName"`
+	Scopes    []string `json:"scopes"`
+	ExpiresAt *string  `json:"expiresAt"`
+}
+
+// Can 判断令牌是否有某个作用域。
+func (w WhoAmI) Can(scope string) bool {
+	for _, s := range w.Scopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
+
+// Me 取令牌身份（GET /api/v1/me）。
+func (c *PatClient) Me(ctx context.Context) (WhoAmI, error) {
+	var out WhoAmI
+	err := c.do(ctx, http.MethodGet, "/api/v1/me", nil, &out)
+	return out, err
+}
+
+/* ─────────────── 传输 ─────────────── */
+
+// CreateTransferRequest 是 POST /api/v1/transfers 的请求体。
+//
+// 字段与服务端 CreateTransferInput 对齐，但刻意只带客户端真会用到的那些：
+// 提取码、定向收件人、永久保存这些属于「人在网页上做的决定」，
+// CLI 传它们会诱使脚本去设置一些没人复核的访问限制。
+type CreateTransferRequest struct {
+	Files []FileMeta `json:"files"`
+	// Note 是发件留言（≤200 字）
+	Note string `json:"note,omitempty"`
+	// RetentionHours 保留档（小时）。0 表示不指定，用服务端默认档
+	RetentionHours int `json:"retentionHours,omitempty"`
+}
+
+// CreateTransfer 建单。返回的记录里带 code，后续分片上传要用它。
+//
+// preferDirect 固定 false：脚本没有浏览器那套 STUN 探测，也无法参与打洞。
+// 服务端对「没探测结论」的请求本来也会按 relay 处理，这里显式声明是为了
+// 让「这次一定走服务器」在代码里一眼可见。
+func (c *PatClient) CreateTransfer(ctx context.Context, req CreateTransferRequest) (Transfer, error) {
+	var out Transfer
+	body := map[string]any{
+		"files":        req.Files,
+		"preferDirect": false,
+	}
+	if req.Note != "" {
+		body["note"] = req.Note
+	}
+	if req.RetentionHours > 0 {
+		body["retentionHours"] = req.RetentionHours
+	}
+	err := c.do(ctx, http.MethodPost, "/api/v1/transfers", body, &out)
+	return out, err
+}
+
+// UpdateStatus 推进状态（PATCH /api/v1/transfers/:id）。
+func (c *PatClient) UpdateStatus(ctx context.Context, id, status string) (Transfer, error) {
+	var out Transfer
+	body := map[string]any{"status": status}
+	err := c.do(ctx, http.MethodPatch, "/api/v1/transfers/"+url.PathEscape(id), body, &out)
+	return out, err
+}
+
+// DeleteTransfer 撤回（DELETE /api/v1/transfers/:id）。
+func (c *PatClient) DeleteTransfer(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/transfers/"+url.PathEscape(id), nil, nil)
+}
+
+/* ─────────────── 分片上传 ─────────────── */
+
+// UploadPart 上传一个分片（PUT /api/v1/relay/:code/files/:index/parts/:part）。
+//
+// 这是唯一会往服务器塞字节的调用，因此单独给更长的超时：
+// 8 MiB 分片在慢链路上可能要几十秒，用元数据那 30 秒会误判成失败。
+func (c *PatClient) UploadPart(ctx context.Context, code string, fileIndex, part int, data []byte) error {
+	endpoint := fmt.Sprintf(
+		"/api/v1/relay/%s/files/%d/parts/%d",
+		url.PathEscape(code), fileIndex, part,
+	)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.baseURL+endpoint, bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("构造分片请求失败：%w", err)
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.ContentLength = int64(len(data))
+
+	// 分片幂等（服务端覆盖写），所以重试是安全的
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
+			}
+			// 请求体是一次性的，重试必须重建
+			req, err = http.NewRequestWithContext(ctx, http.MethodPut, c.baseURL+endpoint, bytes.NewReader(data))
+			if err != nil {
+				return fmt.Errorf("构造分片请求失败：%w", err)
+			}
+			req.Header.Set("Content-Type", "application/octet-stream")
+			req.Header.Set("Authorization", "Bearer "+c.token)
+			req.ContentLength = int64(len(data))
+		}
+
+		// 单分片超时独立于 Client.Timeout：大分片在慢链路上经不起 30 秒
+		partCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		res, err := c.http.Do(req.WithContext(partCtx))
+		if err != nil {
+			cancel()
+			lastErr = fmt.Errorf("上传分片失败：%w", err)
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		_ = res.Body.Close()
+		cancel()
+
+		if res.StatusCode >= 200 && res.StatusCode < 300 {
+			return nil
+		}
+
+		apiErr := parseApiError(res.StatusCode, body)
+		// 4xx（除 401/429）是客户端错误：重试没有意义
+		if res.StatusCode < 500 && res.StatusCode != http.StatusUnauthorized && res.StatusCode != http.StatusTooManyRequests {
+			return apiErr
+		}
+		lastErr = apiErr
+	}
+	return lastErr
+}
+
+// CompleteRelay 校验齐片并置为 completed（POST /api/v1/relay/:code/complete）。
+func (c *PatClient) CompleteRelay(ctx context.Context, code string) (Transfer, error) {
+	var out Transfer
+	err := c.do(ctx, http.MethodPost, "/api/v1/relay/"+url.PathEscape(code)+"/complete", nil, &out)
+	return out, err
+}
+
+/* ─────────────── 底层 ─────────────── */
+
+func parseApiError(status int, body []byte) error {
+	var envelope struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	msg := strings.TrimSpace(string(body))
+	if json.Unmarshal(body, &envelope) == nil && envelope.Error.Message != "" {
+		msg = envelope.Error.Message
+	}
+	if msg == "" {
+		msg = fmt.Sprintf("请求失败（%d）", status)
+	}
+	// 截断：网关的 HTML 错误页会让终端刷屏
+	if len(msg) > 400 {
+		msg = msg[:400] + "…"
+	}
+	return &apiError{Status: status, Message: msg}
+}
+
+// do 发一次 JSON 请求。原始字节上传走 UploadPart，不经过这里。
+func (c *PatClient) do(ctx context.Context, method, p string, body any, out any) error {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("序列化请求体失败：%w", err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+p, reader)
+	if err != nil {
+		return fmt.Errorf("构造请求失败：%w", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("User-Agent", "yankdrop-cli")
+
+	res, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("网络请求失败：%w", err)
+	}
+	defer func() { _ = res.Body.Close() }()
+
+	if res.StatusCode == http.StatusNoContent {
+		return nil
+	}
+
+	payload, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	if err != nil {
+		return fmt.Errorf("读取响应失败：%w", err)
+	}
+
+	if res.StatusCode >= 400 {
+		if res.StatusCode == http.StatusUnauthorized {
+			return &apiError{
+				Status:  res.StatusCode,
+				Message: "令牌无效、已过期或已被撤销。请在网页版「设置 → 访问令牌」重新建一把",
+			}
+		}
+		return parseApiError(res.StatusCode, payload)
+	}
+
+	if out != nil && len(payload) > 0 {
+		if err := json.Unmarshal(payload, out); err != nil {
+			return fmt.Errorf("解析响应失败：%w", err)
+		}
+	}
+	return nil
+}
+
+/* ─────────────── 分片读取 ─────────────── */
+
+// PartPlan 描述一个文件该怎么切片。
+type PartPlan struct {
+	// ChunkSize 与服务器 RELAY_CHUNK_SIZE 必须一致（8 MiB）
+	ChunkSize int64
+	// Total 分片总数（从 1 开始编号）
+	Total int
+}
+
+// PlanParts 计算分片计划。
+//
+// 必须与服务端 expectedPartSize/totalChunksOf 逐字节一致：
+// 服务端会校验「分片大小 = 该序号应有的字节数」，差一个字节直接 400。
+// 因此这里不做任何「向上取整到更整齐的块」之类的优化。
+func PlanParts(size, chunkSize int64) PartPlan {
+	if size <= 0 {
+		return PartPlan{ChunkSize: chunkSize, Total: 0}
+	}
+	return PartPlan{ChunkSize: chunkSize, Total: int((size + chunkSize - 1) / chunkSize)}
+}
+
+// ReadPart 读出第 part 个分片（1 基）的字节。
+//
+// 按偏移 seek + 读一块，不把整个文件读进内存：
+// 这是客户端相对浏览器版的核心优势之一，别在这里丢掉。
+func ReadPart(f *os.File, part int, chunkSize, fileSize int64) ([]byte, error) {
+	start := int64(part-1) * chunkSize
+	if start >= fileSize {
+		return nil, fmt.Errorf("分片序号越界：%d", part)
+	}
+	length := chunkSize
+	if remain := fileSize - start; remain < length {
+		length = remain
+	}
+	buf := make([]byte, length)
+	if _, err := f.ReadAt(buf, start); err != nil && err != io.EOF {
+		return nil, fmt.Errorf("读取第 %d 片失败：%w", part, err)
+	}
+	return buf, nil
+}
+
+// BaseName 取文件名（跨平台，去掉目录部分）。
+func BaseName(p string) string {
+	return path.Base(strings.ReplaceAll(p, "\\", "/"))
+}

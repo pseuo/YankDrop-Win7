@@ -5,11 +5,13 @@
 //  2. **大文件跑满带宽**：QUIC 在丢包链路上比 TCP 稳得多，也不占浏览器内存
 //
 // 但它**不替代**浏览器版本，两者分工明确：
-//   - 浏览器版：跨网也能传（走服务器中转）、零安装、有账号与审计
-//   - 客户端版：只在同局域网、只走直连、不需要服务器参与传输
+//   - 浏览器版：零安装、有账号与审计、任何网络下都能用
+//   - 客户端版：同网时走 QUIC 直连（文件一个字节都不过服务器）
 //
-// 跨网场景客户端会明确报错并建议改用网页版，而不是偷偷变成中转——
-// 用户选择用客户端，图的就是「不经过服务器」。
+// 跨网场景以前只有一条路：明确报错，让人改用网页版。
+// 现在多了一条**由用户显式选择**的路：`yankdrop push` 用个人访问令牌
+// 走服务器中转。两条路的区别必须由用户自己决定，而不是由客户端猜——
+// 用户选择 `send`，图的就是「文件不出局域网」；选 `push`，就是明说要走服务器。
 package main
 
 import (
@@ -24,13 +26,18 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yankdrop/client/internal/crash"
 	"github.com/yankdrop/client/internal/discovery"
 	"github.com/yankdrop/client/internal/transfer"
 )
 
-const version = "0.3.0"
+// version 与 discovery.mDNS 广播的 appv 同源，改一处即可。
+const version = discovery.AppVersion
 
 func main() {
+	// 主 goroutine 的 panic：先上报（若用户开了崩溃上报）再重新抛出，
+	// 保持崩溃语义不变（退出码 / 崩溃日志一个不少）。见 internal/crash。
+	defer crash.Recover("cli")
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "\x1b[31m拽不动：\x1b[0m%s\n", err)
 		os.Exit(1)
@@ -51,6 +58,14 @@ func run() error {
 		return cmdRecv(os.Args[2:])
 	case "list":
 		return cmdList(os.Args[2:])
+	case "login":
+		return cmdLogin(os.Args[2:])
+	case "logout":
+		return cmdLogout(os.Args[2:])
+	case "whoami":
+		return cmdWhoami(os.Args[2:])
+	case "push":
+		return cmdPush(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Printf("yankdrop %s\n", version)
 		return nil
@@ -68,14 +83,28 @@ func usage() {
 	fmt.Fprint(out, `拽一下 YankDrop 原生客户端 `+version+`
 
 用法：
-  yankdrop send <文件...>      把文件拽给同一局域网里的另一台设备
-  yankdrop recv [目录]         等着接收（默认存到当前目录）
-  yankdrop list                看看局域网里有哪些设备在等
+  同网直连（文件不经过服务器）：
+    yankdrop send <文件...>      把文件拽给同一片局域网里的另一台设备
+    yankdrop recv [目录]         等着接收（默认存到当前目录）
+    yankdrop list                看看局域网里有哪些设备在等
+
+  跨网中转（走服务器，需要访问令牌）：
+    yankdrop login               保存访问令牌（在网页版「设置 → 访问令牌」建）
+    yankdrop push <文件...>      上传到服务器，对方打开链接就能取
+    yankdrop whoami              看看当前令牌是谁、有什么权限
+    yankdrop logout              清除本机保存的令牌
+
   yankdrop version             版本号
 
-说明：
-  只在同一片局域网内工作，文件不经过服务器。
-  跨网传输请用网页版（会自动走服务器中转）。
+两条通道的区别：
+  send 只在同一片局域网内工作，文件一个字节都不过服务器；
+  push 走服务器中转，任何网络下都能用，但文件会落在服务器上（到期销毁）。
+
+  客户端不会替你选。想「不经过服务器」就用 send，想「跨网也能传」就用 push。
+
+环境变量：
+  YANKDROP_TOKEN   访问令牌（优先级高于本机保存的那把）
+  YANKDROP_SERVER  服务器地址（优先级低于 --server）
 
 `)
 }
@@ -113,7 +142,8 @@ func cmdRecv(args []string) error {
 	actualPort := portFromAddr(server.Addr())
 
 	instance := fmt.Sprintf("%s-%d", sanitizeInstance(*name), actualPort)
-	adv, err := discovery.Advertise(instance, *name, actualPort)
+	// 带上证书指纹：对端据此校验身份，GUI 也能显示「这台设备可信」。
+	adv, err := discovery.Advertise(instance, *name, actualPort, transfer.CertificateFingerprint())
 	if err != nil {
 		return fmt.Errorf("无法在局域网广播自己：%w\n（检查防火墙是否放行 mDNS/5353 与端口 %d）", err, actualPort)
 	}
@@ -122,6 +152,7 @@ func cmdRecv(args []string) error {
 	fmt.Printf("\x1b[36m等着拽过来\x1b[0m  %s\n", *name)
 	fmt.Printf("  保存在  %s\n", absDest)
 	fmt.Printf("  已广播  %s:%d（局域网内其他设备能看见你）\n", discovery.ServiceType, actualPort)
+	fmt.Printf("  身份码  %s\n", transfer.ShortFingerprint(transfer.CertificateFingerprint()))
 	fmt.Print("  按 Ctrl+C 退出\n\n")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -146,6 +177,10 @@ func cmdRecv(args []string) error {
 			fmt.Println("  sha256 已与发送方核对一致")
 		default:
 			fmt.Println("  \x1b[33m本次未完成校验\x1b[0m（对端可能提前退出）")
+		}
+		// 文本条目（对方发的是「一段话」）：CLI 不碰系统剪贴板，直接打印出来。
+		for _, text := range res.Texts {
+			fmt.Printf("\n  收到文本：\n  %s\n", strings.ReplaceAll(strings.TrimRight(text, "\n"), "\n", "\n  "))
 		}
 		fmt.Println()
 	}
@@ -203,7 +238,13 @@ func cmdSend(args []string) error {
 
 	fmt.Printf("找到 \x1b[36m%s\x1b[0m  %s\n\n", peer.Name, peer.Addr())
 
-	res, err := transfer.Send(ctx, peer.Addr(), entries, progressPrinter(*quiet))
+	// 带上 mDNS 广播的指纹：对端如果不是「刚才广播的那台」，握手就会失败。
+	// 老客户端不广播 fp，此时为空串，行为退化为不校验（与 0.4 一致）。
+	from, _ := os.Hostname()
+	res, err := transfer.SendWithOptions(ctx, peer.Addr(), entries, transfer.SendOptions{
+		ExpectedFingerprint: peer.Fingerprint,
+		FromName:            from,
+	}, progressPrinter(*quiet))
 	if err != nil {
 		return err
 	}

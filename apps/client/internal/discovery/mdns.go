@@ -14,12 +14,22 @@
 //	ver=1            协议版本，不兼容时明确拒绝而不是乱试
 //	name=<显示名>     用户在界面上看到的对方名字
 //	port=<端口>       QUIC 监听端口（也写在 SRV 里，TXT 冗余一份便于不带 SRV 的解析器）
+//	appv=<客户端版本>  仅供界面对方显示「版本过旧，发他新版」；不影响兼容判定
+//	fp=<证书指纹>      对端 TLS 证书的 sha256（小写十六进制），用于首次信任与防冒充
+//	os=<windows|darwin|linux>
+//	                 对端操作系统，供界面显示正确的设备类型图标。
+//	                 以前靠设备名正则猜（名字里带 Mac 就是笔记本），
+//	                 改个名就猜错，而且中文名一律落到「显示器」
+//
+// appv 与 fp 都是后加的：老客户端不认识这两个 key 会忽略，因此加字段不破坏互通。
+// 老客户端也不广播 fp，此时发送端只能退化为「不校验指纹」——这与 0.4 的行为一致。
 package discovery
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +43,26 @@ const ServiceType = "_yankdrop._tcp"
 // ProtocolVersion 是 mDNS TXT 里的协议版本。
 const ProtocolVersion = "1"
 
+/**
+ * AppVersion 是本客户端版本，写进 TXT 的 appv 字段，供对端在设备列表里
+ * 显示「对方版本过旧，点这里发他新版」。
+ *
+ * 刻意与 Compatible 分开：兼容只看协议号 ver，appv 只是展示用的提示信息。
+ * 版本旧但协议相同仍能互通（不该拦），协议不同才真正不能传。
+ * 与 CLI / desktop.CurrentVersion 保持一致。
+ */
+const AppVersion = "0.6.0"
+
+/**
+ * PeerTTL 是「多久没再听到这台设备就认为它下线」。
+ *
+ * 为什么需要它：mDNS 的浏览器 API 只上报「出现/更新」，不上报「消失」。
+ * 0.4 把发现到的设备一直留在内存里，对方关机后卡片仍挂着，点发送必然失败。
+ * 90 秒的依据：一次 PTR 查询的响应是秒级，记录 TTL 通常 120 秒；
+ * 取 90 秒既能容忍一次丢包，又不至于让关机设备挂太久。
+ */
+const PeerTTL = 90 * time.Second
+
 // Peer 是发现到的一个对端。
 type Peer struct {
 	// Name 是对方设置的显示名（来自 TXT 的 name）
@@ -43,8 +73,17 @@ type Peer struct {
 	Port int
 	// Version 是对方的协议版本
 	Version string
+	// AppVersion 是对方的客户端版本（来自 TXT appv），仅用于版本提示；
+	// 老客户端没有这个字段时为空，界面不应据此误判为不兼容。
+	AppVersion string
+	// Fingerprint 是对方证书指纹（来自 TXT fp）。空表示老客户端没广播。
+	Fingerprint string
+	// OS 是对方的操作系统（来自 TXT os）。空表示老客户端没广播。
+	OS string
 	// Instance 是 mDNS 服务实例名，用于区分同一台机器上的多个实例
 	Instance string
+	// LastSeen 是最后一次收到该设备广播的时间，用于过期淘汰。
+	LastSeen time.Time
 }
 
 // Addr 返回 host:port。
@@ -67,11 +106,19 @@ type Advertiser struct {
 //
 // instanceName 建议带上主机名与短随机串：同一台机器可能同时跑多个实例
 // （比如测试与正式），实例名重复会让 mDNS 的冲突解决机制互相改名，看起来像「时隐时现」。
-func Advertise(instanceName, displayName string, port int) (*Advertiser, error) {
+func Advertise(instanceName, displayName string, port int, fingerprint ...string) (*Advertiser, error) {
 	txt := []string{
 		"ver=" + ProtocolVersion,
+		"appv=" + AppVersion,
 		"name=" + sanitizeTXT(displayName),
 		fmt.Sprintf("port=%d", port),
+		"os=" + runtime.GOOS,
+	}
+	// fp 可选：CLI 早期版本与测试不带指纹，此时对端只能退化为「不校验」。
+	for _, fp := range fingerprint {
+		if fp = strings.TrimSpace(fp); fp != "" {
+			txt = append(txt, "fp="+fp)
+		}
 	}
 
 	server, err := zeroconf.Register(instanceName, ServiceType, "local.", port, txt, nil)
@@ -149,7 +196,9 @@ func Browse(ctx context.Context) (*Browser, error) {
 			b.peers[peer.Instance] = peer
 			b.mu.Unlock()
 
-			// 只在「新出现」时发事件，避免反复刷新同一个对端把 UI 刷爆
+			// 只在「新出现」时发事件，避免反复刷新同一个对端把 UI 刷爆。
+			// LastSeen 每次都会刷新（见 peerFromEntry），所以老设备不会因为
+			// 不发事件而被误判过期。
 			if !existed {
 				select {
 				case b.events <- peer:
@@ -199,6 +248,7 @@ func peerFromEntry(entry *zeroconf.ServiceEntry) (Peer, bool) {
 		Instance: entry.Instance,
 		Name:     entry.Instance,
 		Version:  "",
+		LastSeen: time.Now(),
 	}
 
 	for _, txt := range entry.Text {
@@ -219,6 +269,12 @@ func peerFromEntry(entry *zeroconf.ServiceEntry) (Peer, bool) {
 			}
 		case "ver":
 			peer.Version = value
+		case "appv":
+			peer.AppVersion = value
+		case "fp":
+			peer.Fingerprint = strings.ToLower(value)
+		case "os":
+			peer.OS = strings.ToLower(strings.TrimSpace(value))
 		case "port":
 			// TXT 里的 port 与 SRV 的应当一致；以 SRV 为准，
 			// 这里只在 SRV 缺失时兜底（少数解析器不给 SRV）
@@ -290,12 +346,20 @@ func (b *Browser) Errors() <-chan error {
 	return b.errs
 }
 
-// Set 返回当前已知的全部对端快照。
+// Set 返回当前已知的全部对端快照，并顺手淘汰长时间没有广播的设备。
+//
+// 淘汰放在这里而不是单开一个定时器：Set() 由上层每 200ms 调一次，
+// 天然是个低频巡检点，多一个 goroutine 只会多一处需要收尾的东西。
 func (b *Browser) Set() []Peer {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	cutoff := time.Now().Add(-PeerTTL)
 	out := make([]Peer, 0, len(b.peers))
-	for _, p := range b.peers {
+	for k, p := range b.peers {
+		if !p.LastSeen.IsZero() && p.LastSeen.Before(cutoff) {
+			delete(b.peers, k)
+			continue
+		}
 		out = append(out, p)
 	}
 	return out
@@ -324,6 +388,12 @@ func (b *Browser) Find(ctx context.Context, timeout time.Duration) (*Peer, error
 }
 
 // Close 停止搜索并释放资源。
+//
+// 刻意**不关闭** events/errs 两个 channel：生产者是 zeroconf 的回调 goroutine，
+// 关闭时它可能正准备发送，一旦撞上就是 "send on closed channel" 直接 panic。
+// 0.4 用「sleep 50ms 再关」来赌这个窗口，退出时偶发崩溃。
+// 现在改为只置 closed 标记 + cancel，消费方本来就 select 了 ctx.Done，
+// 不需要靠 channel 关闭来结束。
 func (b *Browser) Close() {
 	if b == nil {
 		return
@@ -337,10 +407,6 @@ func (b *Browser) Close() {
 	b.mu.Unlock()
 
 	b.cancel()
-	// 给回调一点时间退出再关 channel，避免「向已关闭 channel 发送」
-	time.Sleep(50 * time.Millisecond)
-	close(b.events)
-	close(b.errs)
 }
 
 // ErrNoPeer 是「没找到任何对端」的语义化错误。
