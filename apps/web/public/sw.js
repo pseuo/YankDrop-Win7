@@ -24,8 +24,14 @@
  * 「哪些东西被存在了本地」必须是一眼可知的事实。
  */
 
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL_CACHE = `yankdrop-shell-${VERSION}`;
+/**
+ * 导航页缓存（/download 的离线副本）。**必须带版本号**：
+ * 它缓存的是 HTML 外壳，站点发版后旧外壳还在浏览器里——
+ * 不换版本号就永远取不到新页（这正是 v1 里它「从不被清理」的原因）。
+ */
+const NAV_CACHE = `yankdrop-nav-pages-${VERSION}`;
 const OFFLINE_URL = '/offline.html';
 
 /** 外壳资源：只有这些进缓存 */
@@ -54,10 +60,19 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      // 清掉旧版本缓存：否则升级后设备上会长期留着上一版外壳
+      /*
+       * 清掉本 SW 拥有的全部旧版本缓存：
+       * - yankdrop-shell-*（旧外壳）
+       * - yankdrop-nav-pages-*（旧导航页）
+       * 两者都以版本号结尾，规则是「除当前版本外全删」。
+       * v1 只清 shell 是一个泄漏：nav-pages 永远留在设备上，还永远取不到新版本。
+       */
       const keys = await caches.keys();
+      const owned = ['yankdrop-shell-', 'yankdrop-nav-pages-'];
       await Promise.all(
-        keys.filter((k) => k.startsWith('yankdrop-shell-') && k !== SHELL_CACHE).map((k) => caches.delete(k)),
+        keys
+          .filter((k) => owned.some((p) => k.startsWith(p)) && k !== SHELL_CACHE && k !== NAV_CACHE)
+          .map((k) => caches.delete(k)),
       );
       await self.clients.claim();
     })(),
@@ -88,13 +103,32 @@ self.addEventListener('fetch', (event) => {
    * 缓存优先后用户可能连续几天看到旧版本，而我们没有任何提示手段。
    * 网络优先只在真离线时才损失体验，那正是离线页要处理的情况。
    */
+  /*
+   * 下载页（/download）是「更新提示页」的落点：用户可能在装好 PWA 后
+   * 离线打开它看版本说明/二维码。因此对它单独留一份导航缓存——
+   * 只在**用户实际访问过一次**之后才有缓存，不是提前塞一份可能过期的页面。
+   * 缓存的只是页面外壳（HTML），不含任何传输数据，与「不留底」承诺不冲突。
+   */
+  const isDownloadPage = url.pathname === '/download';
+
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
         try {
-          return await fetch(request);
+          const res = await fetch(request);
+          if (isDownloadPage && res.ok) {
+            const cache = await caches.open(NAV_CACHE);
+            void cache.put('/download', res.clone());
+          }
+          return res;
         } catch {
           const cache = await caches.open(SHELL_CACHE);
+          // 下载页命中自己的缓存就返回它，离线也能看版本说明与二维码。
+          if (isDownloadPage) {
+            const nav = await caches.open(NAV_CACHE);
+            const page = await nav.match('/download');
+            if (page) return page;
+          }
           const offline = await cache.match(OFFLINE_URL);
           return (
             offline ??
@@ -192,3 +226,45 @@ self.addEventListener('message', (event) => {
     event.waitUntil(caches.delete('yankdrop-share'));
   }
 });
+
+/* ── Web Push ──────────────────────────────────────────────
+ * 服务端把 {title, body, url, tag} 作为 JSON 载荷推来。
+ * 这里只做「显示通知」，不碰缓存、不碰业务数据——与文件头「不缓存业务数据」的承诺一致。
+ * 载荷解析失败时静默：推送是附属通道，绝不能因为一条坏消息让 SW 报错。
+ */
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    if (event.data) data = event.data.json();
+  } catch {
+    /* 非法 JSON：仍显示一条通用通知，总比静默丢失强 */
+  }
+  const title = data.title || '拽一下';
+  const options = {
+    body: data.body || '你有一条新消息',
+    tag: data.tag || undefined,
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    data: { url: data.url || '/' },
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+/** 点击通知：聚焦已开的页面，没有就新开，并跳到通知带的站内路径 */
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = new URL(event.notification.data?.url || '/', self.location.origin).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ('focus' in client) {
+          client.focus();
+          if ('navigate' in client) client.navigate(target);
+          return;
+        }
+      }
+      return self.clients.openWindow(target);
+    }),
+  );
+});
+
