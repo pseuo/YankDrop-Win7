@@ -1,0 +1,50 @@
+name: API CI
+
+# API 的持续集成：typecheck + build + 独立可跑的 tsx 套件（npm run test:unit）。
+#
+# 这些套件全部基于内存仓储或纯逻辑，不起实例、不连数据库，约 1 分钟跑完。
+# 需要起实例的 smoke / e2e / UI 类（test:*-api、lan-e2e、*-shots 等）刻意不进
+# CI——它们依赖文件系统与真实端口，放在人工验收与发布流程里跑。
+#
+# 套件源码在根目录 scripts/，所以路径过滤包含 scripts/** 与根 package.json：
+# 改套件本身也要触发回归，别只盯着 apps/api。
+
+on:
+  push:
+    paths:
+      - 'apps/api/**'
+      - 'packages/shared/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/api-ci.yml'
+  pull_request:
+    paths:
+      - 'apps/api/**'
+      - 'packages/shared/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/api-ci.yml'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # engines 要求 node >= 26（package.json）；写死主版本，别让 runner 默认值悄悄漂移
+          node-version: 26
+          cache: npm
+      - name: install
+        run: npm ci
+      - name: prisma generate
+        # monorepo 里 @prisma/client 的 postinstall 找不到 apps/api 的 schema，必须显式生成
+        run: npx prisma generate --schema apps/api/prisma/schema.prisma
+      - name: typecheck
+        run: npm run typecheck --workspace @yankdrop/api
+      - name: build
+        run: npm run build --workspace @yankdrop/api
+      - name: unit suite（内存仓储 / 纯逻辑，无需实例）
+        run: npm run test:unit
