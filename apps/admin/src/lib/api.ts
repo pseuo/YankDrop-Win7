@@ -10,11 +10,19 @@
  */
 import type {
   AdminBanner,
+  AuditDelivery,
+  AuditDeliveryPage,
+  AuditWebhook,
+  AuditWebhookInput,
+  AuditWebhookPatch,
+  CreatedAuditWebhook,
   AdminBannerList,
   AdminOverview,
   AdminReport,
   AdminReportPage,
   AdminSession,
+  AdminStorageSetting,
+  AdminStorageView,
   AdminSystem,
   AdminTransferPage,
   AdminUser,
@@ -26,7 +34,9 @@ import type {
   ReportStatus,
   ResolveReportInput,
   SiteSettings,
+  StorageTestResult,
   UpdateSiteSettingsInput,
+  UpdateStorageSettingInput,
   UploadBannerImageResult,
   UpsertBannerInput,
 } from '@yankdrop/shared';
@@ -244,6 +254,71 @@ export const adminApi = {
     if (patch.anonSendEnabled !== undefined) body.anonSendEnabled = patch.anonSendEnabled;
     return request<SiteSettings>('/api/admin/settings', { method: 'PATCH', body });
   },
+
+  /* ── 对象存储配置 ── */
+  storage: () => request<AdminStorageView>('/api/admin/storage'),
+
+  /**
+   * 保存存储配置（局部更新）。
+   *
+   * 与 updateSettings 同一条规矩：只把**确实存在**的字段放进 body。
+   * 密钥字段留空 = 保持不变（服务端合并）；显式 null = 清除。
+   */
+  updateStorage: (patch: UpdateStorageSettingInput) => {
+    const body: UpdateStorageSettingInput = {};
+    if (patch.driver !== undefined) body.driver = patch.driver;
+    if (patch.provider !== undefined) body.provider = patch.provider;
+    if (patch.endpoint !== undefined) body.endpoint = patch.endpoint;
+    if (patch.bucket !== undefined) body.bucket = patch.bucket;
+    if (patch.region !== undefined) body.region = patch.region;
+    if (patch.accessKey !== undefined) body.accessKey = patch.accessKey;
+    if (patch.secretKey !== undefined) body.secretKey = patch.secretKey;
+    if (patch.forcePathStyle !== undefined) body.forcePathStyle = patch.forcePathStyle;
+    return request<AdminStorageSetting>('/api/admin/storage', { method: 'PATCH', body });
+  },
+
+  /** 恢复「跟随部署配置」：删掉后台记录 */
+  resetStorage: () => request<{ ok: boolean }>('/api/admin/storage', { method: 'DELETE' }),
+
+  /** 用草稿配置真实探测（建桶 + 写探针），不落库 */
+  testStorage: (draft: UpdateStorageSettingInput) =>
+    request<StorageTestResult>('/api/admin/storage/test', { method: 'POST', body: draft }),
+
+  /* ── 审计日志外送（C 组）── */
+  webhooks: () => request<AuditWebhook[]>('/api/admin/webhooks'),
+
+  createWebhook: (body: AuditWebhookInput) =>
+    request<CreatedAuditWebhook>('/api/admin/webhooks', { method: 'POST', body }),
+
+  updateWebhook: (id: string, patch: AuditWebhookPatch) => {
+    // 与其它 patch 同一条规矩：只挑有值的键，不把 undefined 序列化进去
+    const body: AuditWebhookPatch = {};
+    if (patch.name !== undefined) body.name = patch.name;
+    if (patch.url !== undefined) body.url = patch.url;
+    if (patch.events !== undefined) body.events = patch.events;
+    if (patch.enabled !== undefined) body.enabled = patch.enabled;
+    return request<AuditWebhook>(`/api/admin/webhooks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body,
+    });
+  },
+
+  rotateWebhookSecret: (id: string) =>
+    request<CreatedAuditWebhook>(`/api/admin/webhooks/${encodeURIComponent(id)}/rotate`, {
+      method: 'POST',
+    }),
+
+  deleteWebhook: (id: string) =>
+    request<void>(`/api/admin/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  webhookDeliveries: (filters: { webhookId?: string; page?: number; pageSize?: number }) =>
+    request<AuditDeliveryPage>(`/api/admin/webhooks/deliveries${toQuery(filters)}`),
+
+  requeueDelivery: (id: string) =>
+    request<AuditDelivery>(
+      `/api/admin/webhooks/deliveries/${encodeURIComponent(id)}/requeue`,
+      { method: 'POST' },
+    ),
 
   /* ── 首页公告 / 广告位 ── */
   banners: (slot?: BannerSlot) =>

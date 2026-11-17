@@ -4,7 +4,9 @@ import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Avatar, Dropdown, Layout, Menu, Space, Tag, Tooltip, Typography } from 'antd';
 import {
   ApiOutlined,
+  CloudServerOutlined,
   DashboardOutlined,
+  ExportOutlined,
   FlagOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
@@ -27,6 +29,10 @@ const NAV = [
   { key: '/reports', icon: <FlagOutlined />, label: '内容举报' },
   // 公告放在「内容」类目里，紧跟举报：两者都是「首页上给访客看的东西」
   { key: '/banners', icon: <NotificationOutlined />, label: '公告 / 广告位' },
+  // 审计外送紧跟内容类目：它也是「把数据送出去」，但对象是企业下游系统
+  { key: '/audit', icon: <ExportOutlined />, label: '审计外送' },
+  // 对象存储放在「系统设置」旁边：两者都是「改动立即影响全站行为」的控制面
+  { key: '/storage', icon: <CloudServerOutlined />, label: '对象存储' },
   { key: '/settings', icon: <SettingOutlined />, label: '系统设置' },
   { key: '/system', icon: <ApiOutlined />, label: '系统状态' },
 ];

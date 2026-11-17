@@ -10,7 +10,9 @@ import { TransfersPage } from '@/pages/transfers-page';
 import { UsersPage } from '@/pages/users-page';
 import { ReportsPage } from '@/pages/reports-page';
 import { BannersPage } from '@/pages/banners-page';
+import { AuditPage } from '@/pages/audit-page';
 import { SettingsPage } from '@/pages/settings-page';
+import { StoragePage } from '@/pages/storage-page';
 import { SystemPage } from '@/pages/system-page';
 import { NotFoundPage } from '@/pages/not-found-page';
 
@@ -66,7 +68,9 @@ function Gate() {
         <Route path="users" element={<UsersPage />} />
         <Route path="reports" element={<ReportsPage />} />
         <Route path="banners" element={<BannersPage />} />
+        <Route path="audit" element={<AuditPage />} />
         <Route path="settings" element={<SettingsPage />} />
+        <Route path="storage" element={<StoragePage />} />
         <Route path="system" element={<SystemPage />} />
         {/* 兜底放在 shell 内：未知地址也要保留侧边栏，否则用户点错就只能后退 */}
         <Route path="*" element={<NotFoundPage />} />

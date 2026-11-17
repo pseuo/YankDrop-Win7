@@ -48,7 +48,15 @@ export function SystemPage() {
           <HealthCard
             title="中转存储"
             ok={storage.ready}
-            main={storage.driver === 's3' ? 'S3 / MinIO' : '本地磁盘'}
+            main={
+              // 后端未带 provider 字段（旧版本）时回退旧文案；s3-compatible 单独叫法更贴切
+              storage.providerLabel ??
+              (storage.driver === 's3'
+                ? storage.provider === 's3-compatible'
+                  ? 'S3 兼容存储'
+                  : 'S3 / MinIO'
+                : '本地磁盘')
+            }
             note={storage.detail ?? (storage.driver === 's3' ? '分片对象存储可用' : '容器内本地目录')}
           />
         </Col>
