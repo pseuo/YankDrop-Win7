@@ -1,0 +1,238 @@
+; ═══════════════════════════════════════════════════════════════
+;  拽一下 · YankDrop  Windows 安装包
+;  Inno Setup 7  ·  自定义 stellar 样式（非原生向导）
+;
+;  设计说明
+;  ─ 延续《YankDrop 设计系统 v1》方案 C「冷暖对置」：
+;    深色画布 #0a0e14 + 青 #4fd1e5 / 暖橙 #ff7a45 光斑背景图
+;  ─ WizardStyle stellar：白字设计，专为深色背景定制
+;  ─ 卸载器同一深色主题（WizardBackColor 同时作用于卸载）
+;  ─ 每用户安装（免管理员），落位 %LocalAppData%\Programs\YankDrop
+;
+;  编译：ISCC.exe installer\installer.iss
+;  产物：release\YankDrop-Setup-x64-v0.3.0.exe
+; ═══════════════════════════════════════════════════════════════
+
+#define MyAppNameCn "拽一下"
+#define MyAppNameEn "YankDrop"
+#define MyAppName "拽一下 YankDrop"
+#define MyAppVersion "0.3.0"
+#define MyAppExeName "YankDrop.exe"
+#define AppTitleCn "拽一下 YankDrop"
+#define AppTitleEn "YankDrop"
+#define ClientDir ".."
+#define GuiBuildDir "..\cmd\yankdrop-gui\build\windows"
+
+[Setup]
+AppId={{8E6D3A60-9C1B-4F6E-A7D2-51C0B4E9F1A3}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher=YankDrop
+; 卸载列表里显示的品牌名
+UninstallDisplayName={#MyAppName}
+UninstallDisplayIcon={app}\{#MyAppExeName}
+; 每用户安装：免管理员、免 UAC，落位 {localappdata}\Programs\YankDrop
+PrivilegesRequired=lowest
+DefaultDirName={autopf}\YankDrop
+DefaultGroupName={#MyAppName}
+; Win7 SP1 起支持（Win7 需固定版 WebView2，README 有说明）
+MinVersion=6.1sp1
+ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed=x64compatible
+
+; ── 界面设计：非原生深色向导 ──────────────────────────────
+; stellar：白字样式，专为深色背景打造；excludelightcontrols：
+; 控件保持原生浅色，与深色背景形成现代对比
+WizardStyle=modern stellar excludelightcontrols hidebevels includetitlebar
+; 品牌深色底（同时作用于安装器所有窗口与卸载器）
+WizardBackColor=#0a0e14
+; 品牌背景图（三档 DPI，比例 497:360）
+WizardBackImageFile=assets\back-100.png,assets\back-150.png,assets\back-250.png
+WizardBackImageFileDynamicDark=assets\back-100.png,assets\back-150.png,assets\back-250.png
+; 背景图独立成景：隐藏大/小向导位图
+WizardImageFile=
+WizardSmallImageFile=
+
+; ── 图标与产物 ────────────────────────────────────────────
+SetupIconFile={#GuiBuildDir}\icon.ico
+Compression=lzma2/max
+SolidCompression=yes
+OutputDir=..\release
+OutputBaseFilename=YankDrop-Setup-x64-v0.3.0
+
+[Languages]
+Name: "chinese";   MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "english";   MessagesFile: "compiler:Default.isl"
+
+; ── 品牌文案 ──────────────────────────────────────────────
+[Messages]
+chinese.WelcomeLabel2=这将从这台电脑安装「拽一下 YankDrop」v%1。%n%n局域网内直连互传，文件不经过服务器，快到只用拽一下。%n%n建议关闭正在运行的拽一下后继续。
+chinese.FinishedHeadingLabel=拽一下已就位
+chinese.FinishedLabelNoIcons=「拽一下」已安装到这台电脑。%n%n现在就可以把文件拽给同网设备了。
+chinese.FinishedLabel=「拽一下」已安装到这台电脑。%n%n现在就可以把文件拽给同网设备了。
+chinese.SelectDirDesc=选择安装位置
+chinese.SelectDirLabel3=安装程序将把「拽一下」安装到下列文件夹，点「下一步」继续。
+chinese.ReadyLabel2b=确认设置后点「安装」。
+chinese.UninstallAppFullTitle=卸载 拽一下 YankDrop
+chinese.UninstallStatusLabel=正在移除拽一下，请稍候…
+english.WelcomeLabel2=This will install YankDrop v%1 on this computer.%n%nYankDrop transfers files directly over your LAN - nothing passes through a server. Fast as a yank.%n%nIt is recommended to close a running YankDrop instance first.
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; \
+    GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
+Name: "autostart"; Description: "开机自动运行拽一下"; \
+    GroupDescription: "后台任务："; Flags: unchecked
+
+[Files]
+; 主程序（GUI 客户端）
+Source: "{#ClientDir}\yankdrop-gui.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
+; 使用说明
+Source: "{#GuiBuildDir}\README.template.txt"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
+; WebView2 引导器：仅在系统缺少 WebView2 运行时才会被运行
+Source: "{#GuiBuildDir}\nsis\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+
+[Icons]
+; 开始菜单
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\卸载拽一下"; Filename: "{uninstallexe}"
+; 可选：桌面快捷方式
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+; 可选：开机自启（当前用户）
+Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: autostart
+
+[Run]
+; 缺 WebView2 运行时则先静默安装（引导器按需在线下载，Win10/11 多数自带）
+Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; \
+    Parameters: "/install /quiet /norestart"; \
+    StatusMsg: "正在安装 WebView2 运行时（一次性，约 1-2 分钟）…"; \
+    BeforeInstall: BeginMarquee; AfterInstall: EndMarquee; \
+    Check: NeedsWebView2; Flags: waituntilterminated skipifdoesntexist
+; 安装完成页：立即运行
+Filename: "{app}\{#MyAppExeName}"; \
+    Description: "立即运行拽一下"; \
+    Flags: nowait postinstall skipifdoesntexist runasoriginaluser
+
+[UninstallDelete]
+; 安装目录整体移除（含安装后产生的日志等残留）
+Type: filesandordirs; Name: "{app}"
+
+[Code]
+const
+  WM_CLOSE = $0010;
+  WebView2Key = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  WebView2KeyWOW = 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+var
+  DataChk: TNewCheckBox;
+
+{ ── 不确定阶段：进度条切原生跑马灯 ───────────────────────── }
+procedure BeginMarquee;
+begin
+  WizardForm.ProgressGauge.Style := npbstMarquee;
+end;
+
+procedure EndMarquee;
+begin
+  WizardForm.ProgressGauge.Style := npbstNormal;
+end;
+
+{ ── 运行中的客户端：优雅关闭 ─────────────────────────────── }
+function FindAppWindow: HWND;
+begin
+  Result := FindWindowByWindowName(ExpandConstant('{#AppTitleCn}'));
+  if Result = 0 then
+    Result := FindWindowByWindowName(ExpandConstant('{#AppTitleEn}'));
+end;
+
+procedure CloseRunningApp;
+var
+  H: HWND;
+  I: Integer;
+begin
+  H := FindAppWindow;
+  if H <> 0 then
+  begin
+    PostMessage(H, WM_CLOSE, 0, 0);
+    { 最多等 6 秒让窗口自己退出 }
+    for I := 0 to 29 do
+    begin
+      if FindAppWindow = 0 then
+        Break;
+      Sleep(200);
+    end;
+    { 仍未退出则结束进程（配置均为落盘写入，无缓冲丢失风险） }
+    if FindAppWindow <> 0 then
+      Exec(ExpandConstant('{cmd}'), '/C taskkill /IM YankDrop.exe /F', '',
+           SW_HIDE, ewWaitUntilTerminated, I);
+  end;
+end;
+
+{ ── WebView2 运行时检测 ──────────────────────────────────── }
+function IsWebView2Installed: Boolean;
+var
+  PV: string;
+  Found: Boolean;
+begin
+  Found :=
+    RegQueryStringValue(HKLM, WebView2Key, 'pv', PV) or
+    RegQueryStringValue(HKLM, WebView2KeyWOW, 'pv', PV) or
+    RegQueryStringValue(HKCU, WebView2Key, 'pv', PV);
+  Result := Found and (PV <> '') and (PV <> '0.0.0.0');
+end;
+
+function NeedsWebView2: Boolean;
+begin
+  Result := not IsWebView2Installed;
+end;
+
+{ ── 安装前：关闭运行中的客户端 ───────────────────────────── }
+function PrepareToInstall(var NeedsRestart: Boolean): string;
+begin
+  Result := '';
+  CloseRunningApp;
+end;
+
+{ ── 卸载界面：品牌化 + 可选删除用户数据 ─────────────────── }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Form: TUninstallProgressForm;
+  PageLbl: TNewStaticText;
+begin
+  case CurUninstallStep of
+    usUninstall:
+      begin
+        { 窗体此时已创建并显示，可以挂自定义控件 }
+        Form := UninstallProgressForm;
+        Form.Caption := ExpandConstant('卸载 {#MyAppName}');
+
+        { 品牌说明：按钮区上方 }
+        PageLbl := TNewStaticText.Create(Form);
+        PageLbl.Parent := Form;
+        PageLbl.Left := ScaleX(40);
+        PageLbl.Top := Form.ClientHeight - ScaleY(122);
+        PageLbl.Width := Form.ClientWidth - ScaleX(80);
+        PageLbl.WordWrap := True;
+        PageLbl.Caption := '感谢使用拽一下。你的配置与传输历史默认保留，'
+          + '勾选下方选项可在卸载时一并删除。';
+
+        { 可选：一并删除 %AppData%\yankdrop }
+        DataChk := TNewCheckBox.Create(Form);
+        DataChk.Parent := Form;
+        DataChk.Left := ScaleX(40);
+        DataChk.Top := Form.ClientHeight - ScaleY(86);
+        DataChk.Width := ScaleX(400);
+        DataChk.Caption := ExpandConstant('同时删除配置与传输历史（%AppData%\yankdrop）');
+      end;
+    usUninstall:
+      { 开始移除前确保客户端已退出 }
+      CloseRunningApp;
+    usPostUninstall:
+      begin
+        if (DataChk <> nil) and DataChk.Checked then
+        begin
+          UninstallProgressForm.StatusLabel.Caption :=
+            '正在删除配置与传输历史…';
+          DelTree(ExpandConstant('{userappdata}\yankdrop'), True, True, True);
+        end;
+      end;
+  end;
+end;

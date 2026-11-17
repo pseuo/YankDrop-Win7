@@ -1,0 +1,418 @@
+// Package desktop 把 YankDrop 的 CLI 内核封装成 Wails v3 服务，
+// 供玻璃风格 GUI 调用。所有传输仍走 internal/transfer（QUIC）与
+// internal/discovery（mDNS），本包只做生命周期与事件桥接。
+package desktop
+
+// ──────────────────────────────────────────────────────────
+// 前端可见的数据传输对象（DTO）
+// Wails binding 生成器会为这些导出类型生成 TypeScript 定义。
+// 字段名用 JSON 风格，前端直接消费。
+// ──────────────────────────────────────────────────────────
+
+// PeerDTO 是局域网里的一台可接收设备。
+type PeerDTO struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Addr    string `json:"addr"`
+	Version string `json:"version"`
+	/** AppVersion 是对端客户端版本（TXT appv），仅用于「发他新版」提示；空 = 老客户端没广播 */
+	AppVersion string `json:"appVersion,omitempty"`
+	Compatible bool   `json:"compatible"`
+	// Fingerprint 是对端证书指纹（TXT fp）。发送时用它校验对端身份，
+	// 空表示老客户端没广播，只能退化为不校验。
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// LastSeen 是最后一次收到该设备广播的 Unix 秒，供界面显示「刚刚 / 2 分钟前」。
+	LastSeen int64 `json:"lastSeen"`
+	// Trusted 表示本机已记住这台设备（白名单），投递时无需确认。
+	Trusted bool `json:"trusted,omitempty"`
+	// OS 是对端操作系统（TXT os），用于显示正确的设备类型图标；空 = 老客户端没广播。
+	OS string `json:"os,omitempty"`
+	// Alias 是本机给这台设备起的别名（按指纹），空表示没起。
+	Alias string `json:"alias,omitempty"`
+	// DisplayName 是界面应显示的名字：有别名用别名，否则用对端自报的 Name。
+	DisplayName string `json:"displayName,omitempty"`
+	// Activity 是活跃度等级：hot（最近 10 分钟在传/在线）/ warm（今天见过）/ cold（更早）。
+	Activity string `json:"activity,omitempty"`
+	// LastTransfer 是本机与这台设备上次成功传输的 Unix 秒；0 表示还没有记录。
+	LastTransfer int64 `json:"lastTransfer,omitempty"`
+	// TransferCount 是本机与这台设备累计成功传输的次数。
+	TransferCount int `json:"transferCount,omitempty"`
+}
+
+// StartDTO 是一笔传输开始时的快照，通过 "transfer:start" 事件推送。
+//
+// TaskID 是本轮新增的核心：以前前端只维护「一张进度卡」，群发时每台设备
+// 各发一条 start/done，卡片就会在「已完成」和「正在传输」之间来回跳。
+// 现在每笔传输有自己的 id，前端按 id 维护任务列表，互不干扰。
+type StartDTO struct {
+	TaskID     string `json:"taskId"`
+	Direction  string `json:"direction"` // send / recv
+	Peer       string `json:"peer,omitempty"`
+	PeerName   string `json:"peerName,omitempty"`
+	FileCount  int    `json:"fileCount"`
+	TotalBytes int64  `json:"totalBytes,omitempty"`
+	Text       bool   `json:"text,omitempty"`
+}
+
+// FileDTO 是待传清单里的一项。
+type FileDTO struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
+// ProgressDTO 通过 "transfer:progress" 事件推送。
+type ProgressDTO struct {
+	TaskID   string `json:"taskId"`
+	PeerName string `json:"peerName,omitempty"`
+	FileName string `json:"fileName"`
+	// Verifying 表示当前在「为续传补齐摘要」，网络上还没有新字节。
+	Verifying  bool    `json:"verifying,omitempty"`
+	BytesDone  int64   `json:"bytesDone"`
+	BytesTotal int64   `json:"bytesTotal"`
+	Percent    float64 `json:"percent"`
+	Rate       float64 `json:"rate"` // 字节/秒
+	// Direction 是 "send" / "recv"：收件也要有进度，否则大文件传输期间界面一片死寂。
+	Direction string `json:"direction"`
+	// FileCount 是本批次文件总数，供前端显示「第 2/5 个」。
+	FileCount int `json:"fileCount,omitempty"`
+}
+
+// ResultDTO 是一次传输的结果。
+type ResultDTO struct {
+	TaskID     string   `json:"taskId"`
+	OK         bool     `json:"ok"`
+	FileCount  int      `json:"fileCount"`
+	TotalBytes int64    `json:"totalBytes"`
+	DurationMS int64    `json:"durationMs"`
+	Verified   bool     `json:"verified"`
+	Mismatches []string `json:"mismatches"`
+	Mode       string   `json:"mode"` // "lan"；客户端刻意不做中转
+	Error      string   `json:"error,omitempty"`
+	// Direction 让前端能把「已送达」和「已收到」说对：
+	// 收件方被推一条 transfer:done 时，文案不该是「已送达」。
+	Direction string `json:"direction"`
+	// Texts 是收到的文本条目（通常直接进剪贴板，也回给前端做提示）。
+	Texts []string `json:"texts,omitempty"`
+	// Dest 是本次收件的落盘目录，供「打开所在位置」。
+	Dest string `json:"dest,omitempty"`
+	// PeerName 是对端设备名（发送时是自己填的目标名，接收时是对方自称）。
+	PeerName string `json:"peerName,omitempty"`
+}
+
+// ReceiveStateDTO 是接收端状态快照，通过 "receive:state" 事件推送。
+type ReceiveStateDTO struct {
+	Active     bool   `json:"active"`
+	DeviceName string `json:"deviceName"`
+	IP         string `json:"ip"`
+	Port       int    `json:"port"`
+	Dest       string `json:"dest"`
+	// InterfaceName 是实际选中的网卡，供 UI 提示「当前用的是哪块网卡」。
+	InterfaceName string `json:"interfaceName,omitempty"`
+	Message       string `json:"message,omitempty"`
+	// Fingerprint 是本机证书指纹（短码），对方可据此核对「是不是同一台机器」。
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+// SettingsDTO 是本地偏好设置。
+type SettingsDTO struct {
+	DeviceName string `json:"deviceName"`
+	DestDir    string `json:"destDir"`
+	Theme      string `json:"theme"` // dark / light / auto
+	Glass      string `json:"glass"` // full / static
+	Autostart  bool   `json:"autostart"`
+	// PreferredInterface 是用户指定的监听网卡名；空表示自动选择（默认路由法）。
+	PreferredInterface string `json:"preferredInterface,omitempty"`
+	// ConflictPolicy 是同名文件冲突策略：rename（默认，改名保底）/ overwrite（覆盖）/ skip（跳过）。
+	ConflictPolicy string `json:"conflictPolicy,omitempty"`
+	// MinimizeToTray 决定关闭窗口是否缩到托盘而非退出。
+	MinimizeToTray bool `json:"minimizeToTray,omitempty"`
+	// NotifyOnReceive 决定收到文件时是否弹系统通知。
+	NotifyOnReceive bool `json:"notifyOnReceive,omitempty"`
+	/**
+	 * ServerURL 是可选的服务端地址（如 http://192.168.1.9:8787 或公网域名）。
+	 *
+	 * 默认留空 = 纯局域网模式：客户端**不发起任何出站请求**，更新检查静默跳过、
+	 * 邀请走「直传安装包」。这是守住「服务端对传输零可见」承诺的关键默认值。
+	 * 只有用户主动填入地址，才会去拉取一次只读的 release 元数据；
+	 * 即便填了，客户端也只 GET 版本号/下载链接，从不上传文件名、IP 或对端。
+	 */
+	ServerURL string `json:"serverUrl,omitempty"`
+	/**
+	 * ListenPort 是固定的接收端口（1-65535），0 表示每次启动由系统分配。
+	 *
+	 * 为什么需要固定：手动直连用的是「IP:端口」，端口每次变的话，
+	 * 发出去的那串地址重启即失效，对方粘进来只会超时。
+	 */
+	ListenPort int `json:"listenPort"`
+	/**
+	 * RequireConfirm 决定收到投递前是否先问一句「接不接」。
+	 *
+	 * 关掉时任何人只要能发现你就能往你盘里写；打开后除了白名单设备，
+	 * 每次投递都要在界面上点一下。默认关，与 0.4 行为一致。
+	 */
+	RequireConfirm bool `json:"requireConfirm"`
+	/**
+	 * MaxReceiveMB 是单次接收的总量上限（MB），0 表示不限。
+	 * 防的是「同网段有人往你盘里塞 200 GB」这种最朴素的耗盘方式。
+	 */
+	MaxReceiveMB int `json:"maxReceiveMB"`
+	/**
+	 * CleanupDays 是「清理收件」用的默认天数（只清本客户端记录过的收件，
+	 * 且必须手动触发，不做后台静默删除）。0 表示关闭该功能。
+	 */
+	CleanupDays int `json:"cleanupDays"`
+	/**
+	 * Language 是界面语言：zh（默认）/ en。
+	 *
+	 * 存在设置里而不是只存前端 localStorage：托盘菜单、系统通知、窗口标题
+	 * 都由 Go 侧创建，重启后必须按同一个语言重建，否则会出现
+	 * 「主界面英文、托盘中文」这种半截状态。
+	 */
+	Language string `json:"language"`
+	/**
+	 * TrustedOnly 为 true 时，只接收白名单里设备的投递。
+	 *
+	 * 与 RequireConfirm 的区别：那个是「每次问一句」，这个是「不认识的直接拒」。
+	 * 一个人用、或者放在公共办公区时，前者太烦、后者才安全。
+	 */
+	TrustedOnly bool `json:"trustedOnly,omitempty"`
+	/**
+	 * DailyQuotaMB 是「每天最多接收多少 MB」，0 表示不限。
+	 *
+	 * MaxReceiveMB 管的是单批，发 10 批就绕过了；这一条才是真正的兜底。
+	 */
+	DailyQuotaMB int `json:"dailyQuotaMB,omitempty"`
+	/**
+	 * SpeedLimitMBps 是发送限速（MB/s），0 表示不限。
+	 * 共享 Wi-Fi 里一个人传大文件会把整条链路占满。
+	 */
+	SpeedLimitMBps int `json:"speedLimitMBps,omitempty"`
+	// LanShareEnabled 决定是否开启「手机扫码互传」（内嵌 HTTP 页面）。默认关。
+	LanShareEnabled bool `json:"lanShareEnabled,omitempty"`
+	// LanSharePort 是手机互传页面用的端口，0 = 随接收端口偏移（推荐）。
+	LanSharePort int `json:"lanSharePort,omitempty"`
+	// HotkeyEnabled 决定是否注册全局热键「把剪贴板发给上次那台设备」。
+	HotkeyEnabled bool `json:"hotkeyEnabled,omitempty"`
+	// AutoUpdate 决定发现新版本时是否自动下载（仍要用户确认才替换）。
+	AutoUpdate bool `json:"autoUpdate,omitempty"`
+	/**
+	 * CrashReportEnabled 决定崩溃时是否向**用户自配的服务器**上报一条
+	 * 元数据（版本/系统/panic 值/调用栈）。默认关闭：
+	 * 「纯局域网对传输零可见」是产品承诺，上报必须由用户逐台设备显式打开。
+	 * 绝不包含设备名、对端、文件名（见 internal/crash 的包注释）。
+	 */
+	CrashReportEnabled bool `json:"crashReportEnabled,omitempty"`
+	/**
+	 * PerDeviceDir 为 true 时，按对端设备在收件目录下各建一个子目录。
+	 *
+	 * 收件目录名取对端证书指纹短码（不可伪造、稳定），后接清洗过的自称名，
+	 * 形如 "a1b2-c3d4-e5f6-7890_张三的MacBook"。多人混传时不必在几百个文件里翻。
+	 */
+	PerDeviceDir bool `json:"perDeviceDir,omitempty"`
+	/**
+	 * DedupOnReceive 为 true 时，文件内容与收件目录里已有文件完全相同（大小+sha256）
+	 * 就不再落第二份，记录指向已有那份。与 ConflictPolicy 独立，默认关闭。
+	 */
+	DedupOnReceive bool `json:"dedupOnReceive,omitempty"`
+	/**
+	 * OnboardingDone 表示「首次运行引导」已完成。
+	 *
+	 * 用「已完成」而不是「首次运行」来存：升级用户没有这个键，会被当成首次
+	 * 运行弹出引导——但那恰恰是最不需要引导的人。所以判断逻辑在 settigns 的
+	 * 读取端：文件里连这个键都没有时，按「老用户」处理（见 loadSettings）。
+	 */
+	// 不用 omitempty：false 也是有效信息（「还没走引导」），省略掉就会被
+	// 读取端当成「老配置里没这个键」，反而判成已完成。
+	OnboardingDone bool `json:"onboardingDone"`
+}
+
+// IncomingDTO 是「有人要给你发东西」的待决请求，通过 transfer:incoming 事件推送。
+type IncomingDTO struct {
+	ID              string   `json:"id"`
+	PeerName        string   `json:"peerName"`
+	PeerFingerprint string   `json:"peerFingerprint"`
+	ShortCode       string   `json:"shortCode"`
+	FileCount       int      `json:"fileCount"`
+	TotalBytes      int64    `json:"totalBytes"`
+	Files           []string `json:"files"`
+	HasText         bool     `json:"hasText"`
+	// ExpiresIn 是剩余等待秒数，前端可据此显示倒计时。
+	ExpiresIn int `json:"expiresIn"`
+}
+
+// TrustedPeerDTO 是设备白名单的一项。
+type TrustedPeerDTO struct {
+	Fingerprint string `json:"fingerprint"`
+	ShortCode   string `json:"shortCode"`
+	Name        string `json:"name"`
+	AddedAt     int64  `json:"addedAt"`
+}
+
+// AppInfoDTO 给前端提供版本与指纹，避免前端硬编码 "0.4.0 · 协议 1"。
+type AppInfoDTO struct {
+	Version     string `json:"version"`
+	Protocol    string `json:"protocol"`
+	Fingerprint string `json:"fingerprint"`
+	ShortCode   string `json:"shortCode"`
+	Platform    string `json:"platform"`
+	// PeerTTLSec 是「多久没听到广播就认为对方下线」（秒），供界面解释设备会自己消失。
+	PeerTTLSec   int `json:"peerTtlSec"`
+	PartFileLife int `json:"partFileDays"`
+}
+
+// CleanupStatDTO 是「清理收件」的预览/执行结果。
+type CleanupStatDTO struct {
+	Count int   `json:"count"`
+	Bytes int64 `json:"bytes"`
+}
+
+// HistoryDTO 是一条本地传输记录，持久化在 history.jsonl（不经服务器）。
+type HistoryDTO struct {
+	ID         string `json:"id"`
+	Time       int64  `json:"time"`           // Unix 秒
+	Direction  string `json:"direction"`      // send / recv
+	Peer       string `json:"peer,omitempty"` // 对端设备名或 IP:端口
+	FileName   string `json:"fileName"`
+	FileCount  int    `json:"fileCount"`
+	TotalBytes int64  `json:"totalBytes"`
+	DurationMS int64  `json:"durationMs"`
+	Verified   bool   `json:"verified"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
+	Dest       string `json:"dest,omitempty"` // 收件落盘目录（recv）
+	// Paths 是本次实际落盘文件的绝对路径，供「打开所在位置 / 复制路径 / 再发一次」。
+	Paths []string `json:"paths,omitempty"`
+	// PeerFingerprint 是对端证书指纹，用于「这台设备是谁」的追溯。
+	PeerFingerprint string `json:"peerFingerprint,omitempty"`
+}
+
+// StatusDTO 是 app:status 事件的载荷。
+type StatusDTO struct {
+	State   string `json:"state"` // starting / ready / error
+	Message string `json:"message,omitempty"`
+}
+
+// UpdateDTO 是「更新通道」的产物：来自服务端只读元数据 + 本地版本比对。
+//
+// 这里刻意只有版本与下载信息，没有任何「本机装了多少台 / 传了多少文件」
+// 的字段。检查更新是客户端主动拉一次，服务端不知道是谁来问的——
+// 这是「纯局域网零可见」承诺在更新功能上的落点。
+type UpdateDTO struct {
+	CurrentVersion  string `json:"currentVersion"`
+	LatestVersion   string `json:"latestVersion"`
+	HasUpdate       bool   `json:"hasUpdate"`
+	DownloadUrl     string `json:"downloadUrl,omitempty"`
+	DownloadPageUrl string `json:"downloadPageUrl,omitempty"`
+	Notes           string `json:"notes,omitempty"`
+	ReleasedAt      string `json:"releasedAt,omitempty"`
+	// SHA256 是安装包的摘要，来自服务端元数据。非空时客户端下载后会校验，
+	// 不匹配就丢弃；为空则只允许「下载到本地」而不允许自动替换。
+	SHA256 string `json:"sha256,omitempty"`
+	/**
+	 * Reason 说明这次检查为什么没有给出更新：
+	 * - ""            正常比对（HasUpdate 有意义）
+	 * - "not-configured" 没配服务地址，纯局域网模式，静默跳过
+	 * - "offline"       配了但连不上（纯局域网常见），静默跳过
+	 */
+	Reason string `json:"reason,omitempty"`
+}
+
+// InstallerDTO 是本机能发给同事的安装包（邀请/发他新版用）。
+type InstallerDTO struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
+// ProbeDTO 是「测试连接」的结果。
+type ProbeDTO struct {
+	// OK 表示连上了（哪怕对方正忙，连接本身是通的）。
+	OK bool `json:"ok"`
+	// Busy 表示对方在接收另一笔——路通、人忙。
+	Busy bool `json:"busy,omitempty"`
+	// MS 是握手 + 一问一答的耗时（毫秒）。
+	MS int64 `json:"ms,omitempty"`
+	// Error 是失败原因（已本地化）。
+	Error string `json:"error,omitempty"`
+}
+
+// BookmarkDTO 是地址簿里的一条手动直连地址。
+//
+// 为什么需要它：mDNS 依赖组播，企业网 / 容器 / 部分 AP 隔离环境里收不到广播，
+// 这时只能手动填 IP:端口。而端口固定后这串地址是长期有效的，每次重粘毫无意义。
+type BookmarkDTO struct {
+	Addr        string `json:"addr"`
+	Name        string `json:"name,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	LastUsed    int64  `json:"lastUsed"`
+	Pinned      bool   `json:"pinned,omitempty"`
+}
+
+// CheckDTO 是「网络自检」的一项结果。
+type CheckDTO struct {
+	ID     string `json:"id"`
+	Status string `json:"status"` // ok / warn / fail
+	Detail string `json:"detail,omitempty"`
+	// Action 是可选的操作提示（前端按 id 决定要不要给按钮），如 "firewall"。
+	Action string `json:"action,omitempty"`
+}
+
+// LanShareStateDTO 是手机互传页面的当前状态。
+type LanShareStateDTO struct {
+	Active bool   `json:"active"`
+	URL    string `json:"url,omitempty"`
+	Port   int    `json:"port,omitempty"`
+	Token  string `json:"token,omitempty"`
+	// Shared 是当前开放给手机下载的文件数。
+	Shared int    `json:"shared"`
+	Error  string `json:"error,omitempty"`
+}
+
+// 事件名常量：前端监听名必须与此完全一致。
+const (
+	EventDevicesFound     = "devices:found"
+	EventTransferStart    = "transfer:start"
+	EventTransferProgress = "transfer:progress"
+	/**
+	 * EventTransferProgressBatch 是这一轮新增的「批量进度」事件。
+	 *
+	 * 为什么需要：进度节流是「每笔 120ms 一帧」，N 台并发就是 N×8 帧/秒，
+	 * 每一帧都要跨一次 Go→JS 的桥（序列化 + 事件派发）。10 台设备同时发时
+	 * 光传进度就把主线程占去了。
+	 *
+	 * 现在改为 Go 侧按 100ms 合并，一次事件带「每笔任务的最新一帧」，
+	 * 帧数与设备数无关，恒定 10 帧/秒。旧的单帧事件仍然保留（CLI 与老前端
+	 * 不受影响），新前端优先用批量事件。
+	 */
+	EventTransferProgressBatch = "transfer:progress:batch"
+	EventTransferDone          = "transfer:done"
+	EventReceiveState          = "receive:state"
+	EventAppStatus             = "app:status"
+	EventToast                 = "app:toast"
+	// EventRecordsChanged 在传输记录追加/清空后推送，供前端增量刷新。
+	EventRecordsChanged = "records:changed"
+	// EventOpenFolder 由托盘菜单 / 通知点击触发，前端切到记录页或打开目录。
+	EventOpenFolder = "app:open-folder"
+	// EventUpdateFound 在启动检查发现新版本时推送，载荷是 UpdateDTO。
+	EventUpdateFound = "app:update-found"
+	// EventIncoming 在有设备要投递、且本机要求确认时推送，载荷是 IncomingDTO。
+	// 前端弹出「接受 / 拒绝」后调 RespondIncoming。
+	EventIncoming = "transfer:incoming"
+	// EventIncomingCanceled 在请求超时或被另一端撤回时推送，前端据此关闭弹层。
+	EventIncomingCanceled = "transfer:incoming-canceled"
+	// EventOpenFiles 在「右键菜单 / 命令行 --send」把文件塞进待传清单时推送，
+	// 载荷是 []FileDTO；前端据此直接渲染清单，不必再点一次选择文件。
+	EventOpenFiles = "app:open-files"
+)
+
+// 同名文件冲突策略的合法取值。
+const (
+	ConflictRename    = "rename"
+	ConflictOverwrite = "overwrite"
+	ConflictSkip      = "skip"
+)
+
+func validConflictPolicy(s string) bool {
+	return s == "" || s == ConflictRename || s == ConflictOverwrite || s == ConflictSkip
+}

@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark" data-glass="full">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- CSP：只允许本地资源。文件名会被写进 innerHTML（已 esc），
+     这一层是兜底——即便哪天转义漏了一处，也加载不了外部脚本。
+     style-src 需要 unsafe-inline：界面大量用 style 属性做进度条宽度。
+     connect-src 留 ws: 是为了 vite dev 的 HMR，生产构建用不到。 -->
+<!-- CSP：只允许本地资源。文件名会被写进 innerHTML（已 esc），
+     这一层是兜底——即便哪天转义漏了一处，也加载不了外部脚本。
+     script-src 不再放 'unsafe-inline'：首帧主题脚本已移到 theme-init.js，
+     这样「零出站」的承诺连一段内联脚本的例外都不需要。
+     connect-src 只留 'self' + 本地 ws（vite dev 的 HMR），
+     产品本身不在 webview 里发任何外网请求——更新检查是 Go 侧做的。 -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws://localhost:* ws://127.0.0.1:*;">
+<title>拽一下 YankDrop</title>
+<!-- 内联 SVG 图标：省掉一次 favicon.ico 请求（预览时会出现一条 404 噪音）。 -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%234fd1e5'/%3E%3Cpath d='M14.4 4.6 6.6 14.1a.5.5 0 0 0 .4.8h3.4l-1 6.2a.4.4 0 0 0 .7.35l7.4-9.6a.5.5 0 0 0-.4-.8h-3.4l1-5.9a.4.4 0 0 0-.7-.35z' fill='%2307161c'/%3E%3C/svg%3E">
+<!-- 字体只用本机已有的：这是个「文件不出局域网」的工具，首屏就去拉
+     fonts.googleapis.com 既慢又打脸，离线时还会先白一屏再替换。
+     同一套字重靠系统字体（Segoe UI Variable / PingFang SC / Noto）兜住。 -->
+<!-- 首帧就把主题定下来（外置成文件，CSP 才能彻底禁掉内联脚本）。 -->
+<script src="/src/theme-init.js"></script>
+<link rel="stylesheet" href="/src/styles.css">
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="orb a"></div><div class="orb b"></div>
+
+  <!-- 状态带：macOS 无原生标题栏，这里是品牌位；Windows/Linux 由系统标题栏
+       提供品牌与窗口按钮，本带只显示连接状态与本机地址，不重复画一遍 logo。 -->
+  <header class="titlebar" id="titlebar">
+    <div class="brand">
+      <span class="brand-logo"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M14.4 2.6 5.8 13.1a.6.6 0 0 0 .47.99h3.9l-1.2 7.3a.5.5 0 0 0 .88.4l8.4-11.1a.6.6 0 0 0-.47-.98h-3.9l1.3-7.3a.5.5 0 0 0-.88-.41z"/></svg></span>
+      <span>拽一下<small>YankDrop</small></span>
+    </div>
+    <div class="tb-status"><span class="dot"></span><span id="titlebarStatus" data-i18n="titlebar.ready">局域网直传 · 本机就绪</span></div>
+    <div class="tb-addr" id="tbAddr" hidden><b>本机</b><span id="tbAddrVal">—</span></div>
+
+    <button class="icon-btn theme-quick" id="themeQuickBtn" type="button"
+            data-i18n-title="settings.theme" data-i18n-aria="settings.theme" title="主题" aria-label="切换主题">
+      <svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M2.5 12h2M19.5 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/></svg>
+      <svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg>
+    </button>
+
+    <!-- 自定义窗口按钮：Windows/Linux 无边框窗口用；macOS 保留原生红绿灯，CSS 里隐藏。
+         点击走 Wails runtime（关窗仍会触发 Go 侧的「缩到托盘」钩子），不是浏览器 window.close()。 -->
+    <div class="win-controls" id="winControls">
+      <button class="win-btn" id="winMin" type="button"
+              data-i18n-title="win.minimise" data-i18n-aria="win.minimise" title="最小化" aria-label="最小化">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8"/></svg>
+      </button>
+      <button class="win-btn" id="winMax" type="button"
+              data-i18n-title="win.maximise" data-i18n-aria="win.maximise" title="最大化" aria-label="最大化">
+        <svg class="ic-max" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" rx="1"/></svg>
+        <svg class="ic-restore" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="3.5" width="7" height="7" rx="1"/><path d="M3.5 3.5v-2h7v7h-2"/></svg>
+      </button>
+      <button class="win-btn win-close" id="winClose" type="button"
+              data-i18n-title="win.close" data-i18n-aria="win.close" title="关闭" aria-label="关闭">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="nav-label" data-i18n="nav.label">工作台</div>
+      <nav class="nav" id="nav">
+        <button class="nav-item active" data-view="send">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg><span data-i18n="nav.send">发送</span>
+        </button>
+        <button class="nav-item" data-view="recv">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg><span data-i18n="nav.recv">收件</span>
+          <span class="badge" id="recvBadge" style="display:none">•</span>
+        </button>
+        <button class="nav-item" data-view="records">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h12"/></svg><span data-i18n="nav.records">记录</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.34 1.88l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.7 1.7 0 00-1.88-.34 1.7 1.7 0 00-1.03 1.56V21a2 2 0 11-4 0v-.09A1.7 1.7 0 008.9 19.4a1.7 1.7 0 00-1.88.34l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.7 1.7 0 004.53 15a1.7 1.7 0 00-1.56-1.03H3a2 2 0 110-4h.09A1.7 1.7 0 004.6 8.9a1.7 1.7 0 00-.34-1.88l-.06-.06a2 2 0 112.83-2.83l.06.06A1.7 1.7 0 008.97 4.6a1.7 1.7 0 001.03-1.56V3a2 2 0 114 0v.09A1.7 1.7 0 0015 4.6a1.7 1.7 0 001.88-.34l.06-.06a2 2 0 112.83 2.83l-.06.06A1.7 1.7 0 0019.37 8.9v0A1.7 1.7 0 0020.93 9.9H21a2 2 0 110 4h-.09a1.7 1.7 0 00-1.51 1.1z"/></svg><span data-i18n="nav.settings">设置</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <!-- 装机率抓手：局域网工具冷启动的唯一解是让同事也装上。
+             有服务地址时弹二维码/链接；纯局域网时用「直传安装包」把 zip 递给对方。 -->
+        <button class="invite-entry" id="inviteBtn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>
+          <span data-i18n="nav.invite">邀请同事</span>
+        </button>
+        <div class="self-status">
+          <div class="self-avatar" id="selfAvatar">B</div>
+          <div class="self-meta">
+            <div class="self-name" id="selfName" data-i18n="self.loadingName">正在获取设备名…</div>
+            <div class="online"><span class="dot pulse"></span><span id="selfStatus" data-i18n="self.scanning">正在扫描局域网</span></div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main" id="main">
+      <!-- 更新提示条：仅当配置了服务地址且确实发现新版本时出现。
+           提示 UI 内嵌在 dist 里，离线也在；「提示页可离线缓存」由此满足。 -->
+      <div class="update-banner" id="updateBanner" role="status" hidden>
+        <div class="ub-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/><path d="M5 21h14"/></svg></div>
+        <div class="ub-body">
+          <div class="ub-title" id="ubTitle">发现新版本</div>
+          <div class="ub-desc" id="ubDesc"></div>
+        </div>
+        <button class="ub-btn ub-install" id="ubInstall" type="button" data-i18n="update.install" hidden>立即升级</button>
+        <button class="ub-btn" id="ubDownload" type="button" data-i18n="update.view">查看新版</button>
+        <button class="ub-close" id="ubClose" type="button" data-i18n-aria="update.closeAria" aria-label="关闭提示">×</button>
+      </div>
+
+      <!-- 发送 -->
+      <section class="view active" id="view-send">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow" data-i18n="send.eyebrow">局域网直传 · LAN FIRST</div>
+            <h1 data-i18n="send.title">猛拽过来，最脆的一声</h1>
+            <p class="lede" data-i18n="send.lede">同一片 Wi-Fi 里的设备就在下面。点选一台，把文件拽进来——数据走你自己的网线，不经服务器。</p>
+          </div>
+          <div class="head-actions">
+            <!-- 多选：一次发给多台设备。默认关，避免「点一下就换了目标」的误操作。 -->
+            <button class="hint-pill" id="btnMulti" data-i18n-title="send.multiTip" title="打开后可以选中多台设备，一次全部发给它们"><span class="dot"></span><span id="multiLabel" data-i18n="send.single">单台发送</span></button>
+            <button class="hint-pill" id="btnRescan"><span class="dot"></span><span id="rescanLabel" data-i18n="send.rescan">重新发现</span></button>
+          </div>
+        </div>
+
+        <!-- 同网设备：一块玻璃面板里放滚动列表。
+             3 台时是三条行，200 台时是同一个面板加搜索与分批加载——
+             不像卡片栅格那样一路铺到三屏把投放区顶下去。 -->
+        <div class="device-panel">
+          <div class="device-head">
+            <div class="device-title">
+              <h2 data-i18n="send.devicesTitle">同网设备</h2>
+              <span class="count" id="deviceCount" data-i18n="send.countWaiting">等待设备上线…</span>
+            </div>
+            <div class="dev-search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input id="devSearch" type="search" spellcheck="false" autocomplete="off"
+                     data-i18n-placeholder="send.search" placeholder="搜设备名 / IP" data-i18n-aria="send.searchAria" aria-label="搜索同网设备">
+            </div>
+          </div>
+          <div class="devices" id="devices"></div>
+          <div class="device-more" id="deviceMore" hidden>
+            <button id="devMoreBtn" type="button" data-i18n="send.more">显示更多</button>
+            <span id="devMoreMeta"></span>
+          </div>
+          <!-- 手动直连是设备列表的一部分：地址填进来就当作一台设备用，
+               不该在面板外面再开一张同权重的卡。 -->
+          <div class="manual-connect">
+            <div class="mc-text">
+              <div class="mc-title" data-i18n="send.manualTitle">对方发来了连接信息？手动直连</div>
+              <div class="mc-hint" data-i18n-html="send.manualHint">把对方「复制连接信息」整段粘进来即可（会自动取出 <code>IP:端口</code>，例如 192.168.1.23:45888），无需 mDNS 发现</div>
+            </div>
+            <div class="mc-row">
+              <input class="mc-input" id="manualAddr" type="text" inputmode="text" spellcheck="false" placeholder="192.168.1.23:45888" data-i18n-aria="send.manualAria" aria-label="手动输入接收方地址">
+              <button class="mc-btn ghost" id="manualProbeBtn" type="button" data-i18n="send.probe">测试</button>
+              <button class="mc-btn" id="manualConnectBtn" data-i18n="send.useAddr">使用此地址</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 地址簿：mDNS 被禁的办公网里，手动地址是长期有效的，每次重粘没意义。 -->
+        <div class="bookmarks" id="bookmarks" hidden>
+          <span class="bm-label" data-i18n="send.bookmarks">常用地址</span>
+          <div class="bm-list" id="bmList"></div>
+        </div>
+
+        <div class="dropzone" id="dropzone" data-file-drop-target tabindex="0" role="button" data-i18n-aria="send.dropAria" aria-label="选择或拖入文件">
+          <span class="drop-glow" aria-hidden="true"></span>
+          <div class="drop-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/></svg></div>
+          <h3 data-i18n="send.dropTitle">把文件拽进来</h3>
+          <p id="dropHint" data-i18n="send.hintDefault">直传到同网设备，不经服务器 · 也可点下方按钮</p>
+          <button class="drop-btn" id="chooseBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="send.choose">选择文件</span></button>
+        </div>
+
+        <div class="queue" id="queue">
+          <div class="queue-head"><span data-i18n="send.queueTitle">待传清单</span><span id="queueMeta"></span></div>
+          <div id="queueItems"></div>
+          <button class="send-cta" id="sendCta" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            <span data-i18n="send.cta">拽过去 · </span><span id="sendTarget" data-i18n="send.targetPlaceholder">先选一台设备</span>
+          </button>
+        </div>
+
+        <!-- 传输任务列表：每笔传输一行。
+             旧版是一张卡只画一笔，群发时每台设备的 done 事件都会把卡片改成
+             「已完成」，下一台开始又跳回来。现在按 taskId 维护多行，互不干扰。 -->
+        <div class="transfer-card" id="transferCard">
+          <div class="tc-head">
+            <div class="tc-title"><span data-i18n="transfer.title">传输任务</span><span class="tc-count" id="tcCount"></span></div>
+            <button class="tc-cancel" id="tcCancel" type="button" data-i18n="transfer.cancelAll">全部取消</button>
+          </div>
+          <div class="task-list" id="taskList"></div>
+        </div>
+
+        <!-- 发文本 / 链接：局域网里最高频的其实不是文件，而是一段话 -->
+        <div class="text-send">
+          <div class="ts-head"><span data-i18n="send.textHead">发一段文本 / 链接</span> <span class="ts-hint" data-i18n="send.textHint">对方直接收进剪贴板，不落盘</span></div>
+          <div class="ts-row">
+            <textarea id="textInput" rows="2" data-i18n-placeholder="send.textPlaceholder" placeholder="粘一段话或一个链接，选中设备后点发送。Ctrl+Enter 也能发。" data-i18n-aria="send.textAria" aria-label="要发送的文本"></textarea>
+            <button class="mc-btn" id="sendTextBtn" type="button" data-i18n="send.textBtn">发送文本</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 收件 -->
+      <section class="view" id="view-recv">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow" data-i18n="recv.eyebrow">等待接收 · RECEIVE</div>
+            <h1 data-i18n="recv.title">我在这，随时接收</h1>
+            <p class="lede" data-i18n="recv.lede">把设备名告诉对方，或让他直接在同网列表里找到你。文件只会落到你指定的目录。</p>
+          </div>
+        </div>
+        <div class="recv-layout">
+          <div class="wait-card glass">
+            <div class="wait-ring"><div class="core"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg></div></div>
+            <h2 id="recvTitle" data-i18n="recv.waiting">等待开启接收</h2>
+            <p id="recvDesc" data-i18n-html="recv.waitingDesc">点击下方按钮，在局域网广播自己。<br>收到文件时会在这里提示你。</p>
+            <button class="connecting" id="recvToggle" style="cursor:pointer"><span class="dot"></span><span data-i18n="recv.start">开启接收</span></button>
+          </div>
+          <div class="info-card glass">
+            <div class="info-title" data-i18n="recv.infoTitle">本机接收信息</div>
+            <div class="info-row"><span class="info-key" data-i18n="recv.deviceName">设备名</span><span class="info-val" id="riName">—</span></div>
+            <div class="info-row"><span class="info-key" data-i18n="recv.iface">网卡</span><span class="info-val" id="riIface" data-i18n="recv.auto">自动</span></div>
+            <div class="info-row"><span class="info-key" data-i18n="recv.ip">局域网 IP</span><span class="info-val" id="riIP">—</span></div>
+            <div class="info-row"><span class="info-key" data-i18n="recv.port">接收端口</span><span class="info-val" id="riPort">—</span></div>
+            <div class="info-row"><span class="info-key" data-i18n="recv.dest">保存目录</span><span class="info-val" id="riDest">—</span></div>
+            <div class="info-row"><span class="info-key" data-i18n="recv.fp">身份码</span><span class="info-val mono" id="riFp">—</span></div>
+            <div class="info-row"><span class="info-key" data-i18n="recv.proto">发现协议</span><span class="info-val">_yankdrop._tcp</span></div>
+            <button class="copy-btn" style="margin-top:18px;width:100%;padding:10px" id="copyAddr" data-i18n="recv.copy">复制连接信息</button>
+            <!-- 手机扫码：对方没装客户端时唯一的路，放在这里而不是三层设置里 -->
+            <button class="copy-btn recv-qr-btn" id="recvShareBtn" type="button" data-i18n="recv.phone">手机扫码发给我</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 记录（本机持久化 JSONL） -->
+      <section class="view" id="view-records">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow" data-i18n="records.eyebrow">传输记录 · HISTORY</div>
+            <h1 data-i18n="records.title">传过什么，一查就有</h1>
+            <p class="lede" data-i18n="records.lede">记录保存在本机（history.jsonl），重启不清空、也不经服务器。想知道「上周那个文件发给谁了」就来这里。</p>
+          </div>
+          <div class="head-actions">
+            <button class="hint-pill" id="btnExport" type="button" data-i18n="records.export">导出 CSV</button>
+            <button class="hint-pill" id="btnClearHistory" style="cursor:pointer" data-i18n="records.clear">清空记录</button>
+          </div>
+        </div>
+        <!-- 搜索 + 方向过滤：记录上限 2000 条，靠肉眼翻「上周那个文件发给谁了」不现实 -->
+        <div class="rec-tools">
+          <input class="mc-input rec-search" id="recSearch" type="search" spellcheck="false"
+                 data-i18n-placeholder="records.search" placeholder="搜文件名 / 设备名 / 路径">
+          <div class="segmented" id="recFilter">
+            <button class="seg active" data-filter="all" data-i18n="records.filterAll">全部</button>
+            <button class="seg" data-filter="send" data-i18n="records.filterSend">发送</button>
+            <button class="seg" data-filter="recv" data-i18n="records.filterRecv">接收</button>
+            <button class="seg" data-filter="fail" data-i18n="records.filterFail">失败</button>
+          </div>
+        </div>
+        <div class="stats-panel">
+          <div class="stats">
+            <div class="stat"><div class="stat-label" data-i18n="records.total">总记录</div><div class="stat-val" id="stTotal">0<small data-i18n="unit.records">条</small></div></div>
+            <div class="stat"><div class="stat-label" data-i18n="records.done">已完成</div><div class="stat-val" id="stDone">0<small data-i18n="unit.records">条</small></div></div>
+            <div class="stat hl"><div class="stat-label" data-i18n="records.success">成功率</div><div class="stat-val" id="stLan">0<small>%</small></div></div>
+            <div class="stat"><div class="stat-label" data-i18n="records.rate">平均速率</div><div class="stat-val" id="stRate">0<small>B/s</small></div></div>
+            <div class="stat"><div class="stat-label" data-i18n="records.week">近 7 天送达</div><div class="stat-val" id="stBytes">0<small>B</small></div></div>
+          </div>
+        </div>
+        <div class="rec-top" id="recTop"></div>
+        <div class="records glass" id="recordsTable">
+          <div class="empty-state" data-i18n="records.empty">还没有传输记录。发送或接收一次文件就会显示在这里。</div>
+        </div>
+      </section>
+
+      <!-- 设置 -->
+      <section class="view" id="view-settings">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow" data-i18n="settings.eyebrow">偏好设置 · PREFERENCES</div>
+            <h1 data-i18n="settings.title">按你的习惯来</h1>
+            <p class="lede" data-i18n="settings.lede">设备身份、保存位置与视觉表现。所有改动即时生效。</p>
+          </div>
+        </div>
+        <div class="settings">
+          <div class="set-group">
+            <div class="set-group-title" data-i18n="settings.identity">设备身份</div>
+            <div class="set-panel">
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.deviceName">设备名</div><div class="d" data-i18n="settings.deviceNameHint">局域网里其他人看到的名字</div></div>
+                <input class="set-input" id="setDeviceName" value="—" data-i18n-aria="settings.deviceName" aria-label="设备名">
+              </div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-group-title" data-i18n="settings.files">文件</div>
+            <div class="set-panel">
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.dest">接收目录</div><div class="d" data-i18n="settings.destHint">收到的文件保存在这里</div></div>
+                <button class="path-val" id="setDest" style="cursor:pointer">—</button>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.conflict">同名文件</div><div class="d" data-i18n="settings.conflictHint">对方发来同名文件时怎么处理</div></div>
+                <div class="segmented" id="conflictSeg">
+                  <button class="seg active" data-conflict="rename" data-i18n="settings.rename">自动改名</button>
+                  <button class="seg" data-conflict="overwrite" data-i18n="settings.overwrite">覆盖</button>
+                  <button class="seg" data-conflict="skip" data-i18n="settings.skip">跳过</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.perDeviceDir">按设备分目录</div><div class="d" data-i18n="settings.perDeviceDirHint">每台设备收到自己的子目录，不再混在一起</div></div>
+                <button class="toggle" id="setPerDeviceDir" role="switch" aria-checked="false" data-i18n-aria="settings.perDeviceDir"><span class="knob"></span></button>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.dedup">内容去重</div><div class="d" data-i18n="settings.dedupHint">内容完全相同的文件已存在时，不再存第二份</div></div>
+                <button class="toggle" id="setDedup" role="switch" aria-checked="false" data-i18n-aria="settings.dedup"><span class="knob"></span></button>
+              </div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-group-title" data-i18n="settings.nicGroup">局域网网卡</div>
+            <div class="set-panel">
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.nic">监听网卡</div><div class="d" data-i18n="settings.nicHint">复制连接信息用哪块网卡的 IP。自动会避开 Docker/WSL/VPN 虚拟网卡</div></div>
+                <select class="set-select" id="setInterface" data-i18n-aria="settings.nicAria" aria-label="监听网卡"><option value="" data-i18n="settings.nicAuto">自动（推荐）</option></select>
+              </div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-group-title" data-i18n="settings.resident">常驻</div>
+            <div class="set-panel">
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.tray">关闭窗口缩到托盘</div><div class="d" data-i18n="settings.trayHint">像 AirDrop 一样一直在后台接收，关窗不退出</div></div>
+                <button class="toggle" id="setTray" role="switch" aria-checked="true"><span class="knob"></span></button>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.notify">到件通知</div><div class="d" data-i18n="settings.notifyHint">收到文件时系统弹通知，点一下打开收件目录</div></div>
+                <button class="toggle" id="setNotify" role="switch" aria-checked="true"><span class="knob"></span></button>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.autostart">开机自启</div><div class="d" data-i18n="settings.autostartHint">登录后自动在托盘运行，无需手动打开</div></div>
+                <button class="toggle" id="setAutostart" role="switch" aria-checked="false"><span class="knob"></span></button>
+              </div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-group-title" data-i18n="settings.security">接收安全</div>
+            <div class="set-panel">
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.confirm">投递前确认</div><div class="d" data-i18n="settings.confirmHint">有人要发文件时先问你接不接；白名单里的设备自动放行</div></div>
+                <button class="toggle" id="setConfirm" role="switch" aria-checked="false"><span class="knob"></span></button>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.maxMB">单次接收上限</div><div class="d" data-i18n="settings.maxMBHint">超过这个体积直接拒收，0 表示不限（单位 MB）</div></div>
+                <input class="set-input set-num" id="setMaxMB" type="number" min="0" step="100" value="0" data-i18n-aria="settings.maxMBAria" aria-label="单次接收上限（MB）">
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.trustedOnly">只接受已信任设备</div><div class="d" data-i18n="settings.trustedOnlyHint">不在白名单里的设备一律拒收。公共工位/开放办公时值得打开</div></div>
+                <button class="toggle" id="setTrustedOnly" role="switch" aria-checked="false"><span class="knob"></span></button>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.quota">每日接收上限</div><div class="d" data-i18n="settings.quotaHint">按天累计，0 = 不限。单次上限挡不住「分十批发」，这一条才管用（单位 MB）</div></div>
+                <input class="set-input set-num" id="setQuota" type="number" min="0" step="500" value="0" data-i18n-aria="settings.quota" aria-label="每日接收上限（MB）">
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.port">接收端口</div><div class="d" data-i18n="settings.portHint">固定端口后，复制出去的 IP:端口 重启也不会失效；0 = 每次自动分配</div></div>
+                <input class="set-input set-num" id="setPort" type="number" min="0" max="65535" value="0" data-i18n-aria="settings.portAria" aria-label="接收端口">
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.fp">本机身份码</div><div class="d" data-i18n="settings.fpHint">对方核对这串指纹即可确认「是你」，换机器就对不上</div></div>
+                <span class="path-val mono" id="setFp">—</span>
+              </div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-group-title" data-i18n="settings.sendGroup">发送与性能</div>
+            <div class="set-panel">
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.speed">发送限速</div><div class="d" data-i18n="settings.speedHint">0 = 不限速。共享 Wi-Fi 里给个上限，别人开会不卡</div></div>
+                <input class="set-input set-num" id="setSpeed" type="number" min="0" max="10240" step="1" value="0" data-i18n-aria="settings.speed" aria-label="发送限速（MB/s）">
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.hotkey">全局热键发剪贴板</div><div class="d" data-i18n="settings.hotkeyHint">Ctrl/⌘ + Shift + V，把剪贴板内容直接发给上次那台设备</div></div>
+                <button class="toggle" id="setHotkey" role="switch" aria-checked="false"><span class="knob"></span></button>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.autoUpdate">自动下载新版本</div><div class="d" data-i18n="settings.autoUpdateHint">发现新版时后台下载并校验 sha256，点提示条即可替换重启</div></div>
+                <button class="toggle" id="setAutoUpdate" role="switch" aria-checked="false"><span class="knob"></span></button>
+              </div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-group-title"><span data-i18n="settings.shareGroup">手机互传</span> <span class="set-tag" data-i18n="settings.shareTag">零安装</span></div>
+            <div class="set-panel">
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.share">开启局域网页面</div><div class="d" data-i18n="settings.shareHint">对方用手机浏览器扫码就能发文件给你、或取走你选中的文件，不用装任何东西</div></div>
+                <button class="toggle" id="setLanShare" role="switch" aria-checked="false"><span class="knob"></span></button>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.shareQr">显示二维码</div><div class="d" id="shareUrlHint" data-i18n="settings.shareQrHint">开启后在这里生成，手机扫一下即可</div></div>
+                <button class="path-val" id="btnShareQr" type="button" style="cursor:pointer" data-i18n="settings.shareQrBtn">显示</button>
+              </div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-group-title" data-i18n="settings.diagGroup">网络自检</div>
+            <div class="set-panel">
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.diag">检查为什么传不动</div><div class="d" data-i18n="settings.diagHint">逐项体检：接收是否在跑、组播能不能听到、网卡选错没、防火墙挡没挡</div></div>
+                <button class="path-val" id="btnSelfCheck" type="button" style="cursor:pointer" data-i18n="settings.diagBtn">开始检查</button>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.exportDiag">导出诊断报告</div><div class="d" data-i18n="settings.exportDiagHint">保存本机配置与自检结果到本地文件，不含文件名与目录路径</div></div>
+                <button class="path-val" id="btnExportDiag" type="button" style="cursor:pointer" data-i18n="settings.exportDiagBtn">导出</button>
+              </div>
+            </div>
+            <div class="checks" id="checks" hidden></div>
+          </div>
+          <div class="set-group">
+            <div class="set-group-title"><span data-i18n="settings.trustedGroup">已信任设备</span> <span class="set-tag" data-i18n="settings.whitelist">白名单</span></div>
+            <div class="set-panel">
+              <div class="set-row trusted-row">
+                <div class="set-info"><div class="k" data-i18n="settings.trusted">免确认接收</div><div class="d" data-i18n="settings.trustedHint">这些设备投递时不再询问。移除后下次会重新确认</div></div>
+                <div class="trusted-list" id="trustedList"><span class="muted" data-i18n="settings.trustedNone">暂无</span></div>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.cleanup">清理旧收件</div><div class="d" data-i18n="settings.cleanupHint">只清理本客户端记录过的文件，且必须先预览再确认</div></div>
+                <div class="cleanup-row">
+                  <input class="set-input set-num" id="cleanupDays" type="number" min="0" max="3650" value="7" data-i18n-aria="settings.cleanupAria" aria-label="清理多少天前的收件">
+                  <button class="path-val" id="btnCleanup" type="button" style="cursor:pointer" data-i18n="settings.cleanupBtn">预览并清理</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-group-title"><span data-i18n="settings.updateGroup">更新与邀请</span> <span class="set-tag" data-i18n="settings.optional">可选</span></div>
+            <div class="set-panel">
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.serverUrl">服务地址</div><div class="d" data-i18n="settings.serverUrlHint">填了才会检查更新、生成下载页二维码。留空 = 纯局域网模式，不发起任何联网，邀请走直传安装包。</div></div>
+                <input class="set-input" id="setServerUrl" data-i18n-placeholder="settings.serverPlaceholder" placeholder="留空即为纯局域网" data-i18n-aria="settings.serverAria" aria-label="服务地址">
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.checkUpdate">立即检查更新</div><div class="d" data-i18n="settings.checkUpdateHint">手动拉取一次版本信息，有新版本会提示</div></div>
+                <button class="path-val" id="btnCheckUpdate" style="cursor:pointer" data-i18n="settings.check">检查</button>
+              </div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-group-title" data-i18n="settings.appearance">外观</div>
+            <div class="set-panel">
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.language">语言 / Language</div><div class="d" data-i18n="settings.languageHint">切换后立即生效，并记住选择</div></div>
+                <!-- 语言名永远用各自的语言写：找中文的人不看「Chinese」，找英文的人不看「英语」。 -->
+                <div class="segmented" id="langSeg">
+                  <button class="seg active" data-lang="zh">中文</button>
+                  <button class="seg" data-lang="en">English</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.theme">主题</div><div class="d" data-i18n="settings.themeHint">深色更省电，也可跟随系统</div></div>
+                <div class="segmented" id="themeSeg">
+                  <button class="seg" data-theme="dark" data-i18n="settings.themeDark">深色</button>
+                  <button class="seg" data-theme="light" data-i18n="settings.themeLight">浅色</button>
+                  <button class="seg active" data-theme="auto" data-i18n="settings.themeAuto">跟随</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.glass">玻璃效果</div><div class="d" data-i18n="settings.glassHint">低配或节能时切换到静态玻璃</div></div>
+                <div class="segmented" id="glassSeg">
+                  <button class="seg active" data-glass="full" data-i18n="settings.glassFull">完整</button>
+                  <button class="seg" data-glass="static" data-i18n="settings.glassStatic">节能</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 邀请同事 / 发他新版：共用一个弹层，按场景切换内容 -->
+  <div class="modal-mask" id="inviteModal" hidden>
+    <div class="modal glass" role="dialog" aria-modal="true" aria-labelledby="imTitle">
+      <button class="modal-x" id="imClose" type="button" data-i18n-aria="invite.closeAria" aria-label="关闭">×</button>
+      <div class="im-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg></div>
+      <h2 id="imTitle">邀请同事一起用</h2>
+      <p class="im-desc" id="imDesc">同一片网里装的人越多，直传越有用。</p>
+
+      <!-- 发他新版时显示的版本对照 -->
+      <div class="im-versions" id="imVersions" hidden>
+        <div><span id="imPeerLabel">对方</span><strong id="imPeerVer">—</strong></div>
+        <div class="im-arrow">→</div>
+        <div><span id="imSelfLabel">本机</span><strong id="imSelfVer">—</strong></div>
+      </div>
+
+      <div class="im-qr" id="imQr" hidden></div>
+      <div class="im-link" id="imLink" hidden></div>
+
+      <div class="im-actions">
+        <button class="im-action primary" id="imCopy" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+          <span data-i18n="invite.copy">复制下载链接</span>
+        </button>
+        <button class="im-action" id="imOpen" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6M10 14L21 3"/></svg>
+          <span data-i18n="invite.open">打开下载页</span>
+        </button>
+        <button class="im-action" id="imSend" type="button" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/></svg>
+          <span data-i18n="invite.send">直传安装包给对方</span>
+        </button>
+      </div>
+      <p class="im-foot" id="imFoot"></p>
+    </div>
+  </div>
+
+  <!-- 收件确认：AirDrop 式的「接受 / 拒绝」。
+       打开设置里的「投递前确认」后，除了白名单设备，每次投递都会先弹这个。 -->
+  <div class="modal-mask" id="incomingModal" hidden>
+    <div class="modal glass" role="dialog" aria-modal="true" aria-labelledby="inTitle">
+      <div class="im-icon incoming">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
+      </div>
+      <h2 id="inTitle">有人要给你发东西</h2>
+      <p class="im-desc" id="inDesc">—</p>
+      <div class="in-files" id="inFiles"></div>
+      <div class="in-meta"><span id="inPeer">—</span><span class="mono" id="inFp">—</span></div>
+      <div class="im-actions">
+        <button class="im-action" id="inReject" type="button" data-i18n="incoming.reject">拒绝</button>
+        <button class="im-action primary" id="inAccept" type="button" data-i18n="incoming.accept">接受</button>
+      </div>
+      <label class="in-remember"><input type="checkbox" id="inRemember" checked> <span data-i18n="incoming.remember">记住这台设备，下次不再询问</span></label>
+      <p class="im-foot" id="inCountdown"></p>
+    </div>
+  </div>
+
+  <!-- 手机互传：二维码里带着一次性 token，扫到的人才能用这个页面 -->
+  <div class="modal-mask" id="shareModal" hidden>
+    <div class="modal glass" role="dialog" aria-modal="true" aria-labelledby="smTitle">
+      <button class="modal-x" id="smClose" type="button" data-i18n-aria="invite.closeAria" aria-label="关闭">×</button>
+      <div class="im-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg></div>
+      <h2 id="smTitle" data-i18n="share.title">手机扫码互传</h2>
+      <p class="im-desc" data-i18n="share.desc">手机不用装任何东西：扫一下就能把文件发给你，或者取走你分享的文件。</p>
+      <div class="im-qr" id="smQr" hidden></div>
+      <div class="im-link" id="smLink" hidden></div>
+      <div class="im-actions">
+        <button class="im-action primary" id="smCopy" type="button" data-i18n="share.copy">复制链接</button>
+        <button class="im-action" id="smShareQueue" type="button" data-i18n="share.shareQueue">开放待传清单</button>
+        <button class="im-action" id="smRotate" type="button" data-i18n="share.rotate">换个链接</button>
+        <button class="im-action" id="smToggle" type="button" data-i18n="share.stop">关闭页面</button>
+      </div>
+      <p class="im-foot" id="smFoot"></p>
+    </div>
+  </div>
+
+  <!-- 首次运行引导：只对「没有配置文件的新装用户」弹一次 -->
+  <div class="modal-mask" id="onboardModal" hidden>
+    <div class="modal glass" role="dialog" aria-modal="true" aria-labelledby="obTitle">
+      <div class="im-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></div>
+      <h2 id="obTitle" data-i18n="onboard.title">先花 20 秒把它调顺</h2>
+      <p class="im-desc" data-i18n="onboard.desc">这三项决定了别人能不能找到你、文件落到哪。以后都能在设置里改。</p>
+      <div class="ob-steps">
+        <div class="ob-step"><span class="ob-n">1</span><div><div class="ob-k" data-i18n="onboard.step1">你的设备名</div><div class="ob-d" id="obName">—</div></div></div>
+        <div class="ob-step"><span class="ob-n">2</span><div><div class="ob-k" data-i18n="onboard.step2">文件收到哪里</div><div class="ob-d" id="obDest">—</div></div></div>
+        <div class="ob-step"><span class="ob-n">3</span><div><div class="ob-k" data-i18n="onboard.step3">能不能被连上</div><div class="ob-d" id="obCheck" data-i18n="onboard.checkPending">点下面开始检查</div></div></div>
+      </div>
+      <div class="checks" id="onboardChecks" hidden></div>
+      <div class="im-actions">
+        <button class="im-action primary" id="obStart" type="button" data-i18n="onboard.run">开启接收并自检</button>
+        <button class="im-action" id="obDone" type="button" data-i18n="onboard.done">知道了</button>
+      </div>
+      <p class="im-foot" data-i18n="onboard.foot">不会上传任何数据，也不经过服务器。</p>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span id="toastMsg" data-i18n="toast.copied">已复制</span></div>
+</div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

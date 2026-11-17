@@ -1,0 +1,1795 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/yankdrop/client/internal/crash"
+	"github.com/yankdrop/client/internal/discovery"
+	"github.com/yankdrop/client/internal/transfer"
+)
+
+// incomingTimeout 是「等用户决定接不接受」的上限。
+// 太短来不及反应，太长会让发送方干等（发送方默认也等 3 分钟）。
+const incomingTimeout = 2 * time.Minute
+
+// pendingIncoming 是一次等待用户决定的投递。
+type pendingIncoming struct {
+	id       string
+	peerName string
+	peerFP   string
+	ch       chan bool
+}
+
+// transferHandle 是一笔可取消传输的句柄，兼作 map 的键。
+type transferHandle struct {
+	cancel context.CancelFunc
+}
+
+// Service 是 GUI 可调用的后端服务。Wails 会扫描它的导出方法生成 bindings。
+type Service struct {
+	app *application.App
+
+	mu       sync.Mutex
+	ctxMu    sync.Mutex // 只保护 ctx，理由见 ensureCtx 的注释
+	ctx      context.Context
+	settings SettingsDTO
+
+	// 发现循环
+	browseCancel context.CancelFunc
+	browsing     bool
+
+	// 接收循环
+	recvCancel context.CancelFunc
+	receiving  bool
+	// lastRecv 记住最近一次接收状态，供前端在事件竞态时主动拉取（GetReceiveState）。
+	lastRecv ReceiveStateDTO
+
+	// active 是当前所有可取消的传输（可能同时有一笔发送和一笔接收）。
+	// 用句柄而不是单个 context.CancelFunc：多笔并行时「谁清空谁」很容易写错，
+	// 曾经出现过「新传输刚起，上一笔的 defer 把取消按钮清掉」的竞态。
+	active map[*transferHandle]struct{}
+
+	// pending 是等待用户确认的投递请求。
+	pending *pendingIncoming
+
+	// queued 是「启动参数 / 右键菜单」推进来的待传清单，
+	// 由前端启动时通过 TakeQueuedFiles 取走。
+	queued []FileDTO
+
+	// 已知设备（供前端即时获取，事件用于增量刷新）
+	peers map[string]PeerDTO
+
+	// 桌面常驻能力：托盘 / 通知 / 自启。由 NewService 初始化，
+	// 在 ServiceStartup 里同 Wails 生命周期对接。
+	runtime *desktopRuntime
+
+	// sendActive 是「正在进行的发送批次」计数。
+	// >0 时拒绝新批次：两笔并发会共用一张进度卡（旧版就是这么抖的），
+	// 而且用户的真实意图几乎不会是「同时发两批」——更可能是连点了两下。
+	sendActive int
+
+	// recvDone 在接收子系统完全停止（监听已关、在途连接都收尾）时关闭。
+	// 旧版 StopReceive 只 cancel 不等待，紧接着 StartReceive 会撞 EADDRINUSE，
+	// 靠 SetSettings 里 sleep 120ms 兜着，快速连点必现。
+	recvDone chan struct{}
+
+	// taskSeq 生成传输任务号，仅用于让前端把进度/完成事件关联到同一笔。
+	taskSeq atomic.Uint64
+
+	// share 是「手机扫码互传」的内嵌 HTTP 服务（懒启动）。
+	share *lanShare
+
+	// lastPeer 是最近一次成功发送的目标，供全局热键「发剪贴板」直接用。
+	lastPeer string
+
+	// 进度事件的合并缓冲（见 submitProgress）。
+	hubMu     sync.Mutex
+	hubLatest map[string]ProgressDTO
+	hubFlush  bool
+
+	// gates 保存每笔发送的暂停闸门（taskId → gate）。
+	// 暂停是「发送方自己踩刹车」，不涉及协议，因此对端完全无感。
+	gates map[string]*transfer.Gate
+
+	// peerStats 缓存「按对端指纹聚合的传输活跃度」。peerDTO 会被 mDNS 更新
+	// 高频调用，每次都读整个 history.jsonl 太贵；这里在启动与每笔传输后刷新。
+	peerMu    sync.RWMutex
+	peerStats map[string]peerActivity
+}
+
+// peerActivity 是一台对端的活跃度摘要，从 history.jsonl 聚合而来。
+type peerActivity struct {
+	LastTransfer  int64
+	TransferCount int
+}
+
+// NewService 构造服务。
+func NewService() *Service {
+	settings := loadSettings()
+	// 崩溃上报的开关与去向随设置载入（默认关；ServerURL 空 = 纯局域网不发）
+	crash.Configure(crash.Config{
+		Enabled:   settings.CrashReportEnabled,
+		ServerURL: settings.ServerURL,
+		Version:   CurrentVersion,
+	})
+	s := &Service{
+		settings:  settings, // 从用户配置目录恢复上次保存的偏好
+		peers:     make(map[string]PeerDTO),
+		gates:     make(map[string]*transfer.Gate),
+		peerStats: make(map[string]peerActivity),
+		runtime:   newDesktopRuntime(settings),
+	}
+	s.refreshPeerStats()
+	return s
+}
+
+// SetApp 注入应用实例（用于发事件与弹原生对话框）。
+//
+// 必须同时落到 runtime.app：托盘 / 通知 / 开机自启都在 desktopRuntime 里，
+// 只在 Service 上记一份会让 SetupDesktop 拿到 nil 而整段常驻逻辑直接 return
+// —— 表现就是「明明写了托盘菜单，运行时却一个图标都没有」。
+//
+//wails:ignore
+func (s *Service) SetApp(app *application.App) {
+	s.app = app
+	if s.runtime != nil {
+		s.runtime.mu.Lock()
+		s.runtime.app = app
+		s.runtime.mu.Unlock()
+	}
+}
+
+// ensureCtx 返回应用生命周期 ctx；未走 ServiceStartup（单测、CLI 复用）时兜底。
+//
+// 用独立的 ctxMu 而不是 s.mu：这个函数会被**已经持有 s.mu** 的路径调用
+// （StartReceive / StartDiscovery / 发送），共用一把锁就是自死锁。
+// 启动路径跑在主 goroutine 上，一旦卡住窗口永远不出现 —— 用户看到的现象
+// 就是「双击 exe 没反应」。锁序固定为 s.mu → ctxMu，ctxMu 内不再取别的锁。
+func (s *Service) ensureCtx() context.Context {
+	s.ctxMu.Lock()
+	defer s.ctxMu.Unlock()
+	if s.ctx == nil {
+		s.ctx = context.Background()
+	}
+	return s.ctx
+}
+
+// ServiceStartup 由 Wails 在应用启动时调用，拿到生命周期 ctx。
+func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	s.ctxMu.Lock()
+	s.ctx = ctx
+	s.ctxMu.Unlock()
+
+	// 应用退出时清理后台循环
+	go func() {
+		<-ctx.Done()
+		s.StopDiscovery()
+		s.StopReceive()
+	}()
+
+	// 系统主题变化 → 推送给前端（供「跟随系统」主题）
+	s.app.Event.OnApplicationEvent(events.Common.ThemeChanged, func(_ *application.ApplicationEvent) {
+		s.emit(EventAppStatus, StatusDTO{State: "theme-changed"})
+	})
+
+	// 对接托盘 / 通知 / 自启 / 关窗拦截。app 已就绪，可安全访问 UI 对象。
+	s.SetupDesktop()
+
+	// AirDrop 式常驻的核心：启动即自动开启接收，用户无需再手动点一次。
+	// 失败只提示不致命：收件页/托盘仍可手动开启。
+	if err := s.StartReceive(); err != nil {
+		s.emit(EventToast, msg(s.currentLang(), "自动开启接收失败：", "Couldn't start receiving automatically: ")+err.Error())
+	}
+
+	s.emit(EventAppStatus, StatusDTO{State: "ready"})
+
+	// 手机互传页面：设置里开着就自动拉起（它和接收端是两个独立端口）。
+	s.ensureShareOnStartup()
+
+	// 更新检查：配置的「服务地址」为空时 CheckUpdate 会在内部直接跳过。
+	s.CheckUpdateAsync()
+	return nil
+}
+
+/* ───────────────────────── 设备发现 ───────────────────────── */
+
+// StartDiscovery 开始扫描局域网，设备变化通过 devices:found 事件推送。
+func (s *Service) StartDiscovery() error {
+	s.mu.Lock()
+	if s.browsing {
+		s.mu.Unlock()
+		return nil
+	}
+	ctx, cancel := context.WithCancel(s.ensureCtx())
+	s.browseCancel = cancel
+	s.browsing = true
+	s.mu.Unlock()
+
+	s.emit(EventAppStatus, StatusDTO{State: "scanning", Message: "正在搜索局域网设备"})
+
+	go func() {
+		browser, err := discovery.Browse(ctx)
+		if err != nil {
+			s.emit(EventToast, msg(s.currentLang(), "无法搜索局域网：", "Couldn't search the LAN: ")+err.Error())
+			s.setBrowsing(false)
+			return
+		}
+		defer browser.Close()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case p := <-browser.Events():
+				s.upsertPeer(p)
+			case err := <-browser.Errors():
+				s.emit(EventToast, msg(s.currentLang(), "mDNS 搜索出错：", "mDNS browse error: ")+err.Error())
+			case <-time.After(200 * time.Millisecond):
+				// 周期性把 Set() 里的全量设备同步一次：
+				// 既能覆盖「启动前就在线」的设备，也能把过期的设备删掉。
+				s.syncPeers(browser.Set())
+			}
+		}
+	}()
+	return nil
+}
+
+func (s *Service) setBrowsing(v bool) {
+	s.mu.Lock()
+	s.browsing = v
+	s.mu.Unlock()
+}
+
+// StopDiscovery 停止扫描。
+func (s *Service) StopDiscovery() {
+	s.mu.Lock()
+	cancel := s.browseCancel
+	s.browseCancel = nil
+	s.browsing = false
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+/**
+ * RescanDevices 是「重新扫描」按钮的真正实现。
+ *
+ * 旧版直接调 StartDiscovery，而它在「已经在扫」时立刻 return，
+ * 前端还先把文案改成了「正在扫描…」，于是按钮看起来完全没反应。
+ * 这里改成「先停再起」，并清空已知设备，让用户看到一次真实的重扫。
+ */
+func (s *Service) RescanDevices() error {
+	s.StopDiscovery()
+	s.mu.Lock()
+	s.peers = make(map[string]PeerDTO)
+	s.mu.Unlock()
+	s.emit(EventDevicesFound, []PeerDTO{})
+
+	// 等旧循环真正退出，避免两个 browser 同时写 peers
+	time.Sleep(120 * time.Millisecond)
+	return s.StartDiscovery()
+}
+
+// ListDevices 返回当前已知设备（供前端首屏即时渲染）。
+func (s *Service) ListDevices() []PeerDTO {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snapshotPeersLocked()
+}
+
+func (s *Service) upsertPeer(p discovery.Peer) {
+	s.mu.Lock()
+	s.peers[p.Addr()] = s.peerDTO(p)
+	snapshot := s.snapshotPeersLocked()
+	s.mu.Unlock()
+	s.emit(EventDevicesFound, snapshot)
+}
+
+func (s *Service) peerDTO(p discovery.Peer) PeerDTO {
+	last := p.LastSeen.Unix()
+	if p.LastSeen.IsZero() {
+		last = time.Now().Unix()
+	}
+	alias := aliasFor(p.Fingerprint)
+	display := p.Name
+	if alias != "" {
+		display = alias
+	}
+	activity, lastTransfer, count := s.activityOf(p.Fingerprint, last)
+	return PeerDTO{
+		ID: p.Addr(), Name: p.Name, Addr: p.Addr(),
+		Version: p.Version, AppVersion: p.AppVersion, Compatible: p.Compatible(),
+		Fingerprint: p.Fingerprint, LastSeen: last,
+		Trusted: isTrusted(p.Fingerprint),
+		Alias: alias, DisplayName: display,
+		Activity: activity, LastTransfer: lastTransfer, TransferCount: count,
+	}
+}
+
+/**
+ * syncPeers 把「mDNS 当前全集」与「界面已知集合」对齐。
+ *
+ * 必须是**双向**同步：旧版只加不删，对方关机后卡片会一直挂着，
+ * 点发送必然连不上。现在以 browser.Set() 为准，多出来的删掉。
+ * Set() 内部已按 PeerTTL 淘汰过期条目，所以这里拿到的一定是「还活着」的。
+ */
+func (s *Service) syncPeers(list []discovery.Peer) {
+	next := make(map[string]PeerDTO, len(list))
+	for _, p := range list {
+		next[p.Addr()] = s.peerDTO(p)
+	}
+
+	s.mu.Lock()
+	changed := len(next) != len(s.peers)
+	if !changed {
+		for id, p := range next {
+			old, ok := s.peers[id]
+			if !ok || old.Name != p.Name || old.AppVersion != p.AppVersion ||
+				old.Fingerprint != p.Fingerprint || old.Compatible != p.Compatible ||
+				old.Trusted != p.Trusted {
+				changed = true
+				break
+			}
+		}
+	}
+	if changed {
+		s.peers = next
+	}
+	snapshot := s.snapshotPeersLocked()
+	s.mu.Unlock()
+
+	if changed {
+		s.emit(EventDevicesFound, snapshot)
+	}
+}
+
+// snapshotPeersLocked 调用方须持有 s.mu。
+func (s *Service) snapshotPeersLocked() []PeerDTO {
+	out := make([]PeerDTO, 0, len(s.peers))
+	for _, p := range s.peers {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Addr < out[j].Addr
+	})
+	return out
+}
+
+/* ───────────────────────── 文件选择 ───────────────────────── */
+
+// PickFiles 打开原生文件选择对话框，返回用户选中的文件（含路径）。
+func (s *Service) PickFiles() ([]FileDTO, error) {
+	if s.app == nil {
+		return nil, errCode(ErrCodeNotReady)
+	}
+	sel, err := s.app.Dialog.OpenFile().
+		SetTitle(msg(s.currentLang(), "选择要拽过去的文件", "Choose files to send")).
+		CanChooseFiles(true).
+		CanChooseDirectories(true).
+		PromptForMultipleSelection()
+	if err != nil {
+		return nil, err
+	}
+	return expandPaths(sel)
+}
+
+/**
+ * DescribePaths 把一组绝对路径展开成待传清单。
+ *
+ * 这是原生拖放的落点：Wails 的 WindowFilesDropped 事件给的是**路径**，
+ * 而 WebView2 里的 HTML5 drop 事件拿不到真实路径（File.path 是 Electron 专有），
+ * 所以前端必须把路径回传给后端来 stat / 递归展开。
+ */
+func (s *Service) DescribePaths(paths []string) ([]FileDTO, error) {
+	if len(paths) == 0 {
+		return nil, errCode(ErrCodeNoFiles)
+	}
+	return expandPaths(paths)
+}
+
+/**
+ * QueueFiles 把一组路径塞进「待传清单」，供前端启动时或第二次启动时取走。
+ *
+ * 场景：资源管理器右键「用 YankDrop 发送」→ 第二个进程把 --send 参数转给
+ * 已在运行的实例 → 这里展开成 FileDTO 并推事件，主窗口被叫到前台时
+ * 清单里已经躺着那些文件，用户只需要选一台设备。
+ */
+func (s *Service) QueueFiles(paths []string) (int, error) {
+	files, err := expandPaths(paths)
+	if err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	s.queued = files
+	s.mu.Unlock()
+	s.emit(EventOpenFiles, files)
+	return len(files), nil
+}
+
+// TakeQueuedFiles 取走待传清单（取走即清空，避免重复入队）。
+func (s *Service) TakeQueuedFiles() []FileDTO {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.queued
+	s.queued = nil
+	if out == nil {
+		return []FileDTO{}
+	}
+	return out
+}
+
+// ShowMainWindow 把主窗口叫到前台（单实例被二次启动时用）。
+func (s *Service) ShowMainWindow() {
+	r := s.runtime
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	w := r.window
+	r.mu.Unlock()
+	if w != nil {
+		w.Show().Focus()
+	}
+}
+
+// expandPaths 把文件与目录（递归）展开成 FileDTO 列表，目录保留相对结构。
+func expandPaths(paths []string) ([]FileDTO, error) {
+	out := make([]FileDTO, 0, len(paths))
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if !info.IsDir() {
+			out = append(out, FileDTO{Name: info.Name(), Path: p, Size: info.Size()})
+			continue
+		}
+		// 目录递归展开，保留相对结构（与 CLI collectFiles 一致）
+		err = filepath.Walk(p, func(path string, fi os.FileInfo, walkErr error) error {
+			if walkErr != nil || fi.IsDir() {
+				return walkErr
+			}
+			rel, e := filepath.Rel(filepath.Dir(p), path)
+			if e != nil {
+				rel = fi.Name()
+			}
+			out = append(out, FileDTO{Name: filepath.ToSlash(rel), Path: path, Size: fi.Size()})
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(out) == 0 {
+		return nil, errCodeDetail(ErrCodeNoFiles, "unreadable paths")
+	}
+	return out, nil
+}
+
+/* ───────────────────────── 发送 ───────────────────────── */
+
+// SendFiles 向指定设备发送文件。进度通过 transfer:progress 事件推送，
+// 完成后推 transfer:done。方法本身立即返回，传输在后台执行。
+//
+// fingerprint 来自对端 mDNS 广播；非空时会在 TLS 握手阶段校验对端身份，
+// 空值（手动输入 IP:端口）表示不做校验。
+func (s *Service) SendFiles(addr string, files []FileDTO, fingerprint string) error {
+	return s.sendTo([]string{addr}, files, map[string]string{addr: fingerprint})
+}
+
+// SendFilesMany 把同一批文件依次发给多台设备（一次选多台）。
+// 指纹从当前已知设备里查：只要广播过 fp，群发也一样会校验对端身份。
+func (s *Service) SendFilesMany(addrs []string, files []FileDTO) error {
+	s.mu.Lock()
+	fps := make(map[string]string, len(addrs))
+	for _, a := range addrs {
+		if p, ok := s.peers[a]; ok {
+			fps[a] = p.Fingerprint
+		}
+	}
+	s.mu.Unlock()
+	return s.sendTo(addrs, files, fps)
+}
+
+// sendTo 是发送的唯一实现：单台、多台、安装包都走这里。
+//
+// 与旧版的三个区别：
+//  1. **并发**：多台设备各起一个 goroutine，而不是排队一台一台发。
+//     3 台设备发同一份 1 GB，串行要 3 倍时间，而这本来就是「同一份数据，
+//     不同目的地」，没有任何必须串行的理由。
+//  2. **任务号**：每台设备一个 TaskID，start/progress/done 三个事件都带上它，
+//     前端按 id 维护任务行；旧版只有一张卡，群发时会在「已完成」和
+//     「正在传」之间来回跳。
+//  3. **忙碌门禁**：批次进行中再点一次发送会直接返回 busy，而不是悄悄起第二笔。
+func (s *Service) sendTo(addrs []string, files []FileDTO, fingerprints map[string]string) error {
+	clean := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		if a = strings.TrimSpace(a); a != "" {
+			clean = append(clean, a)
+		}
+	}
+	if len(clean) == 0 {
+		return errCode(ErrCodeNoTarget)
+	}
+	if len(files) == 0 {
+		return errCode(ErrCodeNoFiles)
+	}
+
+	entries := make([]transfer.FileEntry, 0, len(files))
+	var totalBytes int64
+	for _, f := range files {
+		entries = append(entries, transfer.FileEntry{Name: f.Name, Path: f.Path, Size: f.Size})
+		totalBytes += f.Size
+	}
+
+	s.mu.Lock()
+	name := s.settings.DeviceName
+	speedMB := s.settings.SpeedLimitMBps
+	base := s.ensureCtx()
+	s.mu.Unlock()
+
+	if !s.beginSend() {
+		return errCode(ErrCodeBusy)
+	}
+	// 记住最后一个目标：全局热键「发剪贴板」默认发给它。
+	s.mu.Lock()
+	s.lastPeer = clean[len(clean)-1]
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(base)
+	h := s.addActive(cancel)
+
+	go func() {
+		defer s.dropActive(h)
+		defer cancel()
+		defer s.endSend()
+
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		failed := 0
+		okCount := 0
+
+		for _, addr := range clean {
+			wg.Add(1)
+			peer := s.peerDisplayName(addr)
+			go func(addr, peer string) {
+				defer wg.Done()
+				if ctx.Err() != nil {
+					return
+				}
+				taskID := s.nextTaskID()
+				s.emit(EventTransferStart, StartDTO{
+					TaskID: taskID, Direction: "send", Peer: addr, PeerName: peer,
+					FileCount: len(files), TotalBytes: totalBytes,
+				})
+
+				// 手动直连的地址没有 mDNS 广播的指纹，退化为「地址簿里记住的那个」：
+				// 第一次连没有可信来源（用户自己粘的地址），之后每次都能核对身份。
+				expectFP := fingerprints[addr]
+				manual := expectFP == ""
+				if manual {
+					expectFP = peekBookmarkFingerprint(addr)
+				}
+
+				gate := transfer.NewGate()
+				s.registerGate(taskID, gate)
+				defer s.unregisterGate(taskID)
+
+				res, err := s.sendWithRetry(ctx, addr, entries, transfer.SendOptions{
+					ExpectedFingerprint: expectFP,
+					FromName:            name,
+					BytesPerSecond:      int64(speedMB) * 1024 * 1024,
+					Gate:                gate,
+				}, s.progressEmitter(taskID, "send", peer, len(files)))
+
+				// 手动直连成功后把对端指纹记下来（TOFU）：下次连不上真身就握手失败。
+				if err == nil && manual && res.PeerFingerprint != "" {
+					_ = s.BookmarkAddr(addr, "", res.PeerFingerprint)
+				}
+
+				dto := ResultDTO{
+					TaskID: taskID, OK: err == nil, Mode: "lan", Direction: "send",
+					FileCount: res.FileCount, TotalBytes: res.TotalBytes,
+					DurationMS: res.Duration.Milliseconds(), Verified: res.Verified,
+					PeerName: peer,
+				}
+				for _, idx := range res.Mismatches {
+					if idx >= 0 && idx < len(files) {
+						dto.Mismatches = append(dto.Mismatches, files[idx].Name)
+					}
+				}
+				if err != nil {
+					// 报给前端的是码，前端按当前语言翻译；技术细节留在 detail 里。
+					dto.Error = localizeTransferErr(err).Error()
+				}
+				s.emit(EventTransferDone, dto)
+
+				mu.Lock()
+				if err == nil {
+					okCount++
+				} else if !errors.Is(err, context.Canceled) {
+					failed++
+				}
+				mu.Unlock()
+
+				paths := make([]string, 0, len(files))
+				for _, f := range files {
+					paths = append(paths, f.Path)
+				}
+				fileName := ""
+				if len(files) > 0 {
+					fileName = files[0].Name
+					if len(files) > 1 {
+						fileName = fmt.Sprintf("%s (+%d)", files[0].Name, len(files)-1)
+					}
+				}
+				_ = appendHistory(HistoryDTO{
+					Time:       time.Now().Unix(),
+					Direction:  "send",
+					Peer:       peer,
+					FileName:   fileName,
+					FileCount:  res.FileCount,
+					TotalBytes: res.TotalBytes,
+					DurationMS: res.Duration.Milliseconds(),
+					Verified:   res.Verified,
+					OK:         err == nil,
+					Error:      dto.Error,
+					Paths:      paths,
+				})
+				s.emit(EventRecordsChanged, nil)
+				// 托盘里的「发给 <上次那台>」标签要跟着更新。
+				s.refreshTrayRecent()
+			}(addr, peer)
+		}
+
+		wg.Wait()
+		s.endSendBatch(okCount, failed, len(clean))
+	}()
+	return nil
+}
+
+// beginSend 抢占发送权；已有批次在跑时返回 false。
+func (s *Service) beginSend() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sendActive > 0 {
+		return false
+	}
+	s.sendActive++
+	return true
+}
+
+func (s *Service) endSend() {
+	s.mu.Lock()
+	if s.sendActive > 0 {
+		s.sendActive--
+	}
+	s.mu.Unlock()
+}
+
+// endSendBatch 在整批结束后给一句总结（单台时不打扰）。
+func (s *Service) endSendBatch(okCount, failed, total int) {
+	if total <= 1 {
+		return
+	}
+	lang := s.currentLang()
+	if failed == 0 {
+		s.emit(EventToast, fmt.Sprintf(msg(lang, "已发给全部 %d 台设备", "Sent to all %d devices"), total))
+		return
+	}
+	s.emit(EventToast, fmt.Sprintf(msg(lang, "%d 台成功，%d 台失败", "%d succeeded, %d failed"), okCount, failed))
+}
+
+// nextTaskID 生成一个进程内唯一的传输任务号。
+func (s *Service) nextTaskID() string {
+	return fmt.Sprintf("t%d", s.taskSeq.Add(1))
+}
+
+// peerDisplayName 把地址翻成设备名；手动直连的地址没有名字就原样返回。
+func (s *Service) peerDisplayName(addr string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.peers[addr]; ok && p.Name != "" {
+		return p.Name
+	}
+	return addr
+}
+
+/**
+ * SendText 把一段文本（或剪贴板内容）发给对方。
+ *
+ * 实现上仍然走文件通道：内容写进临时文件，标记 Text=true，
+ * 接收端读到后会投进剪贴板而不是落盘。这样不必为「发一段话」再造一条协议，
+ * 而且断点续传、校验、进度全部自动复用。
+ */
+func (s *Service) SendText(addr, text, fingerprint string) error {
+	text = strings.TrimRight(text, "\n")
+	if strings.TrimSpace(text) == "" {
+		return errCode(ErrCodeTextEmpty)
+	}
+	if len(text) > 1<<20 {
+		return errCode(ErrCodeTextTooLong)
+	}
+	name := fmt.Sprintf("剪贴板-%s.txt", time.Now().Format("20060102-150405"))
+	tmp := filepath.Join(os.TempDir(), "yankdrop-text-"+newRecordID()+".txt")
+	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
+		return fmt.Errorf("准备文本失败：%w", err)
+	}
+
+	// 临时文件延时清理：只用于喂数据流，没有保留价值。
+	go func() {
+		time.Sleep(10 * time.Minute)
+		_ = os.Remove(tmp)
+	}()
+
+	info, err := os.Stat(tmp)
+	if err != nil {
+		return err
+	}
+	entries := []transfer.FileEntry{{Name: name, Path: tmp, Size: info.Size(), Text: true}}
+
+	s.mu.Lock()
+	self := s.settings.DeviceName
+	base := s.ensureCtx()
+	s.lastPeer = addr
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(base)
+	h := s.addActive(cancel)
+	taskID := s.nextTaskID()
+	peer := s.peerDisplayName(addr)
+
+	go func() {
+		defer s.dropActive(h)
+		defer cancel()
+		s.emit(EventTransferStart, StartDTO{
+			TaskID: taskID, Direction: "send", Peer: addr, PeerName: peer,
+			FileCount: 1, TotalBytes: int64(len(text)), Text: true,
+		})
+		res, err := transfer.SendWithOptions(ctx, addr, entries, transfer.SendOptions{
+			ExpectedFingerprint: fingerprint, FromName: self,
+		}, s.progressEmitter(taskID, "send", peer, 1))
+
+		dto := ResultDTO{
+			TaskID: taskID, OK: err == nil, Mode: "lan", Direction: "send", FileCount: 1,
+			TotalBytes: res.TotalBytes, DurationMS: res.Duration.Milliseconds(),
+			Verified: res.Verified, PeerName: peer,
+		}
+		if err != nil {
+			dto.Error = localizeTransferErr(err).Error()
+		}
+		s.emit(EventTransferDone, dto)
+		_ = appendHistory(HistoryDTO{
+			Time: time.Now().Unix(), Direction: "send", Peer: peer,
+			FileName: "文本 · " + name, FileCount: 1, TotalBytes: int64(len(text)),
+			Verified: res.Verified, OK: err == nil, Error: dto.Error, Paths: []string{tmp},
+		})
+		s.emit(EventRecordsChanged, nil)
+	}()
+	return nil
+}
+
+/**
+ * SendClipboardToLastPeer 把剪贴板内容发给「上次那台设备」。
+ *
+ * 全局热键（默认 CmdOrCtrl+Shift+V）的落点：复制一段配置、一个链接、
+ * 一个验证码 → 按一次组合键就到了对方剪贴板里。没有上次目标时把主窗口
+ * 叫到前台，让用户先选一台，而不是静默失败。
+ */
+func (s *Service) SendClipboardToLastPeer() error {
+	if s.app == nil {
+		return errCode(ErrCodeNotReady)
+	}
+	text, ok := s.app.Clipboard.Text()
+	if !ok || strings.TrimSpace(text) == "" {
+		s.emit(EventToast, msg(s.currentLang(), "剪贴板里没有文本", "Your clipboard has no text"))
+		return errCode(ErrCodeTextEmpty)
+	}
+	s.mu.Lock()
+	peer := s.lastPeer
+	fp := ""
+	if p, ok := s.peers[peer]; ok {
+		fp = p.Fingerprint
+	}
+	s.mu.Unlock()
+	if peer == "" {
+		s.ShowMainWindow()
+		s.emit(EventToast, msg(s.currentLang(), "先选一台设备，之后热键会记住它", "Pick a device first — the shortcut remembers it"))
+		return errCode(ErrCodeNoTarget)
+	}
+	return s.SendText(peer, text, fp)
+}
+
+// SendInstaller 把本机的安装包 zip 直传给指定设备（「发他新版 / 邀请同事」的离线路径）。
+func (s *Service) SendInstaller(addr string) error {
+	if addr == "" {
+		return errCode(ErrCodeNoTarget)
+	}
+	installer, err := s.FindInstaller()
+	if err != nil {
+		return err
+	}
+	s.emit(EventToast, msg(s.currentLang(), "正在把安装包发给对方：", "Sending the installer: ")+installer.Name)
+	// 与普通发送完全同一条路径（含 start 事件 / 进度 / 历史）。
+	// 旧版这里自己复制了一遍节流逻辑，结果是进度卡片不出现、速率显示 NaN。
+	return s.sendTo([]string{addr}, []FileDTO{{
+		Name: installer.Name, Path: installer.Path, Size: installer.Size,
+	}}, nil)
+}
+
+/**
+ * progressEmitter 生成一个「同一条传输共用」的进度节流器。
+ *
+ * 抽出来的原因：原先 SendFiles / SendInstaller 各自抄了一份 120ms 节流 + 速率计算，
+ * 其中一份漏了 rate 字段，前端就显示 NaN B/s。现在只有一份实现。
+ */
+func (s *Service) progressEmitter(taskID, direction, peerName string, fileCount int) func(transfer.Progress) {
+	var lastEmit time.Time
+	var lastBytes int64
+	return func(p transfer.Progress) {
+		now := time.Now()
+		if now.Sub(lastEmit) < 120*time.Millisecond && p.BytesDone != p.BytesTotal {
+			return
+		}
+		rate := 0.0
+		if dt := now.Sub(lastEmit).Seconds(); dt > 0 && !lastEmit.IsZero() {
+			rate = float64(p.BytesDone-lastBytes) / dt
+		}
+		lastEmit, lastBytes = now, p.BytesDone
+		pct := 0.0
+		if p.BytesTotal > 0 {
+			pct = float64(p.BytesDone) / float64(p.BytesTotal) * 100
+		}
+		if pct > 100 {
+			pct = 100
+		}
+		s.submitProgress(ProgressDTO{
+			TaskID: taskID, PeerName: peerName, Verifying: p.Verifying,
+			FileName: p.FileName, BytesDone: p.BytesDone, BytesTotal: p.BytesTotal,
+			Percent: pct, Rate: rate, Direction: direction, FileCount: fileCount,
+		})
+	}
+}
+
+/* ───────────────────────── 接收 ───────────────────────── */
+
+// StartReceive 启动接收端：在后台监听 QUIC + 广播 mDNS，状态通过 receive:state 事件推送。
+//
+// 与旧版的差别：accept 循环不再「收完一笔再 accept 下一笔」，而是每笔连接一个
+// goroutine + 容量为 1 的信号量。第二台设备来的时候立刻回「我正忙」，
+// 而不是让它排在 Accept 队列里干等——对端 5 秒拿不到 resume 就会退化成
+// 「无续传、无确认」硬灌，大文件时看起来完全像卡死。
+func (s *Service) StartReceive() error {
+	s.mu.Lock()
+	if s.receiving {
+		s.mu.Unlock()
+		return nil
+	}
+	ctx, cancel := context.WithCancel(s.ensureCtx())
+	done := make(chan struct{})
+	s.recvCancel = cancel
+	s.recvDone = done
+	s.receiving = true
+	name := s.settings.DeviceName
+	dest := s.settings.DestDir
+	port := s.settings.ListenPort
+	preferred := s.settings.PreferredInterface
+	s.mu.Unlock()
+
+	go func() {
+		// done 最后关闭：StopReceive 靠它确认「监听已关、在途连接已收尾」，
+		// 否则紧接着的 StartReceive 会撞 EADDRINUSE。
+		defer close(done)
+
+		addr := ":0"
+		if port > 0 {
+			addr = fmt.Sprintf(":%d", port)
+		}
+		server, err := listenWithRetry(addr, port > 0)
+		if err != nil {
+			s.emit(EventToast, msg(s.currentLang(), "无法启动接收：", "Couldn't start the receiver: ")+err.Error())
+			s.setReceiving(false)
+			return
+		}
+
+		actualPort := portFromAddr(server.Addr())
+		instance := fmt.Sprintf("%s-%d", sanitizeInstance(name), actualPort)
+		adv, err := discovery.Advertise(instance, name, actualPort, transfer.CertificateFingerprint())
+		if err != nil {
+			_ = server.Close()
+			s.emit(EventToast, msg(s.currentLang(), "无法广播自己：", "Couldn't announce this device: ")+err.Error())
+			s.setReceiving(false)
+			return
+		}
+		defer adv.Stop()
+
+		if err := os.MkdirAll(dest, 0o755); err != nil {
+			_ = server.Close()
+			s.emit(EventToast, msg(s.currentLang(), "接收目录不可用：", "Receive folder is unusable: ")+err.Error())
+			s.setReceiving(false)
+			return
+		}
+
+		// 用默认路由法/用户指定网卡选 IP，避免 Docker/WSL/VPN 虚拟网卡
+		// 让「复制连接信息」给出对方连不上的地址。
+		ip, iface := selectLANIP(preferred)
+		s.setRecvState(ReceiveStateDTO{
+			Active: true, DeviceName: name, IP: ip, Port: actualPort, Dest: dest,
+			InterfaceName: iface, Message: "正在等人投递",
+			Fingerprint: transfer.ShortFingerprint(transfer.CertificateFingerprint()),
+		})
+
+		// 清掉上次中断留下的、已经不会再续传的临时文件（后台进行，不挡首屏）。
+		go cleanStaleParts(dest)
+
+		var wg sync.WaitGroup
+		busy := make(chan struct{}, 1)
+
+		// done 关闭前必须等所有在途连接收尾；顺序见 defer 栈（LIFO）。
+		defer wg.Wait()
+		defer func() { _ = server.Close() }()
+
+		for {
+			conn, accErr := server.Accept(ctx)
+			if accErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				s.emit(EventToast, msg(s.currentLang(), "接收出错：", "Receive error: ")+accErr.Error())
+				// Accept 在监听正常时不该失败；给它 100ms 避免错误路径空转。
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(100 * time.Millisecond):
+				}
+				continue
+			}
+
+			select {
+			case busy <- struct{}{}:
+			default:
+				/**
+				 * 已有一笔在收：立刻告诉对端「我忙」，别让它干等。
+				 *
+				 * 同时在本机弹一条提示——旧版只有发送方知道被拒了，接收方
+				 * 完全无感。用户事后问「他刚说发了，我怎么没收到」时，
+				 * 界面上至少留下过一句「谁试过、被请去重试」。
+				 */
+				go func(c *transfer.Conn) {
+					lang := s.currentLang()
+					peer := c.RejectBusy(ctx, msg(lang,
+						"对方正在接收另一笔传输，请稍后再发",
+						"This device is receiving another transfer — try again in a moment"))
+					c.Close()
+					if peer == "" {
+						peer = msg(lang, "有人", "Someone")
+					}
+					s.emit(EventToast, fmt.Sprintf(msg(lang,
+						"「%s」想发东西给你，但你正在接收另一笔，已请对方稍后重试",
+						"%s tried to send while you were receiving another transfer — asked them to retry"),
+						peer))
+				}(conn)
+				continue
+			}
+
+			wg.Add(1)
+			go func(c *transfer.Conn) {
+				defer wg.Done()
+				defer func() { <-busy }()
+				defer c.Close()
+				s.handleReceiveConn(ctx, c, dest)
+			}(conn)
+		}
+	}()
+	return nil
+}
+
+/**
+ * listenWithRetry 在固定端口被占用时短暂重试。
+ *
+ * 两种真实场景都会撞上同一个窗口：升级换版时新进程比旧进程晚一步释放监听；
+ * 用户快速连点「接收」开关时，上一个监听还在内核里收尾。这些都不是「端口真被
+ * 别的程序占了」，但用户看到的都是同一句 EADDRINUSE。
+ *
+ * 只在指定了固定端口时重试（addr=":0" 由系统分配，不存在占用）；
+ * 累计等待约 1.2 秒，真的被占用时也不会让界面卡太久。
+ */
+func listenWithRetry(addr string, fixed bool) (*transfer.Server, error) {
+	srv, err := transfer.Listen(addr)
+	if err == nil || !fixed {
+		return srv, err
+	}
+	for i := 1; i <= 3; i++ {
+		time.Sleep(time.Duration(120*i) * time.Millisecond)
+		if srv, err = transfer.Listen(addr); err == nil {
+			return srv, nil
+		}
+	}
+	return nil, err
+}
+
+// handleReceiveConn 处理一笔收到的传输：事件、通知、记录（成功与失败都记）。
+// 失败也入历史是这一轮修的指标 bug：旧版只在成功时 appendHistory，
+// 于是「成功率」只统计了发送失败，接收失败全被吞掉，数字永远偏高。
+func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn, dest string) {
+	taskID := s.nextTaskID()
+	// 每笔接收单独一个 ctx：这样「取消这一笔」不会连接收端一起停掉。
+	tctx, tcancel := context.WithCancel(parent)
+	h := s.addActive(tcancel)
+	defer s.dropActive(h)
+	defer tcancel()
+
+	opts := s.receiveOptions(dest)
+	/**
+	 * start 事件改由协议层在「清单校验通过」时回调。
+	 *
+	 * 好处有两个：任务行一出现就带着真实的文件数与总字节（不必先显示
+	 * 「准备中…」再跳），以及探测连接（ctrlPing）根本走不到这一步——
+	 * 界面上不会为一次「测试连接」闪出一条假任务。
+	 */
+	opts.OnStart = func(fileCount int, totalBytes int64) {
+		s.emit(EventTransferStart, StartDTO{
+			TaskID: taskID, Direction: "recv", FileCount: fileCount, TotalBytes: totalBytes,
+		})
+	}
+
+	// 对端名要等 manifest 才拿得到，进度事件先不带；done 事件会补上。
+	res, err := conn.ReceiveWithOptions(tctx, dest, opts,
+		s.progressEmitter(taskID, "recv", "", 0))
+
+	// 探测连接：不写历史、不弹提示、不发事件。
+	if errors.Is(err, transfer.ErrProbe) {
+		return
+	}
+
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			/**
+			 * 取消有两种来源，但**都要发 done**。
+			 *
+			 * 用户点「取消」→ 只取消这一笔；用户关掉接收开关 → 连 parent 一起取消。
+			 * 旧版在第二种情况下直接 return，前端那条任务行就永远停在「进行中」，
+			 * 点「全部取消」还会提示「没有进行中的传输」——两个地方互相矛盾。
+			 * 事件流的责任是「每个 start 都有且只有一个收尾」，这里不能例外。
+			 */
+			s.emit(EventTransferDone, ResultDTO{
+				TaskID: taskID, OK: false, Direction: "recv",
+				Error: errCode(ErrCodeCanceled).Error(), Dest: dest,
+				PeerName: res.PeerName,
+			})
+			return
+		}
+		if errors.Is(err, transfer.ErrRejected) {
+			// 用户点「拒绝」不是故障，不该弹错误提示，但要在历史里留痕，
+			// 否则「拒过谁」这件事在界面上完全消失。
+			s.emit(EventTransferDone, ResultDTO{
+				TaskID: taskID, OK: false, Direction: "recv",
+				Error: errCode(ErrCodePeerRejected).Error(), Dest: dest,
+				PeerName: res.PeerName,
+			})
+			s.emit(EventToast, msg(s.currentLang(), "已拒收这次投递", "Declined this drop"))
+			_ = appendHistory(HistoryDTO{
+				Time: time.Now().Unix(), Direction: "recv",
+				Peer:     peerLabel(res.PeerName, res.PeerFingerprint),
+				FileName: "已拒收", TotalBytes: res.TotalBytes,
+				OK: false, Error: errCode(ErrCodePeerRejected).Error(),
+				Dest: dest, PeerFingerprint: res.PeerFingerprint,
+			})
+			s.emit(EventRecordsChanged, nil)
+			return
+		}
+
+		s.emit(EventTransferDone, ResultDTO{
+			TaskID: taskID, OK: false, Direction: "recv",
+			Error: localizeTransferErr(err).Error(), Dest: dest,
+			PeerName: res.PeerName,
+		})
+		s.emit(EventToast, msg(s.currentLang(), "这次没收成：", "Couldn't receive: ")+err.Error())
+		_ = appendHistory(HistoryDTO{
+			Time: time.Now().Unix(), Direction: "recv",
+			Peer:     peerLabel(res.PeerName, res.PeerFingerprint),
+			FileName: "接收失败", FileCount: res.FileCount, TotalBytes: res.TotalBytes,
+			OK: false, Error: err.Error(),
+			Dest: dest, PeerFingerprint: res.PeerFingerprint,
+		})
+		s.emit(EventRecordsChanged, nil)
+		return
+	}
+
+	textOnly := len(res.SavedPaths) == 0 && len(res.Texts) > 0
+	s.emit(EventTransferDone, ResultDTO{
+		TaskID: taskID, OK: true, Mode: "lan", Direction: "recv", FileCount: res.FileCount,
+		TotalBytes: res.TotalBytes, DurationMS: res.Duration.Milliseconds(),
+		Verified: res.Verified, Texts: res.Texts, Dest: dest,
+		PeerName: res.PeerName,
+	})
+	s.notifyIncoming(res.FileCount, firstSavedName(res.SavedPaths), dest, res.PeerName, textOnly, res.Texts)
+
+	fileName := firstSavedName(res.SavedPaths)
+	if textOnly {
+		fileName = "剪贴板文本"
+	} else if res.FileCount > 1 {
+		fileName = fmt.Sprintf("%s 等 %d 个文件", fileName, res.FileCount)
+	}
+	_ = appendHistory(HistoryDTO{
+		Time:            time.Now().Unix(),
+		Direction:       "recv",
+		Peer:            peerLabel(res.PeerName, res.PeerFingerprint),
+		FileName:        fileName,
+		FileCount:       res.FileCount,
+		TotalBytes:      res.TotalBytes,
+		DurationMS:      res.Duration.Milliseconds(),
+		Verified:        res.Verified,
+		OK:              true,
+		Dest:            dest,
+		Paths:           res.SavedPaths,
+		PeerFingerprint: res.PeerFingerprint,
+	})
+	s.emit(EventRecordsChanged, nil)
+	s.refreshTrayRecent()
+}
+
+// receiveOptions 按当前设置组装一次接收的配置（每笔都读，改设置立刻生效）。
+func (s *Service) receiveOptions(dest string) transfer.ReceiveOptions {
+	s.mu.Lock()
+	policy := s.settings.ConflictPolicy
+	maxMB := s.settings.MaxReceiveMB
+	requireConfirm := s.settings.RequireConfirm
+	trustedOnly := s.settings.TrustedOnly
+	quotaMB := s.settings.DailyQuotaMB
+	perDeviceDir := s.settings.PerDeviceDir
+	dedup := s.settings.DedupOnReceive
+	lang := normalizeLanguage(s.settings.Language)
+	s.mu.Unlock()
+
+	limit := int64(maxMB) * 1024 * 1024
+	reject := ""
+	if quotaMB > 0 {
+		/**
+		 * 每日配额是「单批上限」的兜底：后者发 10 批就能绕过。
+		 *
+		 * 这里最容易写错的地方是「用尽」的表达：如果算出剩余 0 就把 MaxBytes
+		 * 设成 0，而 0 在协议里的意思是「不限」，配额会瞬间变成永远不拦。
+		 * 所以「用尽」必须走独立的 RejectReason，宁可多一个字段。
+		 */
+		remain := int64(quotaMB)*1024*1024 - receivedToday()
+		switch {
+		case remain <= 0:
+			reject = msg(lang,
+				"今天的接收额度已经用完了，明天再试，或在设置里调高「每日接收上限」",
+				"Today's receive cap is used up — try again tomorrow or raise the daily cap in settings")
+			// 同时把上限压到 1 字节：万一拒收帧没送到对端，也绝不会真的落盘。
+			limit = 1
+		case limit == 0 || remain < limit:
+			limit = remain
+		}
+	}
+
+	opts := transfer.ReceiveOptions{
+		ConflictPolicy: transfer.ConflictPolicy(policy),
+		MaxBytes:       limit,
+		RejectReason:   reject,
+		Dedup:          dedup,
+		FreeSpace:      func() int64 { return freeSpace(dest) },
+		OnText: func(text string) {
+			// 文本直接进剪贴板：这是「发一句话给旁边同事」最自然的落点，
+			// 比在收件目录里堆一堆 clip-xxx.txt 有用得多。
+			if s.app != nil {
+				s.app.Clipboard.SetText(text)
+			}
+			s.emit(EventToast, msg(lang, "收到一段文本，已放进剪贴板", "Got a text snippet — copied to your clipboard"))
+		},
+	}
+
+	// 只在真的需要判断时才挂 Decide：挂上就意味着 resume 帧带 await=ask，
+	// 发送端要多等一个来回。不需要确认时不该付这笔延迟。
+	if requireConfirm || trustedOnly {
+		opts.Decide = func(dctx context.Context, offer transfer.Offer) bool {
+			trusted := isTrusted(offer.PeerFingerprint)
+			if trustedOnly && !trusted {
+				s.emit(EventToast, fmt.Sprintf(msg(lang,
+					"只接受已信任设备，已拒收来自「%s」的投递",
+					"Only trusted devices are accepted — declined a drop from \"%s\""), offerName(offer)))
+				return false
+			}
+		if !requireConfirm || trusted {
+			return true
+		}
+		return s.askIncoming(dctx, offer)
+		}
+	}
+
+	// 按设备分目录：用 TLS 指纹短码（稳定、不可伪造）作主标识，附清洗后的
+	// 自称名便于人读。整段再过一遍 safeDirName，杜绝 ../ 与盘符穿越。
+	if perDeviceDir {
+		opts.DestDir = func(peerFP, peerName string) string {
+			code := transfer.ShortFingerprint(peerFP)
+			if code == "" {
+				code = "unknown"
+			}
+			name := safeDirName(peerName)
+			if name != "" {
+				return code + "_" + name
+			}
+			return code
+		}
+	}
+	return opts
+}
+
+// safeDirName 把对端自称名清洗成可作单个目录名的安全字符串：
+// 去掉路径分隔符与盘符、丢弃 . / .. 段、替换 Windows 非法字符、限长。
+// 它只产出「一段」名字（不含路径分隔符），因此无法越出收件根目录。
+func safeDirName(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	raw = strings.ReplaceAll(raw, "\\", "/")
+	// 只取最后一段，顺带挡掉 ../ 之类的路径穿越
+	if i := strings.LastIndex(raw, "/"); i >= 0 {
+		raw = raw[i+1:]
+	}
+	b := []rune(raw)
+	for i, r := range b {
+		switch {
+		case r < 0x20, r == '/' || r == '\\' || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|':
+			b[i] = '_'
+		}
+	}
+	out := strings.Trim(strings.TrimSpace(string(b)), ". ")
+	if len([]rune(out)) > 40 {
+		out = string([]rune(out)[:40])
+	}
+	return out
+}
+
+// offerName 给「谁发来的」一个兜底名字，避免提示里出现空引号。
+func offerName(offer transfer.Offer) string {
+	if strings.TrimSpace(offer.PeerName) != "" {
+		return offer.PeerName
+	}
+	return transfer.ShortFingerprint(offer.PeerFingerprint)
+}
+
+// askIncoming 弹出「接不接」的确认，阻塞到用户决定或超时。
+func (s *Service) askIncoming(ctx context.Context, offer transfer.Offer) bool {
+	id := newRecordID()
+	ch := make(chan bool, 1)
+
+	s.mu.Lock()
+	s.pending = &pendingIncoming{id: id, peerName: offer.PeerName, peerFP: offer.PeerFingerprint, ch: ch}
+	base := s.ensureCtx() // ctx 由 ctxMu 保护，持 s.mu 时读它必须走这里
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		if s.pending != nil && s.pending.id == id {
+			s.pending = nil
+		}
+		s.mu.Unlock()
+	}()
+
+	name := offer.PeerName
+	if name == "" {
+		name = "一台设备"
+	}
+	s.emit(EventIncoming, IncomingDTO{
+		ID: id, PeerName: name, PeerFingerprint: offer.PeerFingerprint,
+		ShortCode: transfer.ShortFingerprint(offer.PeerFingerprint),
+		FileCount: offer.FileCount, TotalBytes: offer.TotalBytes,
+		Files: offer.Files, HasText: offer.HasText,
+		ExpiresIn: int(incomingTimeout / time.Second),
+	})
+
+	timer := time.NewTimer(incomingTimeout)
+	defer timer.Stop()
+
+	quit := make(chan struct{})
+	go func() {
+		var done <-chan struct{}
+		if base != nil {
+			done = base.Done()
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		close(quit)
+	}()
+
+	select {
+	case ok := <-ch:
+		return ok
+	case <-timer.C:
+		s.emit(EventIncomingCanceled, id)
+		s.emit(EventToast, msg(s.currentLang(), "投递请求超时，已自动拒收", "The send request timed out and was declined"))
+		return false
+	case <-quit:
+		s.emit(EventIncomingCanceled, id)
+		return false
+	}
+}
+
+/**
+ * RespondIncoming 是前端的「接受 / 拒绝」按钮。
+ *
+ * remember 为 true 且接受时，把对端指纹写进白名单，之后同一台设备不再询问。
+ */
+func (s *Service) RespondIncoming(id string, accept bool, remember bool) error {
+	s.mu.Lock()
+	p := s.pending
+	if p == nil || (id != "" && p.id != id) {
+		s.mu.Unlock()
+		return errCodeDetail(ErrCodeNotReady, "incoming expired")
+	}
+	s.pending = nil
+	s.mu.Unlock()
+
+	select {
+	case p.ch <- accept:
+	default:
+		return errCodeDetail(ErrCodeBusy, "incoming already handled")
+	}
+
+	if accept && remember && p.peerFP != "" {
+		if err := addTrusted(p.peerFP, p.peerName); err != nil {
+			return fmt.Errorf("已接收，但记住设备失败：%w", err)
+		}
+		s.emit(EventToast, msg(s.currentLang(), "已记住这台设备，下次不再询问", "Device remembered — won't ask again"))
+	}
+	return nil
+}
+
+// StopReceive 停止接收。
+//
+// 与旧版的关键区别：**等监听真正关闭再返回**。旧版只 cancel 就返回，
+// 上层紧接着 StartReceive（改端口、快速连点开关）会撞 EADDRINUSE，
+// 靠 SetSettings 里的 sleep 120ms 兜着，属于赌时序。
+func (s *Service) StopReceive() {
+	s.mu.Lock()
+	cancel := s.recvCancel
+	done := s.recvDone
+	s.recvCancel = nil
+	s.recvDone = nil
+	s.receiving = false
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	s.setRecvState(ReceiveStateDTO{Active: false, Message: "已停止接收"})
+
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			// 兜底：某笔传输卡在不会响应的对端上。监听已由 cancel 触发关闭，
+			// 这里不再阻塞调用方。
+		}
+	}
+}
+
+func (s *Service) setReceiving(v bool) {
+	s.mu.Lock()
+	s.receiving = v
+	s.mu.Unlock()
+}
+
+// setRecvState 记住并广播接收状态。
+func (s *Service) setRecvState(st ReceiveStateDTO) {
+	s.mu.Lock()
+	s.lastRecv = st
+	s.mu.Unlock()
+	s.emit(EventReceiveState, st)
+	s.syncTrayReceive(st.Active)
+}
+
+// GetReceiveState 返回当前接收状态快照（前端首屏主动拉取，弥补事件竞态）。
+func (s *Service) GetReceiveState() ReceiveStateDTO {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastRecv
+}
+
+/* ───────────────────────── 传输控制 ───────────────────────── */
+
+// addActive 登记一笔可取消的传输，返回句柄（用于结束时注销）。
+func (s *Service) addActive(cancel context.CancelFunc) *transferHandle {
+	h := &transferHandle{cancel: cancel}
+	s.mu.Lock()
+	if s.active == nil {
+		s.active = make(map[*transferHandle]struct{})
+	}
+	s.active[h] = struct{}{}
+	s.mu.Unlock()
+	return h
+}
+
+// dropActive 注销句柄。只删自己，绝不清空别人的——这是并发下最容易出错的地方。
+func (s *Service) dropActive(h *transferHandle) {
+	if h == nil {
+		return
+	}
+	s.mu.Lock()
+	delete(s.active, h)
+	s.mu.Unlock()
+}
+
+// CancelTransfer 取消当前所有进行中的传输（发送批次 / 接收中的这一笔）。
+func (s *Service) CancelTransfer() error {
+	s.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.active))
+	for h := range s.active {
+		cancels = append(cancels, h.cancel)
+	}
+	s.mu.Unlock()
+
+	if len(cancels) == 0 {
+		return errCode(ErrCodeNothing)
+	}
+	for _, c := range cancels {
+		c()
+	}
+	return nil
+}
+
+/* ───────────────────────── 设置 ───────────────────────── */
+
+// GetSettings 返回当前设置。
+func (s *Service) GetSettings() SettingsDTO {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settings
+}
+
+// SetSettings 校验并保存设置：更新内存态并原子落盘，重启后仍保留。
+func (s *Service) SetSettings(v SettingsDTO) error {
+	// 校验要以「当前设置」为兜底，先取一份快照：直接读 s.settings 会在
+	// 另一笔传输改设置时构成数据竞争（-race 下能稳定复现）。
+	s.mu.Lock()
+	cur := s.settings
+	s.mu.Unlock()
+
+	v.DeviceName = strings.TrimSpace(v.DeviceName)
+	if v.DeviceName == "" {
+		return errCode(ErrCodeNameEmpty)
+	}
+	if strings.TrimSpace(v.DestDir) == "" {
+		v.DestDir = cur.DestDir
+	}
+	if !validTheme(v.Theme) {
+		v.Theme = cur.Theme
+	}
+	if !validGlass(v.Glass) {
+		v.Glass = cur.Glass
+	}
+	if !validConflictPolicy(v.ConflictPolicy) {
+		v.ConflictPolicy = cur.ConflictPolicy
+	}
+	if v.ConflictPolicy == "" {
+		v.ConflictPolicy = ConflictRename
+	}
+	if v.ListenPort < 0 || v.ListenPort > 65535 {
+		return errCode(ErrCodePortInvalid)
+	}
+	if v.LanSharePort < 0 || v.LanSharePort > 65535 {
+		return errCode(ErrCodePortInvalid)
+	}
+	if v.DailyQuotaMB < 0 || v.DailyQuotaMB > 1024*1024 {
+		v.DailyQuotaMB = cur.DailyQuotaMB
+	}
+	if v.SpeedLimitMBps < 0 || v.SpeedLimitMBps > 10240 {
+		v.SpeedLimitMBps = cur.SpeedLimitMBps
+	}
+	if v.MaxReceiveMB < 0 || v.MaxReceiveMB > 1024*1024 {
+		v.MaxReceiveMB = cur.MaxReceiveMB
+	}
+	if v.CleanupDays < 0 || v.CleanupDays > 3650 {
+		v.CleanupDays = cur.CleanupDays
+	}
+	// 语言：未知值回落到当前语言，空值按默认中文处理。
+	// 不做 trim 之外的猜测——把 "en-US" 猜成 "en" 只会让以后加地区变麻烦。
+	if !validLanguage(v.Language) {
+		v.Language = normalizeLanguage(cur.Language)
+	}
+	v.PreferredInterface = strings.TrimSpace(v.PreferredInterface)
+	// 服务地址去掉首尾空白与末尾斜杠。留空 = 纯局域网零出站。
+	v.ServerURL = strings.TrimSpace(v.ServerURL)
+
+	s.mu.Lock()
+	prev := cur
+	s.settings = v
+	receiving := s.receiving
+	s.mu.Unlock()
+
+	// 设置变更后同步后台常驻行为：托盘/通知/开机自启。失败不阻断设置保存。
+	s.applyRuntimeSettings(v)
+
+	// 崩溃上报的开关与去向跟着设置走（ServerURL 变了，上报目标也要立刻变）
+	crash.Configure(crash.Config{
+		Enabled:   v.CrashReportEnabled,
+		ServerURL: v.ServerURL,
+		Version:   CurrentVersion,
+	})
+
+	if err := persistSettings(v); err != nil {
+		return fmt.Errorf("设置已应用，但写入配置文件失败：%w", err)
+	}
+
+	// 端口或设备名变了，广播/监听都要重建，否则界面上写的地址是假的。
+	// StopReceive 现在会等监听真正关闭（不再靠 sleep 赌时序）。
+	if receiving && (prev.ListenPort != v.ListenPort || prev.DeviceName != v.DeviceName) {
+		s.StopReceive()
+		if err := s.StartReceive(); err != nil {
+			s.emit(EventToast, msg(s.currentLang(), "重启接收失败：", "Couldn't restart the receiver: ")+err.Error())
+		}
+	}
+
+	// 手机互传页面：开关、端口、设备名、接收目录变了都要重建（二维码里的地址会变）。
+	if prev.LanShareEnabled != v.LanShareEnabled || prev.LanSharePort != v.LanSharePort ||
+		prev.DeviceName != v.DeviceName || prev.DestDir != v.DestDir {
+		if v.LanShareEnabled {
+			_ = s.StopLanShare()
+			s.mu.Lock()
+			s.settings.LanShareEnabled = true
+			s.mu.Unlock()
+			if _, err := s.StartLanShare(); err != nil {
+				s.emit(EventToast, msg(s.currentLang(), "手机互传页面重启失败：", "Couldn't restart the phone page: ")+err.Error())
+			}
+		} else if s.GetLanShare().Active {
+			_ = s.StopLanShare()
+		}
+	}
+
+	// 全局热键：开关变了才动注册表，避免每次改设置都去抢一次系统资源。
+	if prev.HotkeyEnabled != v.HotkeyEnabled {
+		s.syncHotkey(v.HotkeyEnabled)
+	}
+	// 托盘里的勾选态可能变了（手机互传/接收），重建一次菜单。
+	s.refreshTrayRecent()
+	return nil
+}
+
+// PickDestDir 打开原生目录选择对话框。
+func (s *Service) PickDestDir() (string, error) {
+	if s.app == nil {
+		return "", errCode(ErrCodeNotReady)
+	}
+	sel, err := s.app.Dialog.OpenFile().
+		SetTitle(msg(s.currentLang(), "选择接收目录", "Choose a receive folder")).
+		CanChooseDirectories(true).
+		CanChooseFiles(false).
+		PromptForSingleSelection()
+	if err != nil {
+		return "", err
+	}
+	if sel == "" {
+		return "", nil
+	}
+	s.mu.Lock()
+	prevDest := s.settings.DestDir
+	s.settings.DestDir = sel
+	snapshot := s.settings
+	receiving := s.receiving
+	s.mu.Unlock()
+
+	/**
+	 * 换目录必须把接收端与手机页面一起重建。
+	 *
+	 * 接收循环在 StartReceive 时就把 dest 捕获进闭包了，只改设置不重启的话，
+	 * 界面上写着新目录、文件却继续落进旧目录——用户下次找文件时才会发现，
+	 * 而且完全不知道去哪了。手机互传页面同理（它自己也持有一份 DestDir）。
+	 */
+	if receiving && prevDest != sel {
+		s.StopReceive()
+		if err := s.StartReceive(); err != nil {
+			s.emit(EventToast, msg(s.currentLang(), "切换收件目录后重启接收失败：", "Receiver restart failed after changing the inbox: ")+err.Error())
+		}
+	}
+	if s.GetLanShare().Active {
+		_ = s.StopLanShare()
+		s.mu.Lock()
+		s.settings.LanShareEnabled = true
+		s.mu.Unlock()
+		if _, err := s.StartLanShare(); err != nil {
+			s.emit(EventToast, msg(s.currentLang(), "手机互传页面重启失败：", "Couldn't restart the phone page: ")+err.Error())
+		}
+	}
+
+	if err := persistSettings(snapshot); err != nil {
+		return sel, fmt.Errorf("目录已更新，但写入配置文件失败：%w", err)
+	}
+	return sel, nil
+}
+
+/* ───────────────────────── 传输记录 ───────────────────────── */
+
+// ListHistory 返回本机持久化的传输记录（最新在前）。
+func (s *Service) ListHistory() []HistoryDTO {
+	all := loadHistory()
+	// 文件里是追加顺序（旧→新），前端要最新在前。
+	for i, j := 0, len(all)-1; i < j; i, j = i+1, j-1 {
+		all[i], all[j] = all[j], all[i]
+	}
+	return all
+}
+
+/**
+ * ExportHistoryCSV 把传输记录导出成 CSV，供对账 / 走报销 / 贴到工单里。
+ *
+ * 带 UTF-8 BOM：Excel 在中文 Windows 上默认按 GBK 打开无 BOM 的 CSV，
+ * 中文文件名会全变乱码，而这正是这个功能最常见的去向。
+ */
+func (s *Service) ExportHistoryCSV() (string, error) {
+	if s.app == nil {
+		return "", errCode(ErrCodeNotReady)
+	}
+	lang := s.currentLang()
+	target, err := s.app.Dialog.SaveFile().
+		SetMessage(msg(lang, "导出传输记录", "Export transfer history")).
+		SetFilename("yankdrop-history.csv").
+		AddFilter("CSV", "*.csv").
+		PromptForSingleSelection()
+	if err != nil || target == "" {
+		return "", err
+	}
+
+	recs := s.ListHistory()
+	var b strings.Builder
+	b.WriteString("\ufeff")
+	b.WriteString("time,direction,peer,file,count,bytes,duration_ms,verified,ok,error,dest\n")
+	for _, r := range recs {
+		row := []string{
+			time.Unix(r.Time, 0).Format("2006-01-02 15:04:05"),
+			r.Direction, r.Peer, r.FileName,
+			fmt.Sprintf("%d", r.FileCount),
+			fmt.Sprintf("%d", r.TotalBytes),
+			fmt.Sprintf("%d", r.DurationMS),
+			fmt.Sprintf("%t", r.Verified),
+			fmt.Sprintf("%t", r.OK),
+			r.Error, r.Dest,
+		}
+		for i := range row {
+			row[i] = csvEscape(row[i])
+		}
+		b.WriteString(strings.Join(row, ","))
+		b.WriteString("\n")
+	}
+	if err := os.WriteFile(target, []byte(b.String()), 0o600); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// ClearHistory 清空本机传输记录。
+func (s *Service) ClearHistory() error {
+	if err := clearHistory(); err != nil {
+		return err
+	}
+	s.emit(EventRecordsChanged, nil)
+	return nil
+}
+
+/* ───────────────────────── 系统集成 ───────────────────────── */
+
+// RevealPath 在文件管理器里定位一个文件或打开一个目录。
+func (s *Service) RevealPath(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return errCode(ErrCodePathEmpty)
+	}
+	return revealInFileManager(path)
+}
+
+// CopyText 写系统剪贴板（记录页「复制路径」用）。
+func (s *Service) CopyText(text string) error {
+	if s.app == nil {
+		return errCode(ErrCodeNotReady)
+	}
+	if !s.app.Clipboard.SetText(text) {
+		return errCodeDetail(ErrCodeNotReady, "clipboard")
+	}
+	return nil
+}
+
+// GetAppInfo 给前端提供版本与指纹，避免前端硬编码版本号。
+func (s *Service) GetAppInfo() AppInfoDTO {
+	return AppInfoDTO{
+		Version:      CurrentVersion,
+		Protocol:     discovery.ProtocolVersion,
+		Fingerprint:  transfer.CertificateFingerprint(),
+		ShortCode:    transfer.ShortFingerprint(transfer.CertificateFingerprint()),
+		Platform:     runtime.GOOS,
+		PeerTTLSec:   int(discovery.PeerTTL / time.Second),
+		PartFileLife: int(partFileTTL / (24 * time.Hour)),
+	}
+}
+
+/* ───────────────────────── 辅助 ───────────────────────── */
+
+func (s *Service) emit(name string, data any) {
+	if s.app != nil {
+		s.app.Event.Emit(name, data)
+	}
+	// 传输记录变化后，异步重算设备活跃度并推一帧设备快照。
+	// 异步是为了避免某些调用点持着 s.mu 时触发这里的锁，造成自锁。
+	if name == EventRecordsChanged {
+		go func() {
+			s.refreshPeerStats()
+			s.refreshPeersAliases()
+		}()
+	}
+}
+
+func defaultName() string {
+	if h, err := os.Hostname(); err == nil && h != "" {
+		return h
+	}
+	return "yankdrop"
+}
+
+func sanitizeInstance(s string) string {
+	s = strings.ReplaceAll(s, " ", "-")
+	s = strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, s)
+	if s == "" {
+		return "yankdrop"
+	}
+	if len(s) > 40 {
+		s = s[:40]
+	}
+	return s
+}
+
+// firstSavedName 从落盘路径里取第一个文件名，用于通知里展示。
+func firstSavedName(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	return filepath.Base(paths[0])
+}
+
+// peerLabel 给历史记录生成一个可读的对端标识。
+func peerLabel(name, fp string) string {
+	if name != "" {
+		return name
+	}
+	if fp != "" {
+		return "指纹 " + transfer.ShortFingerprint(fp)
+	}
+	return "未知设备"
+}
+
+func portFromAddr(addr string) int {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0
+	}
+	var p int
+	if _, err := fmt.Sscanf(port, "%d", &p); err != nil {
+		return 0
+	}
+	return p
+}

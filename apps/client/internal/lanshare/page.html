@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0d12">
+<title>拽一下 · 手机互传</title>
+<style>
+  :root{
+    --bg:#0a0d12; --card:#151a22; --line:#252c38; --ink:#e8eef7; --muted:#8b97a8;
+    --brand:#4fd1e5; --ok:#39d98a; --warn:#ffb020; --bad:#ff6b6b;
+  }
+  @media (prefers-color-scheme: light){
+    :root{ --bg:#eef2f7; --card:#ffffff; --line:#dde4ee; --ink:#111821; --muted:#5c6a7d; }
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{
+    margin:0;padding:20px 16px 40px;background:var(--bg);color:var(--ink);
+    font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif;
+    min-height:100vh;
+  }
+  .wrap{max-width:560px;margin:0 auto}
+  header{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+  .logo{width:34px;height:34px;border-radius:10px;background:var(--brand);color:#07161c;
+    display:grid;place-items:center;flex:0 0 auto}
+  .logo svg{width:20px;height:20px}
+  h1{font-size:17px;margin:0;font-weight:650}
+  .sub{font-size:13px;color:var(--muted);margin-top:2px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
+  .card h2{font-size:14px;margin:0 0 12px;color:var(--muted);font-weight:600;letter-spacing:.02em}
+  .drop{
+    border:1.5px dashed var(--line);border-radius:14px;padding:26px 16px;text-align:center;
+    transition:border-color .18s,background .18s;cursor:pointer;
+  }
+  .drop.drag{border-color:var(--brand);background:rgba(79,209,229,.08)}
+  .drop b{display:block;font-size:16px;margin-bottom:4px}
+  .drop span{font-size:13px;color:var(--muted)}
+  .drop svg{width:30px;height:30px;color:var(--brand);margin-bottom:8px}
+  .row{display:flex;gap:10px;align-items:center}
+  textarea{
+    width:100%;min-height:74px;resize:vertical;background:transparent;color:var(--ink);
+    border:1px solid var(--line);border-radius:12px;padding:11px 12px;font:inherit;
+  }
+  textarea:focus{outline:2px solid rgba(79,209,229,.4);border-color:var(--brand)}
+  button{
+    font:inherit;font-weight:600;border:none;border-radius:12px;padding:12px 18px;
+    background:var(--brand);color:#07161c;cursor:pointer;min-height:46px;
+  }
+  button:disabled{opacity:.5}
+  button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+  .list{margin-top:12px;display:flex;flex-direction:column;gap:8px}
+  .item{display:flex;align-items:center;gap:10px;font-size:14px}
+  .item .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .item .sz{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+  .bar{height:4px;background:var(--line);border-radius:4px;overflow:hidden;flex:1}
+  .bar > i{display:block;height:100%;width:0;background:var(--brand);transition:width .12s}
+  .state{font-size:12px;width:64px;text-align:right;color:var(--muted)}
+  .state.ok{color:var(--ok)} .state.bad{color:var(--bad)}
+  a.dl{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);
+    border:1px solid var(--line);border-radius:12px;padding:12px;font-size:14px;margin-top:8px}
+  a.dl svg{width:18px;height:18px;color:var(--brand);flex:0 0 auto}
+  .empty{color:var(--muted);font-size:13px;padding:6px 0}
+  .toast{position:fixed;left:16px;right:16px;bottom:24px;max-width:520px;margin:0 auto;
+    background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;
+    font-size:14px;box-shadow:0 12px 32px rgba(0,0,0,.28);opacity:0;transform:translateY(8px);
+    transition:opacity .2s,transform .2s;pointer-events:none}
+  .toast.show{opacity:1;transform:none}
+  .foot{text-align:center;color:var(--muted);font-size:12px;margin-top:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M14.4 2.6 5.8 13.1a.6.6 0 0 0 .47.99h3.9l-1.2 7.3a.5.5 0 0 0 .88.4l8.4-11.1a.6.6 0 0 0-.47-.98h-3.9l1.3-7.3a.5.5 0 0 0-.88-.41z"/></svg></div>
+    <div>
+      <h1 id="t-title">拽一下 · 手机互传</h1>
+      <div class="sub" id="t-sub">正在连接…</div>
+    </div>
+  </header>
+
+  <div class="card">
+    <h2 id="t-up">发文件给他</h2>
+    <div class="drop" id="drop">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/></svg>
+      <b id="t-pick">点这里选文件</b>
+      <span id="t-pick2">可以多选，也可以把文件拖进来</span>
+    </div>
+    <input type="file" id="file" multiple hidden>
+    <div class="list" id="ups"></div>
+  </div>
+
+  <div class="card">
+    <h2 id="t-text">发一段文字</h2>
+    <textarea id="text" placeholder="粘一段话或一个链接，他会直接收到剪贴板里"></textarea>
+    <div class="row" style="margin-top:10px;justify-content:flex-end">
+      <button id="sendText">发送</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 id="t-down">从他这里取文件</h2>
+    <div id="shared"><div class="empty" id="t-none">他还没有开放文件</div></div>
+  </div>
+
+  <div class="foot" id="t-foot">只在这片局域网内传输 · 不经服务器</div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  var zh = (navigator.language || 'zh').toLowerCase().indexOf('zh') === 0;
+  var dict = {
+    title: ['拽一下 · 手机互传', 'YankDrop · Phone transfer'],
+    sub0: ['正在连接…', 'Connecting…'],
+    sub: ['把文件发给「{n}」', 'Sending to “{n}”'],
+    up: ['发文件给他', 'Send files'],
+    pick: ['点这里选文件', 'Tap to choose files'],
+    pick2: ['可以多选，也可以把文件拖进来', 'You can pick several at once'],
+    text: ['发一段文字', 'Send text'],
+    textPh: ['粘一段话或一个链接，他会直接收到剪贴板里', 'Paste a message or link — it lands in their clipboard'],
+    send: ['发送', 'Send'],
+    down: ['从他这里取文件', 'Download from them'],
+    none: ['他还没有开放文件', 'Nothing shared yet'],
+    foot: ['只在这片局域网内传输 · 不经服务器', 'LAN only · never leaves the network'],
+    uploading: ['上传中', 'Uploading'],
+    waiting: ['排队中', 'Waiting'],
+    done: ['已送达', 'Delivered'],
+    failed: ['失败', 'Failed'],
+    sentText: ['已发送', 'Sent'],
+    emptyText: ['内容为空', 'Empty'],
+    tooBig: ['超过单文件上限', 'Too large'],
+    dropped: ['正在接收…', 'Receiving…']
+  };
+  function t(k){ var v = dict[k]; return v ? (zh ? v[0] : v[1]) : k; }
+  function $(id){ return document.getElementById(id); }
+  function fmt(n){
+    if (!n && n !== 0) return '';
+    var u = ['B','KB','MB','GB','TB'], i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i ? n.toFixed(1) : n) + ' ' + u[i];
+  }
+  function toast(msg){
+    var el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(function(){ el.classList.remove('show'); }, 2600);
+  }
+
+  $('t-title').textContent = t('title');
+  $('t-sub').textContent = t('sub0');
+  $('t-up').textContent = t('up');
+  $('t-pick').textContent = t('pick');
+  $('t-pick2').textContent = t('pick2');
+  $('t-text').textContent = t('text');
+  $('text').placeholder = t('textPh');
+  $('sendText').textContent = t('send');
+  $('t-down').textContent = t('down');
+  $('t-foot').textContent = t('foot');
+  if (!zh) document.documentElement.lang = 'en';
+
+  var maxBytes = 0;
+
+  function loadInfo(){
+    return fetch('api/info').then(function(r){ return r.json(); }).then(function(info){
+      $('t-sub').textContent = t('sub').replace('{n}', info.name || '—');
+      maxBytes = info.maxBytes || 0;
+      renderShared(info.files || []);
+    });
+  }
+
+  loadInfo().catch(function(){
+    $('t-sub').textContent = zh ? '连接已断开，刷新页面试试' : 'Disconnected — try reloading';
+  });
+
+  // 对方在你打开页面之后才开放文件是常态（他那边刚点完「开放待传清单」）。
+  // 只加载一次的话，手机上永远停在「他还没有开放文件」，只能刷新页面。
+  // 4 秒轮一次、页面不可见时不轮，代价可以忽略。
+  setInterval(function(){
+    if (document.hidden) return;
+    loadInfo().catch(function(){});
+  }, 4000);
+
+  function renderShared(files){
+    var box = $('shared');
+    if (!files.length) {
+      box.innerHTML = '<div class="empty">' + t('none') + '</div>';
+      return;
+    }
+    box.innerHTML = '';
+    files.forEach(function(f){
+      var a = document.createElement('a');
+      a.className = 'dl';
+      a.href = 'd/' + encodeURIComponent(f.id);
+      a.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>';
+      var nm = document.createElement('span');
+      nm.className = 'nm';
+      nm.textContent = f.name;
+      var sz = document.createElement('span');
+      sz.className = 'sz';
+      sz.textContent = fmt(f.size);
+      a.appendChild(nm);
+      a.appendChild(sz);
+      box.appendChild(a);
+    });
+  }
+
+  var drop = $('drop'), input = $('file');
+  drop.addEventListener('click', function(){ input.click(); });
+  ['dragenter','dragover'].forEach(function(ev){
+    drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.add('drag'); });
+  });
+  ['dragleave','drop'].forEach(function(ev){
+    drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.remove('drag'); });
+  });
+  drop.addEventListener('drop', function(e){
+    if (e.dataTransfer && e.dataTransfer.files) upload(e.dataTransfer.files);
+  });
+  input.addEventListener('change', function(){ upload(input.files); input.value = ''; });
+
+  /*
+   * 上传队列：最多 2 条并发。
+   *
+   * 服务端用「同时最多 2 个上传」保护磁盘。旧版页面把选中的所有文件一次性
+   * xhr.send()，选 5 个就有 3 个立刻收到 429 并显示「失败」——用户看到的是
+   * 「多选就不行」，而且重试也无从下手。这里改成排队：两条在跑，其余等。
+   * 真撞上 429（比如手机重试）时退避再试，而不是直接判死。
+   */
+  var MAX_UPLOADS = 2, active = 0, queue = [];
+
+  function upload(files){
+    for (var i = 0; i < files.length; i++) {
+      queue.push(files[i]);
+      addRow(files[i]);
+    }
+    pump();
+  }
+
+  var rows = [];
+  function addRow(file){
+    var row = document.createElement('div');
+    row.className = 'item';
+    row.innerHTML = '<span class="nm"></span><span class="bar"><i></i></span><span class="state"></span>';
+    row.querySelector('.nm').textContent = file.name;
+    $('ups').appendChild(row);
+    var item = {
+      file: file,
+      row: row,
+      bar: row.querySelector('.bar > i'),
+      state: row.querySelector('.state'),
+      tries: 0
+    };
+    rows.push(item);
+    if (maxBytes && file.size > maxBytes) {
+      item.state.textContent = t('tooBig');
+      item.state.className = 'state bad';
+      item.skip = true;
+      queue = queue.filter(function(f){ return f !== file; });
+    }
+    return item;
+  }
+
+  function pump(){
+    while (active < MAX_UPLOADS && queue.length) {
+      var file = queue.shift();
+      var item = null;
+      for (var i = 0; i < rows.length; i++) if (rows[i].file === file) item = rows[i];
+      if (!item || item.skip || item.done) continue;
+      send(item);
+    }
+  }
+
+  function send(item){
+    active++;
+    item.state.textContent = t('uploading');
+    item.state.className = 'state';
+
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', 'api/upload?name=' + encodeURIComponent(item.file.name));
+    xhr.upload.onprogress = function(e){
+      if (e.lengthComputable) item.bar.style.width = (e.loaded / e.total * 100).toFixed(1) + '%';
+    };
+    xhr.onload = function(){
+      active--;
+      if (xhr.status === 200) {
+        item.done = true;
+        item.bar.style.width = '100%';
+        item.state.textContent = t('done');
+        item.state.className = 'state ok';
+        pump();
+        return;
+      }
+      // 429 = 对方正在处理别的上传，退避后重排，不要直接判失败。
+      if (xhr.status === 429 && item.tries < 4) {
+        item.tries++;
+        item.state.textContent = t('waiting');
+        queue.push(item.file);
+        setTimeout(pump, 400 * item.tries);
+        return;
+      }
+      item.state.textContent = t('failed');
+      item.state.className = 'state bad';
+      pump();
+    };
+    xhr.onerror = function(){
+      active--;
+      item.state.textContent = t('failed');
+      item.state.className = 'state bad';
+      pump();
+    };
+    xhr.send(item.file);
+  }
+
+  $('sendText').addEventListener('click', function(){
+    var txt = $('text').value;
+    if (!txt.trim()) { toast(t('emptyText')); return; }
+    var btn = $('sendText');
+    btn.disabled = true;
+    fetch('api/text', { method: 'POST', body: txt })
+      .then(function(r){ return r.json(); })
+      .then(function(res){
+        if (res && res.ok) { $('text').value = ''; toast(t('sentText')); }
+        else toast(t('failed'));
+      })
+      .catch(function(){ toast(t('failed')); })
+      .then(function(){ btn.disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>
