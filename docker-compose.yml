@@ -44,7 +44,10 @@ services:
     volumes:
       - minio-data:/data
     healthcheck:
-      test: ['CMD', 'mc', 'ready', 'local']
+      # 探活走官方 liveness 端点。minio/minio 镜像内同时内置了 mc 与静态 curl
+      #（Dockerfile.release：COPY /go/bin/mc* 与 /go/bin/curl*），
+      # curl 探活不依赖 mc 的别名语义，对镜像版本变化最稳。
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:9000/minio/health/live']
       interval: 10s
       timeout: 5s
       retries: 5
@@ -81,6 +84,16 @@ services:
       S3_SECRET_KEY: ${S3_SECRET_KEY}
       S3_FORCE_PATH_STYLE: 'true'
       RELAY_TTL_HOURS: 6
+      # 可选：按 IP 的中转日额度（0 = 关闭）与组织空间默认额度。不填走默认
+      IP_DAILY_RELAY_BYTES: ${IP_DAILY_RELAY_BYTES:-0}
+      ORG_MAX_RELAY_BYTES: ${ORG_MAX_RELAY_BYTES:-0}
+      # 可选：第三方 SSO（OIDC）。三项齐全才启用
+      SSO_ISSUER: ${SSO_ISSUER:-}
+      SSO_CLIENT_ID: ${SSO_CLIENT_ID:-}
+      SSO_CLIENT_SECRET: ${SSO_CLIENT_SECRET:-}
+      SSO_DISPLAY_NAME: ${SSO_DISPLAY_NAME:-SSO 登录}
+      # 可选：客户端安装包摘要。客户端自动更新强制校验，缺了它会拒绝升级
+      CLIENT_UPDATE_SHA256: ${CLIENT_UPDATE_SHA256:-}
       # 后台管理端凭证：不配则 /api/admin/* 整体 503，不会留下空口令入口
       ADMIN_EMAIL: ${ADMIN_EMAIL:?必须设置 ADMIN_EMAIL}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?必须设置 ADMIN_PASSWORD（至少 12 位）}
