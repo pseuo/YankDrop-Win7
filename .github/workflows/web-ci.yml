@@ -1,0 +1,46 @@
+name: Web & Admin CI
+
+# 前端两个端的持续集成：typecheck + build，matrix 一份步骤跑两个 workspace。
+# 都能过本地验证的轻量关卡；不做浏览器级 smoke（依赖实例，走人工验收流程）。
+#
+# packages/shared 以源码形式被两端直接 import，所以它变更时也触发；
+# 触发路径是两个端共用的——改 admin 也会跑 web（反之亦然），
+# 各花 1 秒左右的 build，不值得为省这点配双 path 过滤。
+
+on:
+  push:
+    paths:
+      - 'apps/web/**'
+      - 'apps/admin/**'
+      - 'packages/shared/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/web-ci.yml'
+  pull_request:
+    paths:
+      - 'apps/web/**'
+      - 'apps/admin/**'
+      - 'packages/shared/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/web-ci.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        app: [web, admin]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # engines 要求 node >= 26（package.json）
+          node-version: 26
+          cache: npm
+      - name: install
+        run: npm ci
+      - name: typecheck (${{ matrix.app }})
+        run: npm run typecheck --workspace @yankdrop/${{ matrix.app }}
+      - name: build (${{ matrix.app }})
+        run: npm run build --workspace @yankdrop/${{ matrix.app }}
