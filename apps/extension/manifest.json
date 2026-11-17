@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "拽一下 · YankDrop",
-  "version": "0.1.0",
+  "short_name": "拽一下",
+  "version": "0.2.0",
   "description": "把当前页面、选中文字或链接一键甩给同事。用个人访问令牌调开放 API，不碰你的浏览器数据。",
   "minimum_chrome_version": "114",
 
@@ -39,5 +40,11 @@
       "suggested_key": { "default": "Alt+Shift+Y" },
       "description": "把当前页面甩过去"
     }
+  },
+
+  "_comment_store": "商店提审需要的两项元数据。homepage_url 必须是可访问的真实地址，审核会点开看；author 用于商店卡片的开发者署名。",
+  "homepage_url": "https://github.com/yankdrop/yankdrop",
+  "author": {
+    "email": "dev@yankdrop.local"
   }
 }
