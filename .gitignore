@@ -28,8 +28,36 @@ smoke.log
 # 本地类型/构建缓存
 *.tsbuildinfo
 
+# 密钥与证书：TLS 证书私钥、签名证书、SSH 密钥一律不进版本库。
+# 部署凭据（.pfx 签名证书、minio/HTTPS 相关 key）误提交过一次，
+# 整个证书链就要作废重签——cost 远高于一行 ignore。
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt.bak
+*.jks
+id_rsa*
+*.keystore
+
+# 备份产物：里面是**全量用户数据**，绝不能进版本库
+# （scripts/backup.sh 默认写到 ./backup，权限 700）
+backup/
+*.dump
+*.dump.sha256
+*.manifest
+env-*.bak
+
 # Go 客户端：编译产物与本地模块缓存不进版本库
 apps/client/yankdrop
 apps/client/yankdrop.exe
 apps/client/**/*.test
 apps/client/.gocache/
+# Wails GUI：前端构建产物（由 client:ui:build 生成，供 go:embed）
+apps/client/frontend/dist/
+apps/client/cmd/yankdrop-gui/dist/
+# Wails GUI：打包产物与资源
+apps/client/release/
+apps/client/yankdrop-gui.exe
+apps/client/cmd/yankdrop-gui/wails.syso
+apps/client/cmd/yankdrop-gui/build/windows/nsis/MicrosoftEdgeWebView2Setup.exe
