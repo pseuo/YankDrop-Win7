@@ -1,4 +1,5 @@
 import type {
+  AuditEventType,
   BannerFormat,
   BannerSlot,
   BannerTone,
@@ -8,6 +9,8 @@ import type {
   RecentRecipient,
   ReportStatus,
   SiteMode,
+  StorageProviderId,
+  StorageRefSnapshot,
   TransferKind,
   TransferMode,
   TransferStatus,
@@ -45,6 +48,16 @@ export interface UserRecord {
    * 「这台机器上到底谁的字节被允许永远留着」。
    */
   canUploadPermanent: boolean;
+  /**
+   * 用量周报订阅。默认 true。
+   *
+   * 为什么放在 UserRecord 而不是单独的订阅表：它就是一个账号级布尔偏好，
+   * 与 canUploadPermanent 同一量级。单开一张表会让「读一个用户」变成两次查询，
+   * 而这里的全部查询路径都是「按账号取/改一个开关」。
+   */
+  weeklyDigestEnabled: boolean;
+  /** 上次周报发出的时刻；null = 从未发过。用于「本周是否已发」的判重 */
+  weeklyDigestSentAt: string | null;
 }
 
 /** 密码重置令牌。明文只在邮件里出现一次，库里只有哈希。 */
@@ -161,6 +174,27 @@ export interface TransferRecord {
   degradedAt: string | null;
   degradeReason: string | null;
 
+  /* ── 配额与归属维度 ── */
+  /**
+   * 发送方来源地址（服务端观察值，非客户端自报）。
+   * 用途：按 IP 的中转日额度与滥用归因。与 presence / reports 存的 IP 同一性质——
+   * 都是服务端本来就能看到的连接地址，不构成新的采集。
+   */
+  senderIp: string | null;
+  /** 组织空间（团队传文件）归属；个人传输为 null */
+  orgId: string | null;
+  /**
+   * 创建幂等键（客户端 Idempotency-Key 头）。null = 未提供。
+   * 唯一约束保证并发重试只产生一条记录；重试时按它找回已创建的那条。
+   */
+  idempotencyKey: string | null;
+
+  /**
+   * 分片所在存储的无密钥快照（建单时盖戳，见 StorageRefSnapshot）。
+   * NULL = 早期记录或尚未落定的直传：按「当前生效存储」路由。
+   */
+  storageRef: StorageRefSnapshot | null;
+
   /* ── 链接第二道保护（U6）── */
   /**
    * 提取码的哈希。**明文永不落库**，与登录密码同一套 scrypt 处理。
@@ -238,7 +272,12 @@ export interface UserRepo {
    * 永久保存权限只能由后台事后授予。放进入参会让「注册即拥有特权」
    * 变成一次可选的传参事故（比如某个调用点顺手写了 true）。
    */
-  create(input: Omit<UserRecord, 'id' | 'createdAt' | 'disabledAt' | 'canUploadPermanent'>): Promise<UserRecord>;
+  create(
+    input: Omit<
+      UserRecord,
+      'id' | 'createdAt' | 'disabledAt' | 'canUploadPermanent' | 'weeklyDigestEnabled' | 'weeklyDigestSentAt'
+    >,
+  ): Promise<UserRecord>;
   /** 后台：批量取用户（用于把 senderId 补成邮箱/昵称），不存在的 id 忽略 */
   findByIds(ids: string[]): Promise<UserRecord[]>;
   /** 更新密码哈希（忘记密码 / 修改密码）。用户不存在返回 null */
@@ -260,6 +299,28 @@ export interface UserRepo {
    * 否则记录没了、S3 里的字节还在，就再也找不到它们了。
    */
   delete(id: string): Promise<boolean>;
+
+  /* ── 用量周报（C 组）── */
+
+  /**
+   * 打开 / 关闭周报订阅。
+   *
+   * 独立于 setDisabled 之类的方法：这是一个用户自己能改的偏好，
+   * 不该混进「后台处置」那一组里。
+   */
+  setWeeklyDigestEnabled(id: string, enabled: boolean): Promise<UserRecord | null>;
+
+  /**
+   * 取「该发本周周报」的账号。
+   *
+   * **判重必须在数据库里做**，不能捞全表回进程筛：
+   * 这条查询每周跑一次、扫全部订阅者，而用户表会一直长。
+   * 条件 = 订阅中 AND (从未发过 OR 上次发送早于 sinceIso)。
+   */
+  listWeeklyDigestTargets(sinceIso: string, limit: number): Promise<UserRecord[]>;
+
+  /** 记一次周报发送时刻。只写这一列，不读改写整行 */
+  markWeeklyDigestSent(id: string, atIso: string): Promise<void>;
 }
 
 /**
@@ -339,6 +400,18 @@ export interface TransferOverviewAggregate {
 }
 
 /**
+ * 指标快照（见 TransferRepo.metricsSnapshot）。
+ *
+ * 两个数各有明确用途：
+ * - `byStatus` 让「失败率突然升高」「pending 堆住不动」变成一条曲线
+ * - `relayInUse` 是服务器上真正的钱，也是成本告警的同一个口径
+ */
+export interface TransferMetricsSnapshot {
+  byStatus: Record<TransferStatus, number>;
+  relayInUse: number;
+}
+
+/**
  * 漏斗聚合（O1）。
  *
  * 全部分子分母都由仓储层用一条/数条聚合查询算出，服务层只做除法。
@@ -389,6 +462,96 @@ export interface RefreshTokenRepo {
   countActiveByUser(userIds: string[]): Promise<Record<string, number>>;
 }
 
+/**
+ * 新建传输的入参形状（create 与 createWithRelayQuota 共用）。
+ *
+ * 与 TransferRecord 的差别只有「由仓储生成 / 创建后才有」的那批字段，
+ * 它们不在入参里，见 TransferRepo.create 的说明。
+ */
+export type TransferCreateInput = Omit<
+  TransferRecord,
+  | 'id'
+  | 'createdAt'
+  | 'completedAt'
+  | 'errorMessage'
+  | 'firstDownloadedAt'
+  | 'downloadCount'
+  | 'degradedAt'
+  | 'degradeReason'
+  | 'notifiedAt'
+  | 'extendedCount'
+  | 'retentionHours'
+  | 'permanent'
+  | 'verify'
+  | 'kind'
+  | 'text'
+  | 'senderIp'
+  | 'orgId'
+  | 'idempotencyKey'
+  | 'storageRef'
+> & {
+  /**
+   * 配额与归属维度，皆可省略：
+   * - 局域网房间与直传调用点（lan.service 等）不需要它们；
+   * - 由 TransferService 在中转建单时显式给出。
+   */
+  senderIp?: string | null;
+  orgId?: string | null;
+  /** 创建幂等键（Idempotency-Key）。省略即 null */
+  idempotencyKey?: string | null;
+  /**
+   * 存储快照。可省略：直传 / 局域网房间不落盘，没有这个维度；
+   * 中转记录必须盖戳（TransferService 负责），漏盖 = 按「当前生效存储」路由，
+   * 切换存储后会失联。
+   */
+  storageRef?: StorageRefSnapshot | null;
+  /**
+   * 保留档（小时）。可省略：
+   * - 局域网房间与直传本来就没有「保留期」概念，省略即 null；
+   * - 中转记录必须显式给出——它是配额与清理的共同依据，
+   *   漏给会静默退化成「永久」，那是最危险的一种默认值。
+   * 因此由 TransferService 保证必填，仓储层不替它猜。
+   */
+  retentionHours?: number | null;
+  /** 是否「永久保存」。省略即 false（绝大多数记录都不是永久） */
+  permanent?: boolean;
+  /**
+   * 载荷类型与文本。
+   *
+   * 两者都可省略，缺省是 `kind='file'` + `text=null`：
+   * 全部存量记录与所有既有调用点（局域网房间、直传降级…）都是文件，
+   * 让它们各自补两个字段只会制造噪音。文本快传是显式路径，
+   * 由 TransferService 传值。
+   */
+  kind?: TransferKind;
+  text?: string | null;
+};
+
+/**
+ * 一条中转配额校验（原子建单时在仓储层执行）。
+ *
+ * 为什么放仓储层：配额检查与插入必须发生在**同一个**临界区里，
+ * 否则就是又一个「读-改-写竞态」——两个并发建单都通过检查、
+ * 都插入，总量直接翻倍越线。
+ *
+ * 各维度的统计口径：
+ * - `user` / `org`：**在途占用**（未过期、未取消的中转字节，含永久记录）
+ * - `ip`：**当日已发**（今天创建的中转字节——日额度按「今天发过多少」算，
+ *   不随过期释放，否则过期文件会悄悄归还额度）
+ */
+export interface RelayQuotaCheck {
+  dimension: 'user' | 'ip' | 'org';
+  /** 维度键：账号 id / 来源 IP / 组织 id */
+  key: string;
+  /** 上限字节；0 = 该维度不设限（跳过检查，但仍参与加锁顺序） */
+  limitBytes: number;
+  incomingBytes: number;
+}
+
+export type CreateTransferWithQuotaResult =
+  | { ok: true; record: TransferRecord }
+  | { ok: false; dimension: RelayQuotaCheck['dimension']; used: number; limit: number };
+
 export interface TransferRepo {
   /**
    * 新建记录。
@@ -401,47 +564,12 @@ export interface TransferRepo {
    * 它们在建单那一刻就定死（提取码同理），事后不允许改——
    * 链接已经发出去了，突然变成要登录或突然换了收件人，对方只会以为文件坏了。
    */
-  create(
-    record: Omit<
-      TransferRecord,
-      | 'id'
-      | 'createdAt'
-      | 'completedAt'
-      | 'errorMessage'
-      | 'firstDownloadedAt'
-      | 'downloadCount'
-      | 'degradedAt'
-      | 'degradeReason'
-      | 'notifiedAt'
-      | 'extendedCount'
-      | 'retentionHours'
-      | 'permanent'
-      | 'verify'
-      | 'kind'
-      | 'text'
-    > & {
-      /**
-       * 保留档（小时）。可省略：
-       * - 局域网房间与直传本来就没有「保留期」概念，省略即 null；
-       * - 中转记录必须显式给出——它是配额与清理的共同依据，
-       *   漏给会静默退化成「永久」，那是最危险的一种默认值。
-       * 因此由 TransferService 保证必填，仓储层不替它猜。
-       */
-      retentionHours?: number | null;
-      /** 是否「永久保存」。省略即 false（绝大多数记录都不是永久） */
-      permanent?: boolean;
-      /**
-       * 载荷类型与文本。
-       *
-       * 两者都可省略，缺省是 `kind='file'` + `text=null`：
-       * 全部存量记录与所有既有调用点（局域网房间、直传降级…）都是文件，
-       * 让它们各自补两个字段只会制造噪音。文本快传是显式路径，
-       * 由 TransferService 传值。
-       */
-      kind?: TransferKind;
-      text?: string | null;
-    },
-  ): Promise<TransferRecord>;
+  create(record: TransferCreateInput): Promise<TransferRecord>;
+  /**
+   * 按创建幂等键找记录（Idempotency-Key 重试路径）。
+   * 找不到返回 null；键未存储过也返回 null。
+   */
+  findByIdempotencyKey(key: string): Promise<TransferRecord | null>;
   findById(id: string): Promise<TransferRecord | null>;
   findByCode(code: string): Promise<TransferRecord | null>;
   listForUser(userId: string): Promise<TransferRecord[]>;
@@ -459,14 +587,66 @@ export interface TransferRepo {
    * 为什么放在仓储层而不是应用层过滤：
    * 这条查询要扫全部历史记录，放到应用层就等于把整张表读进内存，
    * 而它每次建房都会跑一次。交给数据库用一条聚合 SQL 完成。
+   *
+   * 注意：它只用于**展示**。配额的强制执行走 createWithRelayQuota（原子），
+   * 这里的读出来的数只做参考，不能再拿去做「先查后写」的判断。
    */
   sumRelayBytesForUser(userId: string, nowIso: string): Promise<number>;
+
+  /* ── 原子性（并发正确性）── */
+
+  /**
+   * 原子建单（带中转配额守卫）。
+   *
+   * 「汇总 → 校验 → 插入」三步在仓储层同一个临界区里完成：
+   * - prisma：事务内先对各维度键取 pg_advisory_xact_lock（按 key 排序加锁防死锁），
+   *   再逐维度聚合求和、校验，任一维度越线即整体不插入；
+   * - 内存：单线程同步执行，天然原子。
+   *
+   * 越线时返回 `{ ok: false, ... }`（值，不抛业务异常——错误语义由服务层拼装）。
+   */
+  createWithRelayQuota(
+    record: TransferCreateInput,
+    checks: RelayQuotaCheck[],
+  ): Promise<CreateTransferWithQuotaResult>;
+
+  /**
+   * 乐观并发更新（compare-and-set）。
+   *
+   * 只有当 expect 中列出的字段当前值**全部相等**时才应用 patch；否则整条不生效，
+   * 返回 null。这是「读-改-写竞态」的标准解法：把「我以为的旧值」写进 WHERE，
+   * 数据库保证要么基于它生效、要么失败——绝不允许基于过期快照写入。
+   *
+   * expect 只收标量列（extendedCount / expiresAt / recipientUserId / status）。
+   * null 是合法期望值（表示「当前为空」），undefined 表示不检查该列。
+   */
+  conditionalUpdate(
+    id: string,
+    expect: Partial<Pick<TransferRecord, 'extendedCount' | 'expiresAt' | 'recipientUserId' | 'status'>>,
+    patch: Partial<TransferRecord>,
+  ): Promise<TransferRecord | null>;
+
+  /* ── 后台列表用的批量聚合（替代逐人查询的 N+1）── */
+
+  /** 多个账号各自的在途中转字节。一次聚合查询，替代 N 次 sumRelayBytesForUser */
+  sumRelayBytesForUsers(userIds: string[], nowIso: string): Promise<Record<string, number>>;
+  /** 多个账号各自的传输总数。一次聚合查询，替代 N 次 countForSender */
+  countForSenders(userIds: string[]): Promise<Record<string, number>>;
 
   /* ── 后台：分页检索与聚合（都必须下推到数据库）── */
   /** 后台分页检索，带 total */
   search(query: TransferListQuery, nowIso: string): Promise<TransferRepoPage>;
   /** 看板聚合（一次算完，避免前端拉全表自己统计） */
   overview(nowIso: string): Promise<TransferOverviewAggregate>;
+  /**
+   * 指标用的轻量聚合：状态计数 + 当前中转占用。
+   *
+   * 与 overview() 的差别是**代价**：overview 还算了漏斗、Top 账号、按天切桶
+   * （十几条查询），那适合「人打开后台看一次」；而指标端点每分钟被巡检写一次，
+   * 长期跑在 overview 上等于把看板的全部聚合开销乘 1440。
+   * 这里只要两条聚合查询：按状态计数 + 中转占用求和。
+   */
+  metricsSnapshot(nowIso: string): Promise<TransferMetricsSnapshot>;
   /** 按发送方分组统计中转占用，降序取前 N */
   topRelayUsers(nowIso: string, limit: number): Promise<Array<{ userId: string; relayBytes: number }>>;
   /** 某账号的传输总数 */
@@ -515,6 +695,16 @@ export interface TransferRepo {
   funnel(nowIso: string): Promise<FunnelAggregate>;
   /** 成本聚合：按天中转字节 + 越线账号数 */
   cost(nowIso: string, userWarnBytes: number): Promise<CostAggregate>;
+
+  /* ── 用量周报（C 组）── */
+  /**
+   * 单个账号在窗口 [from, to) 内的用量。
+   *
+   * **必须下推到数据库**：周报要遍历全部订阅者，每人一条聚合查询；
+   * 若改成「捞该账号全部记录回进程算」，一个重度用户的周报就会
+   * 把他几百条历史记录整个读进内存，而这里只需要六个数。
+   */
+  usageForSender(senderId: string, fromIso: string, toIso: string): Promise<UserUsageAggregate>;
 }
 
 /* ── 密码重置令牌 ── */
@@ -623,6 +813,183 @@ export interface PatRepo {
   revokeAllForUser(userId: string, atIso: string): Promise<number>;
 }
 
+/* ── 用量周报聚合（C 组）── */
+
+/**
+ * 某个账号在给定窗口内的用量。
+ *
+ * 全部由仓储层用聚合查询算出，服务层只做拼装：
+ * 周报要跑**全部订阅者**，把记录捞进进程再 filter 的写法会随数据量线性变慢，
+ * 而它每周都要跑一遍完整周期。
+ *
+ * 窗口是**左闭右开** [from, to)：闭区间会让相邻两周重叠一条记录，
+ * 于是「本周 12 条、上周 12 条、总数 20 条」这种对不上的数字会出现在同一封信里。
+ */
+export interface UserUsageAggregate {
+  /** 窗口内新建的传输数 */
+  created: number;
+  completed: number;
+  failed: number;
+  /** 中转字节（唯一花服务器钱的部分） */
+  relayBytes: number;
+  /** 直传声称字节（不过服务器，客户端自报） */
+  directBytes: number;
+  /** 窗口内完成的传输条数（取件率分母） */
+  completedForPickup: number;
+  /** 上述里面已被取件的条数（取件率分子） */
+  pickedUp: number;
+  /** 窗口内投给谁最频繁（按次数降序） */
+  topRecipients: Array<{ email: string; count: number }>;
+}
+
+/* ── 审计日志外送 / webhook（C 组）── */
+
+/**
+ * 一条 webhook 配置（库里的完整形态）。
+ *
+ * `secret` 是签名密钥明文，**只允许投递器读取**。
+ * 任何面向管理员的 DTO 都不得包含它（见 services/audit.service.ts 的 toWebhookDto）。
+ */
+export interface AuditWebhookRecord {
+  id: string;
+  name: string;
+  url: string;
+  events: AuditEventType[];
+  enabled: boolean;
+  secret: string;
+  /** 明文片段，如 `whsec_a1b2…9f3c` */
+  secretHint: string;
+  lastDeliveryAt: string | null;
+  lastDeliveryOk: boolean | null;
+  lastDeliveryError: string | null;
+  createdAt: string;
+  createdBy: string | null;
+}
+
+/** 待投递事件（outbox 行） */
+export interface AuditDeliveryRecord {
+  id: string;
+  webhookId: string;
+  eventId: string;
+  eventType: AuditEventType;
+  /** 已脱敏的载荷快照（不可变） */
+  payload: Record<string, unknown>;
+  status: 'pending' | 'delivered' | 'failed' | 'dead';
+  attempts: number;
+  nextAttemptAt: string;
+  responseStatus: number | null;
+  error: string | null;
+  createdAt: string;
+  lastAttemptAt: string | null;
+}
+
+export interface AuditDeliveryPage {
+  rows: AuditDeliveryRecord[];
+  total: number;
+}
+
+/* ── 本地持久化审计事件（NEW-3）── */
+
+/**
+ * 一条本地留存的审计事件。
+ *
+ * 与 AuditDeliveryRecord 的区别是**目的**：outbox 为投递服务（投完即历史使命结束，
+ * 死信也是「投递史」），而这里是「这个站上发生过什么」的本地一份，
+ * 不依赖任何下游 webhook 存在。id 与投递用的 eventId 一致，两边可对账。
+ */
+export interface AuditEventRecord {
+  id: string;
+  eventType: string;
+  /** 已脱敏的载荷快照（与投递用 payload 完全一致，不可变） */
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AuditEventRepo {
+  /** 追加一条。eventId 已存在时静默跳过（emit 的重试语义） */
+  append(input: { eventId: string; eventType: string; payload: Record<string, unknown> }): Promise<void>;
+  /** 后台分页（可按类型过滤） */
+  page(input: { eventType: string | null; page: number; pageSize: number }): Promise<{
+    rows: AuditEventRecord[];
+    total: number;
+  }>;
+  /** 清理超过保留期的事件。返回删掉的条数 */
+  purgeOld(beforeIso: string): Promise<number>;
+}
+
+export interface AuditWebhookRepo {
+  create(input: Omit<AuditWebhookRecord, 'id' | 'createdAt' | 'lastDeliveryAt' | 'lastDeliveryOk' | 'lastDeliveryError'>): Promise<AuditWebhookRecord>;
+  findById(id: string): Promise<AuditWebhookRecord | null>;
+  list(): Promise<AuditWebhookRecord[]>;
+  /**
+   * 取「订阅了该事件且启用」的全部 webhook。
+   *
+   * 过滤放在这里而不是服务层：webhook 数量是个位数，
+   * 但「哪些订阅了这个事件」是每次事件都要问的问题，
+   * 而 events 是逗号分隔字符串，把这层字符串语义放在一处才不会两处各解一次。
+   */
+  listEnabledForEvent(eventType: AuditEventType): Promise<AuditWebhookRecord[]>;
+  update(
+    id: string,
+    patch: Partial<Pick<AuditWebhookRecord, 'name' | 'url' | 'events' | 'enabled' | 'secret' | 'secretHint'>>,
+  ): Promise<AuditWebhookRecord | null>;
+  delete(id: string): Promise<boolean>;
+  /** 记最近一次投递结果（后台「这条还通不通」的唯一依据） */
+  recordDeliveryOutcome(id: string, atIso: string, ok: boolean, error: string | null): Promise<void>;
+}
+
+export interface AuditDeliveryRepo {
+  /** 入队一条待投递记录（同一事件 + 同一 webhook 只入队一次） */
+  enqueue(input: {
+    webhookId: string;
+    eventId: string;
+    eventType: AuditEventType;
+    payload: Record<string, unknown>;
+  }): Promise<AuditDeliveryRecord | null>;
+  /** 调度器取「到点的 pending」 */
+  due(nowIso: string, limit: number): Promise<AuditDeliveryRecord[]>;
+  /** 记录一次尝试结果，并算出下次尝试时刻 */
+  markAttempt(
+    id: string,
+    patch: {
+      status: AuditDeliveryRecord['status'];
+      attempts: number;
+      nextAttemptAt: string;
+      responseStatus: number | null;
+      error: string | null;
+      atIso: string;
+    },
+  ): Promise<void>;
+  /** 后台分页（可按 webhook 过滤） */
+  page(input: { webhookId: string | null; page: number; pageSize: number }): Promise<AuditDeliveryPage>;
+  /** 手动重投：把一条 dead/failed 拉回 pending */
+  requeue(id: string, nowIso: string): Promise<AuditDeliveryRecord | null>;
+  /**
+   * outbox 水位（给 /metrics 用）。
+   *
+   * 为什么单独一个方法而不是复用 page()：page 要排序 + 分页 + 取全字段，
+   * 而这里只要四个数。看板接口偶尔被调用，指标端点每分钟被调用——
+   * 两者对代价的容忍度差一个量级。
+   */
+  stats(nowIso: string): Promise<AuditOutboxStats>;
+}
+
+/**
+ * outbox 水位快照。
+ *
+ * `oldestPendingAgeMs` 是这里最关键的一个数：pending 数量会抖动
+ * （一次批量事件就能把数字推高），而「最老的一条等了多久」不会。
+ * 后者持续上涨就是「投递器根本没在跑」或「下游一直拒收」，
+ * 前者只是「刚好攒了一批」。
+ */
+export interface AuditOutboxStats {
+  pending: number;
+  dead: number;
+  delivered: number;
+  /** 最老一条 pending 的等待毫秒数；没有 pending 时为 null */
+  oldestPendingAgeMs: number | null;
+}
+
 /* ── 设备在场（B 组：网页版同网设备列表）── */
 
 /**
@@ -680,6 +1047,42 @@ export interface PresenceRepo {
   setDeviceName(id: string, userId: string, name: string): Promise<PresenceRecord | null>;
 }
 
+/* ── Web Push 订阅 ── */
+/**
+ * 一条浏览器推送订阅。
+ *
+ * endpoint 是推送服务（FCM / Mozilla / Apple）给的唯一 URL，本身就是幂等键：
+ * 同一浏览器重复订阅会拿到相同 endpoint，因此 upsert 而不是 insert。
+ * p256dh / auth 是客户端公钥与认证秘密，服务端只存不解读——发消息时 web-push 需要它们加密载荷。
+ */
+export interface PushSubscriptionRecord {
+  id: string;
+  userId: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  /** 用户代理摘要，仅用于设置页展示「哪台设备」，不做解析 */
+  deviceLabel: string;
+  createdAt: string;
+}
+
+export interface PushSubscriptionRepo {
+  /** 订阅或刷新（按 endpoint 幂等）。deviceLabel 每次订阅都更新 */
+  upsert(input: {
+    userId: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    deviceLabel: string;
+  }): Promise<PushSubscriptionRecord>;
+  /** 取某用户全部订阅（推送时遍历） */
+  listByUser(userId: string): Promise<PushSubscriptionRecord[]>;
+  /** 退订：只删本人自己的那一条，endpoint 不匹配不删（防止误删别人的设备） */
+  remove(userId: string, endpoint: string): Promise<boolean>;
+  /** 清理推送服务返回 410 Gone 的失效订阅 */
+  removeByEndpoint(endpoint: string): Promise<boolean>;
+}
+
 /* ── 运行时站点设置 ── */
 /**
  * 单行设置的读写。
@@ -691,6 +1094,37 @@ export interface PresenceRepo {
 export interface SettingsRepo {
   load(defaults: SiteSettingsRecord): Promise<SiteSettingsRecord>;
   save(next: SiteSettingsRecord): Promise<SiteSettingsRecord>;
+}
+
+/* ── 中转存储的后台配置 ── */
+/**
+ * 与 SiteSettingsRecord 同一套分层（env 是初始值，库中记录优先），
+ * 但语义不同：这里没有「由 env 推导的默认值」可给——
+ * env 的存储配置形态（driver/provider/密钥）与本表完全同构，
+ * 所以 `load()` 无记录时返回 **null**，由存储解析层自己决定 env 兜底。
+ */
+export interface StorageSettingRecord {
+  /** 'local' = 服务器本地磁盘（目录仍由部署配置决定）；'s3' = 对象存储 */
+  driver: 'local' | 's3';
+  provider: StorageProviderId | null;
+  endpoint: string | null;
+  bucket: string | null;
+  region: string | null;
+  /** 平台 AccessKey 对。**任何读取接口都不得原样返回**，只允许回显「是否已配置」 */
+  accessKey: string | null;
+  secretKey: string | null;
+  /** null = 按供应商预设默认 */
+  forcePathStyle: boolean | null;
+  updatedAt: string;
+  updatedBy: string | null;
+}
+
+export interface StorageSettingRepo {
+  /** 后台没设置过（无记录）返回 null，而不是默认值 */
+  load(): Promise<StorageSettingRecord | null>;
+  save(next: StorageSettingRecord): Promise<StorageSettingRecord>;
+  /** 恢复「跟随部署配置」：删掉单行。返回是否真的删了 */
+  remove(): Promise<boolean>;
 }
 
 /* ── 首页公告 / 广告位 ── */
@@ -781,6 +1215,61 @@ export interface SiteAssetRepo {
   remove(id: string): Promise<boolean>;
 }
 
+/* ── 组织空间（团队/部门级的传文件边界）── */
+
+export interface OrganizationRecord {
+  id: string;
+  /** 展示名（如「研发中心」） */
+  name: string;
+  /** 短标识，唯一，小写 [a-z0-9-] */
+  slug: string;
+  /** 组织在途中转上限（字节）；null = 不设组织级上限 */
+  maxRelayBytes: number | null;
+  createdAt: string;
+  createdBy: string | null;
+}
+
+export interface OrgMemberRecord {
+  id: string;
+  orgId: string;
+  userId: string;
+  /** 'owner' | 'member'。库存 string，读取时未知值按 member 处理 */
+  role: string;
+  createdAt: string;
+}
+
+export interface OrgMemberView extends OrgMemberRecord {
+  email: string | null;
+  displayName: string | null;
+}
+
+export interface OrgRepo {
+  /**
+   * 建组织并写入 owner 成员关系（同一事务/同一同步段内完成）。
+   * slug 冲突抛出带 code 的错误由服务层转成用户可读的 409。
+   */
+  create(input: {
+    name: string;
+    slug: string;
+    maxRelayBytes: number | null;
+    createdBy: string;
+  }): Promise<OrganizationRecord>;
+  findById(id: string): Promise<OrganizationRecord | null>;
+  findBySlug(slug: string): Promise<OrganizationRecord | null>;
+  /** 某人所在的组织（带角色）。无组织的账号返回空数组——不是错误 */
+  listForUser(userId: string): Promise<Array<{ org: OrganizationRecord; role: string }>>;
+  /** 全部组织（后台列表用） */
+  list(): Promise<OrganizationRecord[]>;
+  listMembers(orgId: string): Promise<OrgMemberRecord[]>;
+  /** 加成员。已是成员时幂等返回既有关系（不覆盖角色） */
+  addMember(orgId: string, userId: string, role: 'owner' | 'member'): Promise<OrgMemberRecord>;
+  /** 移除成员。返回是否真的移除了 */
+  removeMember(orgId: string, userId: string): Promise<boolean>;
+  /** 成员关系查询：单个 (orgId, userId) */
+  findMembership(orgId: string, userId: string): Promise<OrgMemberRecord | null>;
+  delete(id: string): Promise<boolean>;
+}
+
 export interface Repos {
   users: AdminUserRepo;
   refreshTokens: RefreshTokenRepo;
@@ -789,12 +1278,24 @@ export interface Repos {
   invites: InviteRepo;
   reports: ReportRepo;
   settings: SettingsRepo;
+  /** 中转存储的后台配置（单行；无记录 = 跟随部署配置） */
+  storageSettings: StorageSettingRepo;
   banners: BannerRepo;
   assets: SiteAssetRepo;
   /** 个人访问令牌（B 组：开放 API） */
   pats: PatRepo;
   /** 设备在场（B 组：网页版同网设备列表） */
   presence: PresenceRepo;
+  /** 审计外送配置（C 组） */
+  auditWebhooks: AuditWebhookRepo;
+  /** 审计外送投递队列（C 组 outbox） */
+  auditDeliveries: AuditDeliveryRepo;
+  /** 本地持久化审计事件（NEW-3：不依赖下游 webhook 的本地一份） */
+  auditEvents: AuditEventRepo;
+  /** Web Push 浏览器订阅 */
+  pushSubscriptions: PushSubscriptionRepo;
+  /** 组织空间（团队传文件） */
+  orgs: OrgRepo;
   driver: 'memory' | 'prisma';
   /** 健康检查用：仓储是否可读写 */
   ping(): Promise<boolean>;

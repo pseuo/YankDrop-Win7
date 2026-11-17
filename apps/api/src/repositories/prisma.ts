@@ -2,6 +2,7 @@
  * Prisma 仓储实现。与内存实现同接口，字段映射集中在此，
  * 避免大整数（BigInt）与 ISO 字符串的转换细节泄漏到服务层。
  */
+import { AuditEventType } from '@yankdrop/shared';
 import type {
   BannerFormat,
   BannerSlot,
@@ -10,6 +11,7 @@ import type {
   PatScope,
   RecentRecipient,
   ReportStatus,
+  StorageRefSnapshot,
   TransferMode,
   TransferStatus,
   TransferVerifySummary,
@@ -18,11 +20,18 @@ import { nowIso } from '../lib/id.js';
 import { config } from '../lib/env.js';
 import type {
   AdminUserRepo,
+  AuditDeliveryPage,
+  AuditDeliveryRecord,
+  AuditDeliveryRepo,
+  AuditOutboxStats,
+  AuditWebhookRecord,
+  AuditWebhookRepo,
   BannerCreateInput,
   BannerPatch,
   BannerRecord,
   BannerRepo,
   CostAggregate,
+  CreateTransferWithQuotaResult,
   FunnelAggregate,
   InviteRecord,
   InviteRepo,
@@ -33,8 +42,16 @@ import type {
   PatRepo,
   PresenceRecord,
   PresenceRepo,
+  PushSubscriptionRecord,
+  PushSubscriptionRepo,
   RefreshTokenRecord,
   RefreshTokenRepo,
+  RelayQuotaCheck,
+  AuditEventRecord,
+  AuditEventRepo,
+  OrgMemberRecord,
+  OrgRepo,
+  OrganizationRecord,
   Repos,
   ReportRecord,
   ReportRepo,
@@ -42,7 +59,11 @@ import type {
   SiteAssetRecord,
   SiteAssetRepo,
   SiteSettingsRecord,
+  StorageSettingRecord,
+  StorageSettingRepo,
+  TransferCreateInput,
   TransferListQuery,
+  TransferMetricsSnapshot,
   TransferOverviewAggregate,
   TransferRecord,
   TransferRepo,
@@ -51,6 +72,7 @@ import type {
   UserOverviewAggregate,
   UserRecord,
   UserRepoPage,
+  UserUsageAggregate,
 } from './types.js';
 
 /* Prisma 生成类型延迟引入：内存模式启动时不要求 prisma generate 已完成 */
@@ -61,6 +83,8 @@ type PrismaLike = {
     count(args: unknown): Promise<number>;
     create(args: unknown): Promise<Record<string, unknown>>;
     update(args: unknown): Promise<Record<string, unknown>>;
+    /** 周报发送时刻只写一列，不读改写整行 */
+    updateMany(args: unknown): Promise<{ count: number }>;
     /** 注销账号：级联删除会话与传输记录（由 schema 的 onDelete: Cascade 保证） */
     delete(args: unknown): Promise<Record<string, unknown>>;
   };
@@ -109,6 +133,11 @@ type PrismaLike = {
     findUnique(args: unknown): Promise<Record<string, unknown> | null>;
     upsert(args: unknown): Promise<Record<string, unknown>>;
   };
+  storageSetting: {
+    findUnique(args: unknown): Promise<Record<string, unknown> | null>;
+    upsert(args: unknown): Promise<Record<string, unknown>>;
+    delete(args: unknown): Promise<Record<string, unknown>>;
+  };
   banner: {
     findMany(args: unknown): Promise<Record<string, unknown>[]>;
     findUnique(args: unknown): Promise<Record<string, unknown> | null>;
@@ -137,7 +166,64 @@ type PrismaLike = {
     updateMany(args: unknown): Promise<{ count: number }>;
     deleteMany(args: unknown): Promise<{ count: number }>;
   };
+  /** Web Push 订阅 */
+  pushSubscription: {
+    upsert(args: unknown): Promise<Record<string, unknown>>;
+    findMany(args: unknown): Promise<Record<string, unknown>[]>;
+    findUnique(args: unknown): Promise<Record<string, unknown> | null>;
+    deleteMany(args: unknown): Promise<{ count: number }>;
+  };
+  /** 审计外送配置（C 组） */
+  auditWebhook: {
+    create(args: unknown): Promise<Record<string, unknown>>;
+    findUnique(args: unknown): Promise<Record<string, unknown> | null>;
+    findMany(args: unknown): Promise<Record<string, unknown>[]>;
+    update(args: unknown): Promise<Record<string, unknown>>;
+    updateMany(args: unknown): Promise<{ count: number }>;
+    delete(args: unknown): Promise<Record<string, unknown>>;
+  };
+  /** 审计外送投递队列（outbox） */
+  auditDelivery: {
+    create(args: unknown): Promise<Record<string, unknown>>;
+    findFirst(args: unknown): Promise<Record<string, unknown> | null>;
+    findUnique(args: unknown): Promise<Record<string, unknown> | null>;
+    findMany(args: unknown): Promise<Record<string, unknown>[]>;
+    count(args: unknown): Promise<number>;
+    update(args: unknown): Promise<Record<string, unknown>>;
+    updateMany(args: unknown): Promise<{ count: number }>;
+  };
+  /** 本地持久化审计事件（NEW-3） */
+  auditEvent: {
+    create(args: unknown): Promise<Record<string, unknown>>;
+    findMany(args: unknown): Promise<Record<string, unknown>[]>;
+    count(args: unknown): Promise<number>;
+    deleteMany(args: unknown): Promise<{ count: number }>;
+  };
+  /** 组织空间（NEW-6） */
+  organization: {
+    create(args: unknown): Promise<Record<string, unknown>>;
+    findUnique(args: unknown): Promise<Record<string, unknown> | null>;
+    findFirst(args: unknown): Promise<Record<string, unknown> | null>;
+    findMany(args: unknown): Promise<Record<string, unknown>[]>;
+    update(args: unknown): Promise<Record<string, unknown>>;
+    delete(args: unknown): Promise<Record<string, unknown>>;
+  };
+  organizationMember: {
+    create(args: unknown): Promise<Record<string, unknown>>;
+    findUnique(args: unknown): Promise<Record<string, unknown> | null>;
+    findFirst(args: unknown): Promise<Record<string, unknown> | null>;
+    findMany(args: unknown): Promise<Record<string, unknown>[]>;
+    delete(args: unknown): Promise<Record<string, unknown>>;
+    deleteMany(args: unknown): Promise<{ count: number }>;
+  };
   $queryRaw<T = unknown>(query: TemplateStringsArray, ...values: unknown[]): Promise<T>;
+  /** 受影响行数。原子校验写入（jsonb_set 合并）用它 */
+  $executeRaw(query: TemplateStringsArray, ...values: unknown[]): Promise<number>;
+  /**
+   * 交互式事务：回调里拿到的 tx 与 PrismaLike 同形。
+   * 只用于「加锁 → 汇总 → 校验 → 插入」这类必须原子的组合。
+   */
+  $transaction<T>(fn: (tx: PrismaLike) => Promise<T>): Promise<T>;
   $disconnect(): Promise<void>;
 };
 
@@ -145,6 +231,21 @@ function toIso(value: unknown): string {
   if (value instanceof Date) return value.toISOString();
   if (typeof value === 'string') return value;
   return nowIso();
+}
+
+/**
+ * 判断 prisma 错误是否为 idempotency_key 唯一约束冲突（P2002）。
+ * 不引 @prisma/client 的错误类：PrismaLike 是运行时鸭子类型，这里只看 code 与 meta。
+ */
+function isIdempotencyConflict(err: unknown): boolean {
+  if ((err as { code?: string } | null)?.code !== 'P2002') return false;
+  const target = (err as { meta?: { target?: unknown } }).meta?.target;
+  const names = Array.isArray(target)
+    ? target.map(String)
+    : typeof target === 'string'
+      ? target.split(',')
+      : [];
+  return names.some((t) => t.toLowerCase().includes('idempotency'));
 }
 
 function toIsoOrNull(value: unknown): string | null {
@@ -161,6 +262,18 @@ function toUser(row: Record<string, unknown>): UserRecord {
     createdAt: toIso(row.createdAt),
     disabledAt: toIsoOrNull(row.disabledAt),
     canUploadPermanent: Boolean(row.canUploadPermanent ?? false),
+    /*
+     * 默认 true，且**不能**写成 Boolean(...)。
+     *
+     * Boolean(undefined) === false，那会在「迁移已加列、但读到的行来自
+     * 旧快照/旧客户端」的窗口里把所有人静默退订——而退订是不可见的：
+     * 用户只会觉得「周报怎么不发了」，没人会去看设置页那个开关。
+     */
+    weeklyDigestEnabled:
+      row.weeklyDigestEnabled === undefined || row.weeklyDigestEnabled === null
+        ? true
+        : Boolean(row.weeklyDigestEnabled),
+    weeklyDigestSentAt: toIsoOrNull(row.weeklyDigestSentAt),
   };
 }
 
@@ -196,6 +309,8 @@ function toTransfer(row: Record<string, unknown>): TransferRecord {
     completedAt: toIsoOrNull(row.completedAt),
     errorMessage: (row.errorMessage as string | null) ?? null,
     lanMeta: (row.lanMeta as LanMeta | null) ?? null,
+    // 存储快照（无密钥）：NULL = 早期记录，按「当前生效存储」路由
+    storageRef: (row.storageRef as StorageRefSnapshot | null) ?? null,
     firstDownloadedAt: toIsoOrNull(row.firstDownloadedAt),
     downloadCount: Number(row.downloadCount ?? 0),
     degradedAt: toIsoOrNull(row.degradedAt),
@@ -237,6 +352,10 @@ function toTransfer(row: Record<string, unknown>): TransferRecord {
      */
     kind: row.kind === 'text' ? 'text' : 'file',
     text: (row.text as string | null) ?? null,
+    /* ── 配额与归属维度 ── */
+    senderIp: (row.senderIp as string | null) ?? null,
+    orgId: (row.orgId as string | null) ?? null,
+    idempotencyKey: (row.idempotencyKey as string | null) ?? null,
   };
 }
 
@@ -261,7 +380,12 @@ class PrismaUserRepo implements AdminUserRepo {
     return rows.map(toUser);
   }
 
-  async create(input: Omit<UserRecord, 'id' | 'createdAt' | 'disabledAt'>): Promise<UserRecord> {
+  async create(
+    input: Omit<
+      UserRecord,
+      'id' | 'createdAt' | 'disabledAt' | 'canUploadPermanent' | 'weeklyDigestEnabled' | 'weeklyDigestSentAt'
+    >,
+  ): Promise<UserRecord> {
     const row = await this.prisma.user.create({
       data: {
         email: input.email.trim().toLowerCase(),
@@ -362,6 +486,44 @@ class PrismaUserRepo implements AdminUserRepo {
     }
   }
 
+  /* ── 用量周报（C 组）── */
+
+  async setWeeklyDigestEnabled(id: string, enabled: boolean): Promise<UserRecord | null> {
+    try {
+      const row = await this.prisma.user.update({
+        where: { id },
+        data: { weeklyDigestEnabled: enabled },
+      });
+      return toUser(row);
+    } catch {
+      return null;
+    }
+  }
+
+  async listWeeklyDigestTargets(sinceIso: string, limit: number): Promise<UserRecord[]> {
+    const rows = await this.prisma.user.findMany({
+      where: {
+        weeklyDigestEnabled: true,
+        // 停用账号不发：那个邮箱可能已经不属于这个人了
+        disabledAt: null,
+        OR: [{ weeklyDigestSentAt: null }, { weeklyDigestSentAt: { lt: new Date(sinceIso) } }],
+      },
+      // 按创建时间正序：老用户先发。周报是「用得越久越该收到」的东西，
+      // 而限量的分批发送必然有「这一轮没轮到」的情况——那样也该是新人等下一轮。
+      orderBy: { createdAt: 'asc' },
+      take: limit,
+    });
+    return rows.map(toUser);
+  }
+
+  async markWeeklyDigestSent(id: string, atIso: string): Promise<void> {
+    // 单条 UPDATE，不读改写：这一列只是「最近一次发送」，并发下谁后到谁赢
+    await this.prisma.user.updateMany({
+      where: { id },
+      data: { weeklyDigestSentAt: new Date(atIso) },
+    });
+  }
+
   async overview(): Promise<UserOverviewAggregate> {
     const dayAgo = new Date(Date.now() - 24 * 3600_000);
     const [total, disabled, last24h] = await Promise.all([
@@ -446,58 +608,78 @@ class PrismaRefreshTokenRepo implements RefreshTokenRepo {
 class PrismaTransferRepo implements TransferRepo {
   constructor(private readonly prisma: PrismaLike) {}
 
-  async create(
-    record: Omit<
-      TransferRecord,
-      | 'id'
-      | 'createdAt'
-      | 'completedAt'
-      | 'errorMessage'
-      | 'firstDownloadedAt'
-      | 'downloadCount'
-      | 'degradedAt'
-      | 'degradeReason'
-      | 'notifiedAt'
-      | 'extendedCount'
-      | 'retentionHours'
-      | 'permanent'
-      | 'verify'
-    > & { retentionHours?: number | null; permanent?: boolean },
-  ): Promise<TransferRecord> {
-    const row = await this.prisma.transfer.create({
-      data: {
-        code: record.code,
-        senderId: record.senderId,
-        recipientEmail: record.recipientEmail,
-        recipientUserId: record.recipientUserId,
-        mode: record.mode,
-        status: record.status,
-        lanOnly: record.lanOnly ?? false,
-        files: record.files,
-        totalBytes: BigInt(record.totalBytes),
-        transferredBytes: BigInt(record.transferredBytes),
-        counterpartLabel: record.counterpartLabel,
-        expiresAt: record.expiresAt ? new Date(record.expiresAt) : null,
-        lanMeta: (record.lanMeta ?? null) as never,
-        /**
-         * 提取码存哈希、下载上限可空。
-         * 这两列只在创建时写入一次——创建后不允许「事后补一把锁」，
-         * 因为那会让已经发出去的链接突然变成需要验证，对方只会以为坏了。
-         */
-        pinHash: record.pinHash,
-        maxDownloads: record.maxDownloads,
-        // 保留档：null = 永久（只有特权账号能走到这里，见 TransferService.create）
-        retentionHours: record.retentionHours ?? null,
-        permanent: record.permanent ?? false,
-        // A2 / A1：发件备注与定向开关，同样只在建单时定死
-        note: record.note,
-        recipientOnly: record.recipientOnly,
-        // B 组：载荷类型与文本内容。缺省 file（全部存量记录与既有调用点都是文件）
-        kind: record.kind ?? 'file',
-        text: record.text ?? null,
-      },
-    });
-    return toTransfer(row);
+  async create(record: TransferCreateInput): Promise<TransferRecord> {
+    try {
+      const row = await this.prisma.transfer.create({ data: this.toCreateData(record) });
+      return toTransfer(row);
+    } catch (err) {
+      // 幂等键撞唯一约束 = 并发重试：按「同键返回已建记录」的约定处理（与内存实现一致）
+      if (record.idempotencyKey && isIdempotencyConflict(err)) {
+        const existing = await this.findByIdempotencyKey(record.idempotencyKey);
+        if (existing) return existing;
+      }
+      throw err;
+    }
+  }
+
+  /** createWithRelayQuota 事务内的插入同样可能撞幂等键，语义一致 */
+  private async createInsideTx(tx: PrismaLike, record: TransferCreateInput): Promise<TransferRecord> {
+    try {
+      const row = await tx.transfer.create({ data: this.toCreateData(record) });
+      return toTransfer(row);
+    } catch (err) {
+      if (record.idempotencyKey && isIdempotencyConflict(err)) {
+        const row = await tx.transfer.findUnique({ where: { idempotencyKey: record.idempotencyKey } });
+        if (row) return toTransfer(row);
+      }
+      throw err;
+    }
+  }
+
+  /** create 的 data 拼装（create 与 createWithRelayQuota 共用，保证两路字段一致） */
+  private toCreateData(record: TransferCreateInput): Record<string, unknown> {
+    return {
+      code: record.code,
+      senderId: record.senderId,
+      recipientEmail: record.recipientEmail,
+      recipientUserId: record.recipientUserId,
+      mode: record.mode,
+      status: record.status,
+      lanOnly: record.lanOnly ?? false,
+      files: record.files,
+      totalBytes: BigInt(record.totalBytes),
+      transferredBytes: BigInt(record.transferredBytes),
+      counterpartLabel: record.counterpartLabel,
+      expiresAt: record.expiresAt ? new Date(record.expiresAt) : null,
+      lanMeta: (record.lanMeta ?? null) as never,
+      // 建单盖戳：这条传输的分片从此固定在这个存储上（直传为 null）
+      storageRef: (record.storageRef ?? null) as never,
+      /**
+       * 提取码存哈希、下载上限可空。
+       * 这两列只在创建时写入一次——创建后不允许「事后补一把锁」，
+       * 因为那会让已经发出去的链接突然变成需要验证，对方只会以为坏了。
+       */
+      pinHash: record.pinHash,
+      maxDownloads: record.maxDownloads,
+      // 保留档：null = 永久（只有特权账号能走到这里，见 TransferService.create）
+      retentionHours: record.retentionHours ?? null,
+      permanent: record.permanent ?? false,
+      // A2 / A1：发件备注与定向开关，同样只在建单时定死
+      note: record.note,
+      recipientOnly: record.recipientOnly,
+      // B 组：载荷类型与文本内容。缺省 file（全部存量记录与既有调用点都是文件）
+      kind: record.kind ?? 'file',
+      text: record.text ?? null,
+      // 配额与归属维度
+      senderIp: record.senderIp ?? null,
+      orgId: record.orgId ?? null,
+      idempotencyKey: record.idempotencyKey ?? null,
+    };
+  }
+
+  async findByIdempotencyKey(key: string): Promise<TransferRecord | null> {
+    const row = await this.prisma.transfer.findUnique({ where: { idempotencyKey: key } });
+    return row ? toTransfer(row) : null;
   }
 
   async findById(id: string): Promise<TransferRecord | null> {
@@ -534,6 +716,8 @@ class PrismaTransferRepo implements TransferRepo {
     if (patch.errorMessage !== undefined) data.errorMessage = patch.errorMessage;
     if (patch.lanOnly !== undefined) data.lanOnly = patch.lanOnly;
     if (patch.lanMeta !== undefined) data.lanMeta = patch.lanMeta as never;
+    // 降级为中转时盖存储戳（建单时是直传，没有这个维度）
+    if (patch.storageRef !== undefined) data.storageRef = patch.storageRef as never;
     if (patch.expiresAt !== undefined) {
       data.expiresAt = patch.expiresAt ? new Date(patch.expiresAt) : null;
     }
@@ -597,6 +781,147 @@ class PrismaTransferRepo implements TransferRepo {
     })) as { _sum?: { totalBytes?: unknown } };
 
     return Number(result._sum?.totalBytes ?? 0);
+  }
+
+  /**
+   * 原子建单（带中转配额守卫）。
+   *
+   * 并发正确性全靠这一段：两条「查额度再插入」的请求若不做临界区，
+   * 都会在对方提交前读到旧的占用值，然后双双通过检查、双双插入——
+   * 配额瞬间被突破两倍。事务内按维度键取 **pg_advisory_xact_lock**，
+   * 同一账号 / 同一 IP / 同一组织的建单严格串行；不同键之间互不阻塞。
+   *
+   * 锁必须按 key 排序获取，否则两个相反顺序的持锁者会互相等待（死锁）。
+   */
+  async createWithRelayQuota(
+    record: TransferCreateInput,
+    checks: RelayQuotaCheck[],
+  ): Promise<CreateTransferWithQuotaResult> {
+    // 只锁真正启用的维度；空列表等价于普通 create（但仍走事务以共享同一段代码）
+    const active = checks
+      .filter((c) => c.limitBytes > 0)
+      .sort((a, b) => (a.dimension + a.key).localeCompare(b.dimension + b.key));
+
+    return this.prisma.$transaction(async (tx) => {
+      for (const check of active) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${check.dimension}:${check.key}`}))`;
+      }
+
+      // 事务内取一次时刻：所有维度的聚合共享同一快照语义
+      const now = new Date();
+      const dayStart = new Date(now);
+      dayStart.setUTCHours(0, 0, 0, 0);
+
+      for (const check of active) {
+        const where: Record<string, unknown> = {
+          mode: 'relay',
+          status: { notIn: ['expired', 'canceled', 'failed'] },
+        };
+        if (check.dimension === 'user') {
+          where.senderId = check.key;
+          // 与 sumRelayBytesForUser 同口径：在途占用，永久记录照样计入
+          where.OR = [{ expiresAt: { gt: now } }, { expiresAt: null }];
+        } else if (check.dimension === 'org') {
+          where.orgId = check.key;
+          where.OR = [{ expiresAt: { gt: now } }, { expiresAt: null }];
+        } else {
+          // IP 日额度：按「今天发过多少」计，不随过期释放
+          where.senderIp = check.key;
+          where.createdAt = { gte: dayStart };
+        }
+
+        const result = (await tx.transfer.aggregate({
+          where,
+          _sum: { totalBytes: true },
+        })) as { _sum?: { totalBytes?: unknown } };
+        const used = Number(result._sum?.totalBytes ?? 0);
+
+        if (used + check.incomingBytes > check.limitBytes) {
+          return {
+            ok: false as const,
+            dimension: check.dimension,
+            used,
+            limit: check.limitBytes,
+          };
+        }
+      }
+
+      const row = await this.createInsideTx(tx, record);
+      return { ok: true as const, record: row };
+    });
+  }
+
+  /**
+   * 乐观并发更新（compare-and-set）。
+   *
+   * 用 updateMany 把期望旧值放进 WHERE：数据库在行锁下重新核对条件，
+   * 基于过期快照的写入会直接 count=0 失败——这正是「续约只能续一次」
+   * 「绑定不被后来者顶掉」要的保证。
+   */
+  async conditionalUpdate(
+    id: string,
+    expect: Partial<
+      Pick<TransferRecord, 'extendedCount' | 'expiresAt' | 'recipientUserId' | 'status'>
+    >,
+    patch: Partial<TransferRecord>,
+  ): Promise<TransferRecord | null> {
+    const where: Record<string, unknown> = { id };
+    if (expect.extendedCount !== undefined) where.extendedCount = expect.extendedCount;
+    if (expect.status !== undefined) where.status = expect.status;
+    if (expect.recipientUserId !== undefined) where.recipientUserId = expect.recipientUserId;
+    if (expect.expiresAt !== undefined) {
+      where.expiresAt = expect.expiresAt ? new Date(expect.expiresAt) : null;
+    }
+
+    const data: Record<string, unknown> = {};
+    if (patch.status !== undefined) data.status = patch.status;
+    if (patch.recipientUserId !== undefined) data.recipientUserId = patch.recipientUserId;
+    if (patch.counterpartLabel !== undefined) data.counterpartLabel = patch.counterpartLabel;
+    if (patch.expiresAt !== undefined) {
+      data.expiresAt = patch.expiresAt ? new Date(patch.expiresAt) : null;
+    }
+    if (patch.extendedCount !== undefined) data.extendedCount = patch.extendedCount;
+    if (patch.notifiedAt !== undefined) {
+      data.notifiedAt = patch.notifiedAt ? new Date(patch.notifiedAt) : null;
+    }
+
+    const { count } = await this.prisma.transfer.updateMany({ where, data });
+    if (count === 0) return null;
+    return this.findById(id);
+  }
+
+  async sumRelayBytesForUsers(userIds: string[], nowIsoStr: string): Promise<Record<string, number>> {
+    if (userIds.length === 0) return {};
+    const now = new Date(nowIsoStr);
+    const rows = (await this.prisma.transfer.groupBy({
+      by: ['senderId'],
+      where: {
+        senderId: { in: userIds },
+        mode: 'relay',
+        status: { notIn: ['expired', 'canceled', 'failed'] },
+        OR: [{ expiresAt: { gt: now } }, { expiresAt: null }],
+      },
+      _sum: { totalBytes: true },
+    })) as Array<{ senderId: string; _sum?: { totalBytes?: unknown } }>;
+
+    const out: Record<string, number> = {};
+    for (const id of userIds) out[id] = 0;
+    for (const row of rows) out[String(row.senderId)] = Number(row._sum?.totalBytes ?? 0);
+    return out;
+  }
+
+  async countForSenders(userIds: string[]): Promise<Record<string, number>> {
+    if (userIds.length === 0) return {};
+    const rows = (await this.prisma.transfer.groupBy({
+      by: ['senderId'],
+      where: { senderId: { in: userIds } },
+      _count: { _all: true },
+    })) as Array<{ senderId: string; _count?: { _all?: number } }>;
+
+    const out: Record<string, number> = {};
+    for (const id of userIds) out[id] = 0;
+    for (const row of rows) out[String(row.senderId)] = Number(row._count?._all ?? 0);
+    return out;
   }
 
   async search(query: TransferListQuery, _nowIso: string): Promise<TransferRepoPage> {
@@ -764,6 +1089,35 @@ class PrismaTransferRepo implements TransferRepo {
     return this.prisma.transfer.count({ where: { senderId: userId } });
   }
 
+  /**
+   * 指标快照：状态计数 + 当前中转占用。
+   *
+   * 与 overview() 的区别只有「少算了什么」，代价差一个量级：
+   * overview 还做漏斗、Top 账号、7 天切桶（十几条查询）。
+   * 这个方法是给每分钟跑一次的巡检用的，只要两个数。
+   */
+  async metricsSnapshot(nowIsoStr: string): Promise<TransferMetricsSnapshot> {
+    const now = new Date(nowIsoStr);
+    const holdingWhere = {
+      mode: 'relay',
+      status: { notIn: ['expired', 'canceled', 'failed'] },
+      // 与 overview / topRelayUsers 同一口径：永久记录同样占磁盘
+      OR: [{ expiresAt: { gt: now } }, { expiresAt: null }],
+    };
+
+    const [statusRows, relayInUse] = await Promise.all([
+      this.prisma.transfer.groupBy({ by: ['status'], where: {}, _count: { _all: true } }),
+      this.prisma.transfer.aggregate({ where: holdingWhere, _sum: { totalBytes: true } }),
+    ]);
+
+    const byStatus = emptyStatusCount();
+    for (const row of statusRows as Array<{ status: TransferStatus; _count?: { _all?: number } }>) {
+      byStatus[row.status] = Number(row._count?._all ?? 0);
+    }
+
+    return { byStatus, relayInUse: sumOf(relayInUse, 'totalBytes') };
+  }
+
   async recentForSender(userId: string, limit: number): Promise<TransferRecord[]> {
     const rows = await this.prisma.transfer.findMany({
       where: { senderId: userId },
@@ -802,44 +1156,48 @@ class PrismaTransferRepo implements TransferRepo {
   /**
    * 写入一侧的校验结果（A4）。
    *
-   * 读改写合并，而不是直接覆盖整列：发送方与接收方是两个独立请求，
-   * 后到的那个通常只有自己那一半信息。整份覆盖会让「两侧摘要都齐了」
-   * 这件事永远凑不齐——最后到的那个请求把先到的一侧抹掉。
+   * 合并必须**在数据库里**完成，而不是「读出来在 JS 里合并再写回」：
+   * 发送方与接收方是两个独立请求，两段读改写交错时后写者会把先写的一侧抹掉
+   * ——「两侧摘要都齐了」这件事在并发下永远凑不齐。
+   * jsonb_set 只替换本侧的键，另一侧在 UPDATE 内部原样保留（单条语句原子生效）。
    */
   async setVerifySide(
     id: string,
     side: 'sender' | 'receiver',
     patch: { side: TransferVerifySummary['sender']; mismatches?: TransferVerifySummary['mismatches'] },
   ): Promise<TransferRecord | null> {
-    const current = await this.prisma.transfer.findUnique({ where: { id } });
-    if (!current) return null;
+    const sideJson = JSON.stringify(patch.side ?? null);
 
-    const prev = (current.verify as TransferVerifySummary | null) ?? {
-      sender: null,
-      receiver: null,
-      mismatches: [],
-    };
-
-    const next: TransferVerifySummary = {
-      sender: side === 'sender' ? patch.side : prev.sender,
-      receiver: side === 'receiver' ? patch.side : prev.receiver,
-      /*
-       * 不一致明细跟着「谁给出的结论」走：只有发送方能判定 mismatch
-       * （它要拿到接收方的摘要才能比），接收方那边根本没有这个信息。
-       * 所以 mismatches 由 sender 侧写入，receiver 侧写入时保留原值。
-       */
-      mismatches: patch.mismatches ?? prev.mismatches ?? [],
-    };
-
-    try {
-      const row = await this.prisma.transfer.update({
-        where: { id },
-        data: { verify: next as never },
-      });
-      return toTransfer(row);
-    } catch {
-      return null;
+    /*
+     * 不一致明细跟着「谁给出的结论」走：只有发送方能判定 mismatch。
+     * 发送方带明细时一并写入；否则单条 UPDATE 只动本侧键，另一侧与明细原样保留。
+     * 基底是字面 SQL 常量（保证 verify 为 NULL 时仍是完整三键形状，与内存实现一致）。
+     */
+    if (side === 'sender' && patch.mismatches) {
+      const mismatchesJson = JSON.stringify(patch.mismatches);
+      await this.prisma.$executeRaw`
+        UPDATE transfers
+        SET verify = jsonb_set(
+              jsonb_set(
+                COALESCE(verify, '{"sender":null,"receiver":null,"mismatches":[]}'::jsonb),
+                ARRAY['sender']::text[], ${sideJson}::jsonb, true
+              ),
+              ARRAY['mismatches']::text[], ${mismatchesJson}::jsonb, true
+            )
+        WHERE id = ${id}
+      `;
+    } else {
+      await this.prisma.$executeRaw`
+        UPDATE transfers
+        SET verify = jsonb_set(
+              COALESCE(verify, '{"sender":null,"receiver":null,"mismatches":[]}'::jsonb),
+              ARRAY[${side}]::text[], ${sideJson}::jsonb, true
+            )
+        WHERE id = ${id}
+      `;
     }
+
+    return this.findById(id);
   }
 
   /**
@@ -989,6 +1347,92 @@ class PrismaTransferRepo implements TransferRepo {
    * 按 `created_at` 切桶而不是 `expires_at`：成本发生在「占用被创建」的那一刻，
    * 按过期日看会得到一条滞后 6 小时的曲线，判断不了今天到底涨了多少。
    */
+  /**
+   * 单个账号在窗口 [from, to) 内的用量（C 组：周报）。
+   *
+   * 全部下推成聚合 SQL：
+   * 周报要遍历每个订阅者，如果改成「按 senderId 取全部记录再在进程里算」，
+   * 一个重度用户的周报就会把他几百条历史读进内存，而这里只需要六个数。
+   *
+   * 窗口左闭右开：闭区间会让相邻两周重叠一条记录，于是
+   * 「本周 12 条、上周 12 条」而总数只有 20 条——同一封信里数字互相矛盾。
+   */
+  async usageForSender(
+    senderId: string,
+    fromIso: string,
+    toIso: string,
+  ): Promise<UserUsageAggregate> {
+    const from = new Date(fromIso);
+    const to = new Date(toIso);
+
+    const [agg] = await this.prisma.$queryRaw<
+      Array<{
+        created: number;
+        completed: number;
+        failed: number;
+        relay_bytes: bigint | number | null;
+        direct_bytes: bigint | number | null;
+        picked_up: number;
+      }>
+    >`
+      SELECT
+        count(*)::int AS created,
+        count(*) FILTER (WHERE status = 'completed')::int AS completed,
+        count(*) FILTER (WHERE status = 'failed')::int AS failed,
+        COALESCE(sum(total_bytes) FILTER (WHERE mode = 'relay'), 0) AS relay_bytes,
+        COALESCE(sum(total_bytes) FILTER (WHERE mode = 'lan'), 0) AS direct_bytes,
+        count(*) FILTER (WHERE status = 'completed' AND first_downloaded_at IS NOT NULL)::int AS picked_up
+      FROM transfers
+      WHERE sender_id = ${senderId}
+        AND created_at >= ${from}
+        AND created_at < ${to}
+    `;
+
+    /*
+     * 收件人分布。
+     *
+     * 只统计填了邮箱的：文本快传与临时链接本来就没有收件人，
+     * 把它们算进去会得到一个「你最常投给（空）」的荒谬结论。
+     * 按 lower(email) 分组：同一地址大小写不同不该算两个人。
+     */
+    const recipients = await this.prisma.$queryRaw<
+      Array<{ email: string; count: bigint | number }>
+    >`
+      SELECT lower(recipient_email) AS email, count(*)::int AS count
+      FROM transfers
+      WHERE sender_id = ${senderId}
+        AND created_at >= ${from}
+        AND created_at < ${to}
+        AND recipient_email IS NOT NULL
+        AND recipient_email <> ''
+      GROUP BY 1
+      ORDER BY 2 DESC, 1 ASC
+      LIMIT 3
+    `;
+
+    const completed = Number(agg?.completed ?? 0);
+
+    return {
+      created: Number(agg?.created ?? 0),
+      completed,
+      failed: Number(agg?.failed ?? 0),
+      relayBytes: Number(agg?.relay_bytes ?? 0),
+      directBytes: Number(agg?.direct_bytes ?? 0),
+      /*
+       * 取件率的分母只算「本周完成的」。
+       *
+       * 把失败的也放进分母，等于用「传递失败」去拉低「对方没取」这个指标——
+       * 两件事的改进方向完全不同（一个修网络，一个催收件人）。
+       */
+      completedForPickup: completed,
+      pickedUp: Number(agg?.picked_up ?? 0),
+      topRecipients: recipients.map((r) => ({
+        email: String(r.email),
+        count: Number(r.count),
+      })),
+    };
+  }
+
   async cost(nowIsoStr: string, userWarnBytes: number): Promise<CostAggregate> {
     const now = new Date(nowIsoStr);
     const weekAgo = new Date(now.getTime() - 6 * 24 * 3600_000);
@@ -1426,6 +1870,79 @@ class PrismaSettingsRepo implements SettingsRepo {
   }
 }
 
+/* ─────────────── 中转存储的后台配置 ─────────────── */
+
+const STORAGE_SETTINGS_ID = 'singleton';
+
+function toStorageSetting(row: Record<string, unknown>): StorageSettingRecord {
+  return {
+    driver: row.driver === 's3' ? 's3' : 'local',
+    provider: (row.provider as StorageSettingRecord['provider']) ?? null,
+    endpoint: (row.endpoint as string | null) ?? null,
+    bucket: (row.bucket as string | null) ?? null,
+    region: (row.region as string | null) ?? null,
+    accessKey: (row.accessKey as string | null) ?? null,
+    secretKey: (row.secretKey as string | null) ?? null,
+    forcePathStyle:
+      row.forcePathStyle === null || row.forcePathStyle === undefined
+        ? null
+        : Boolean(row.forcePathStyle),
+    updatedAt: toIso(row.updatedAt),
+    updatedBy: (row.updatedBy as string | null) ?? null,
+  };
+}
+
+class PrismaStorageSettingRepo implements StorageSettingRepo {
+  constructor(private readonly prisma: PrismaLike) {}
+
+  async load(): Promise<StorageSettingRecord | null> {
+    const row = await this.prisma.storageSetting.findUnique({ where: { id: STORAGE_SETTINGS_ID } });
+    return row ? toStorageSetting(row) : null;
+  }
+
+  async save(next: StorageSettingRecord): Promise<StorageSettingRecord> {
+    const row = await this.prisma.storageSetting.upsert({
+      where: { id: STORAGE_SETTINGS_ID },
+      create: {
+        id: STORAGE_SETTINGS_ID,
+        driver: next.driver,
+        provider: next.provider,
+        endpoint: next.endpoint,
+        bucket: next.bucket,
+        region: next.region,
+        accessKey: next.accessKey,
+        secretKey: next.secretKey,
+        forcePathStyle: next.forcePathStyle,
+        updatedAt: new Date(next.updatedAt),
+        updatedBy: next.updatedBy,
+      },
+      update: {
+        driver: next.driver,
+        provider: next.provider,
+        endpoint: next.endpoint,
+        bucket: next.bucket,
+        region: next.region,
+        accessKey: next.accessKey,
+        secretKey: next.secretKey,
+        forcePathStyle: next.forcePathStyle,
+        updatedAt: new Date(next.updatedAt),
+        updatedBy: next.updatedBy,
+      },
+    });
+    return toStorageSetting(row);
+  }
+
+  async remove(): Promise<boolean> {
+    try {
+      await this.prisma.storageSetting.delete({ where: { id: STORAGE_SETTINGS_ID } });
+      return true;
+    } catch {
+      // 记录本来就不存在：目标状态（跟随部署配置）已经达成
+      return false;
+    }
+  }
+}
+
 /* ─────────────── 首页公告 / 广告位 ─────────────── */
 
 const BANNER_SLOTS: ReadonlySet<string> = new Set(['notice', 'promo']);
@@ -1821,6 +2338,545 @@ class PrismaPresenceRepo implements PresenceRepo {
   }
 }
 
+/* ─────────────── Web Push 订阅 ─────────────── */
+
+function toPushSubscription(row: Record<string, unknown>): PushSubscriptionRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.userId),
+    endpoint: String(row.endpoint),
+    p256dh: String(row.p256dh ?? ''),
+    auth: String(row.auth ?? ''),
+    deviceLabel: String(row.deviceLabel ?? ''),
+    createdAt: toIso(row.createdAt),
+  };
+}
+
+class PrismaPushSubscriptionRepo implements PushSubscriptionRepo {
+  constructor(private readonly prisma: PrismaLike) {}
+
+  async upsert(input: {
+    userId: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    deviceLabel: string;
+  }): Promise<PushSubscriptionRecord> {
+    // endpoint 是唯一键：重订阅覆盖密钥与设备标签
+    const row = await this.prisma.pushSubscription.upsert({
+      where: { endpoint: input.endpoint },
+      create: {
+        userId: input.userId,
+        endpoint: input.endpoint,
+        p256dh: input.p256dh,
+        auth: input.auth,
+        deviceLabel: input.deviceLabel,
+      },
+      update: {
+        userId: input.userId,
+        p256dh: input.p256dh,
+        auth: input.auth,
+        deviceLabel: input.deviceLabel,
+      },
+    });
+    return toPushSubscription(row);
+  }
+
+  async listByUser(userId: string): Promise<PushSubscriptionRecord[]> {
+    const rows = await this.prisma.pushSubscription.findMany({ where: { userId } });
+    return rows.map(toPushSubscription);
+  }
+
+  async remove(userId: string, endpoint: string): Promise<boolean> {
+    // where 同时带 userId + endpoint：越权退订删不到别人的设备
+    const res = await this.prisma.pushSubscription.deleteMany({
+      where: { userId, endpoint },
+    });
+    return res.count > 0;
+  }
+
+  async removeByEndpoint(endpoint: string): Promise<boolean> {
+    const res = await this.prisma.pushSubscription.deleteMany({ where: { endpoint } });
+    return res.count > 0;
+  }
+}
+
+/* ─────────────── 审计日志外送（C 组：webhook）─────────────── */
+
+/** 逗号分隔的事件类型 → AuditEventType[]。未知值丢弃（与 parseScopes 同一口径） */
+function parseEventTypes(raw: unknown): AuditEventType[] {
+  const text = typeof raw === 'string' ? raw : '';
+  const known = AuditEventType.options as readonly string[];
+  return text
+    .split(',')
+    .map((x) => x.trim())
+    .filter((x): x is AuditEventType => known.includes(x));
+}
+
+function toAuditWebhook(row: Record<string, unknown>): AuditWebhookRecord {
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    url: String(row.url ?? ''),
+    events: parseEventTypes(row.events),
+    enabled: Boolean(row.enabled ?? true),
+    // 明文密钥：只允许投递器用，任何管理端 DTO 都不得包含它
+    secret: String(row.secret ?? ''),
+    secretHint: String(row.secretHint ?? ''),
+    lastDeliveryAt: toIsoOrNull(row.lastDeliveryAt),
+    lastDeliveryOk: row.lastDeliveryOk === null || row.lastDeliveryOk === undefined
+      ? null
+      : Boolean(row.lastDeliveryOk),
+    lastDeliveryError: (row.lastDeliveryError as string | null) ?? null,
+    createdAt: toIso(row.createdAt),
+    createdBy: (row.createdBy as string | null) ?? null,
+  };
+}
+
+function toAuditDelivery(row: Record<string, unknown>): AuditDeliveryRecord {
+  const status = String(row.status ?? 'pending');
+  return {
+    id: String(row.id),
+    webhookId: String(row.webhookId),
+    eventId: String(row.eventId),
+    eventType: String(row.eventType) as AuditEventType,
+    payload: (row.payload as Record<string, unknown> | null) ?? {},
+    status:
+      status === 'delivered' || status === 'failed' || status === 'dead' ? status : 'pending',
+    attempts: Number(row.attempts ?? 0),
+    nextAttemptAt: toIso(row.nextAttemptAt),
+    responseStatus: row.responseStatus === null || row.responseStatus === undefined
+      ? null
+      : Number(row.responseStatus),
+    error: (row.error as string | null) ?? null,
+    createdAt: toIso(row.createdAt),
+    lastAttemptAt: toIsoOrNull(row.lastAttemptAt),
+  };
+}
+
+class PrismaAuditWebhookRepo implements AuditWebhookRepo {
+  constructor(private readonly prisma: PrismaLike) {}
+
+  async create(
+    input: Omit<
+      AuditWebhookRecord,
+      'id' | 'createdAt' | 'lastDeliveryAt' | 'lastDeliveryOk' | 'lastDeliveryError'
+    >,
+  ): Promise<AuditWebhookRecord> {
+    const row = await this.prisma.auditWebhook.create({
+      data: {
+        name: input.name,
+        url: input.url,
+        events: input.events.join(','),
+        enabled: input.enabled,
+        secret: input.secret,
+        secretHint: input.secretHint,
+        createdBy: input.createdBy,
+      },
+    });
+    return toAuditWebhook(row);
+  }
+
+  async findById(id: string): Promise<AuditWebhookRecord | null> {
+    const row = await this.prisma.auditWebhook.findUnique({ where: { id } });
+    return row ? toAuditWebhook(row) : null;
+  }
+
+  async list(): Promise<AuditWebhookRecord[]> {
+    const rows = await this.prisma.auditWebhook.findMany({
+      orderBy: { createdAt: 'desc' },
+    });
+    return rows.map(toAuditWebhook);
+  }
+
+  async listEnabledForEvent(eventType: AuditEventType): Promise<AuditWebhookRecord[]> {
+    const rows = await this.prisma.auditWebhook.findMany({ where: { enabled: true } });
+    /*
+     * 订阅过滤在进程里做，因为 events 是逗号分隔字符串。
+     *
+     * 为什么不在 SQL 里 LIKE：`events LIKE '%transfer.created%'` 会误命中
+     * `transfer.createdX`；更麻烦的是它还会命中 `transfer.created` 是
+     * 另一个值的一部分这类情况。webhook 数量是个位数，进程里精确匹配更可靠。
+     */
+    return rows.map(toAuditWebhook).filter((w) => w.events.includes(eventType));
+  }
+
+  async update(
+    id: string,
+    patch: Partial<
+      Pick<AuditWebhookRecord, 'name' | 'url' | 'events' | 'enabled' | 'secret' | 'secretHint'>
+    >,
+  ): Promise<AuditWebhookRecord | null> {
+    const data: Record<string, unknown> = {};
+    if (patch.name !== undefined) data.name = patch.name;
+    if (patch.url !== undefined) data.url = patch.url;
+    if (patch.events !== undefined) data.events = patch.events.join(',');
+    if (patch.enabled !== undefined) data.enabled = patch.enabled;
+    if (patch.secret !== undefined) data.secret = patch.secret;
+    if (patch.secretHint !== undefined) data.secretHint = patch.secretHint;
+
+    try {
+      const row = await this.prisma.auditWebhook.update({ where: { id }, data });
+      return toAuditWebhook(row);
+    } catch {
+      return null;
+    }
+  }
+
+  async delete(id: string): Promise<boolean> {
+    try {
+      await this.prisma.auditWebhook.delete({ where: { id } });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async recordDeliveryOutcome(
+    id: string,
+    atIso: string,
+    ok: boolean,
+    error: string | null,
+  ): Promise<void> {
+    // 成功时把上一条错误清掉：留着它会让后台一直显示「上次失败」，
+    // 而那条失败早已被后面的成功覆盖
+    await this.prisma.auditWebhook.updateMany({
+      where: { id },
+      data: {
+        lastDeliveryAt: new Date(atIso),
+        lastDeliveryOk: ok,
+        lastDeliveryError: ok ? null : error,
+      },
+    });
+  }
+}
+
+class PrismaAuditDeliveryRepo implements AuditDeliveryRepo {
+  constructor(private readonly prisma: PrismaLike) {}
+
+  async enqueue(input: {
+    webhookId: string;
+    eventId: string;
+    eventType: AuditEventType;
+    payload: Record<string, unknown>;
+  }): Promise<AuditDeliveryRecord | null> {
+    /*
+     * 幂等：同一 (webhookId, eventId) 只入队一次。
+     *
+     * 先查后插在这里是安全的：eventId 由服务端生成且一次事件只生成一个，
+     * 重复调用来自「业务重试」而不是高并发抢同一事件。
+     * 真正的并发防线是「一个事件一份快照」，不需要数据库唯一约束兜底。
+     */
+    const existing = await this.prisma.auditDelivery.findFirst({
+      where: { webhookId: input.webhookId, eventId: input.eventId },
+    });
+    if (existing) return null;
+
+    const row = await this.prisma.auditDelivery.create({
+      data: {
+        webhookId: input.webhookId,
+        eventId: input.eventId,
+        eventType: input.eventType,
+        payload: input.payload,
+      },
+    });
+    return toAuditDelivery(row);
+  }
+
+  async due(nowIsoStr: string, limit: number): Promise<AuditDeliveryRecord[]> {
+    const rows = await this.prisma.auditDelivery.findMany({
+      where: { status: 'pending', nextAttemptAt: { lte: new Date(nowIsoStr) } },
+      orderBy: { nextAttemptAt: 'asc' },
+      take: limit,
+    });
+    return rows.map(toAuditDelivery);
+  }
+
+  async markAttempt(
+    id: string,
+    patch: {
+      status: AuditDeliveryRecord['status'];
+      attempts: number;
+      nextAttemptAt: string;
+      responseStatus: number | null;
+      error: string | null;
+      atIso: string;
+    },
+  ): Promise<void> {
+    await this.prisma.auditDelivery.updateMany({
+      where: { id },
+      data: {
+        status: patch.status,
+        attempts: patch.attempts,
+        nextAttemptAt: new Date(patch.nextAttemptAt),
+        responseStatus: patch.responseStatus,
+        error: patch.error,
+        lastAttemptAt: new Date(patch.atIso),
+      },
+    });
+  }
+
+  async page(input: {
+    webhookId: string | null;
+    page: number;
+    pageSize: number;
+  }): Promise<AuditDeliveryPage> {
+    const where: Record<string, unknown> = {};
+    if (input.webhookId) where.webhookId = input.webhookId;
+
+    // count 与 findMany 用同一份 where，保证 total 与当页内容一致
+    const [total, rows] = await Promise.all([
+      this.prisma.auditDelivery.count({ where }),
+      this.prisma.auditDelivery.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (input.page - 1) * input.pageSize,
+        take: input.pageSize,
+      }),
+    ]);
+    return { rows: rows.map(toAuditDelivery), total };
+  }
+
+  async requeue(id: string, nowIsoStr: string): Promise<AuditDeliveryRecord | null> {
+    /*
+     * 手动重投把 attempts 归零。
+     *
+     * 人工点「重投」的语义是「环境已经修好了，当作一次新尝试」。
+     * 保留计数会让它一上来就贴着 AUDIT_MAX_ATTEMPTS，一次网络抖动就进死信——
+     * 于是运维点了一次按钮却什么都没发生。
+     */
+    await this.prisma.auditDelivery.updateMany({
+      where: { id },
+      data: {
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: new Date(nowIsoStr),
+        error: null,
+        responseStatus: null,
+      },
+    });
+    const row = await this.prisma.auditDelivery.findUnique({ where: { id } });
+    return row ? toAuditDelivery(row) : null;
+  }
+
+  /**
+   * outbox 水位。
+   *
+   * 三条 count 合成一次 Promise.all；最老一条用 orderBy + take 1 取，
+   * 而不是把 pending 全捞出来再算 min——积压越多越慢的写法在这里最致命。
+   */
+  async stats(nowIsoStr: string): Promise<AuditOutboxStats> {
+    const [pending, dead, delivered, oldest] = await Promise.all([
+      this.prisma.auditDelivery.count({ where: { status: 'pending' } }),
+      this.prisma.auditDelivery.count({ where: { status: 'dead' } }),
+      this.prisma.auditDelivery.count({ where: { status: 'delivered' } }),
+      this.prisma.auditDelivery.findFirst({
+        where: { status: 'pending' },
+        orderBy: { createdAt: 'asc' },
+        select: { createdAt: true },
+      }),
+    ]);
+
+    const now = new Date(nowIsoStr).getTime();
+    // 走 toIso：Prisma 可能给 Date，也可能在少数适配器下给字符串
+    const oldestAt = oldest ? new Date(toIso(oldest.createdAt)).getTime() : null;
+
+    return {
+      pending,
+      dead,
+      delivered,
+      oldestPendingAgeMs: oldestAt === null ? null : Math.max(0, now - oldestAt),
+    };
+  }
+}
+
+/* ── 本地持久化审计事件（NEW-3）── */
+
+function toAuditEvent(row: Record<string, unknown>): AuditEventRecord {
+  return {
+    id: String(row.id),
+    eventType: String(row.eventType),
+    payload: (row.payload as Record<string, unknown>) ?? {},
+    createdAt: toIso(row.createdAt),
+  };
+}
+
+class PrismaAuditEventRepo implements AuditEventRepo {
+  constructor(private readonly prisma: PrismaLike) {}
+
+  async append(input: {
+    eventId: string;
+    eventType: string;
+    payload: Record<string, unknown>;
+  }): Promise<void> {
+    // eventId 是主键：重复 append 走 catch 静默跳过（emit 重试语义），避免先查后插的往返
+    try {
+      await this.prisma.auditEvent.create({
+        data: { id: input.eventId, eventType: input.eventType, payload: input.payload as never },
+      });
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'P2002') return;
+      throw err;
+    }
+  }
+
+  async page(input: {
+    eventType: string | null;
+    page: number;
+    pageSize: number;
+  }): Promise<{ rows: AuditEventRecord[]; total: number }> {
+    const where: Record<string, unknown> = {};
+    if (input.eventType) where.eventType = input.eventType;
+
+    const [total, rows] = await Promise.all([
+      this.prisma.auditEvent.count({ where }),
+      this.prisma.auditEvent.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (input.page - 1) * input.pageSize,
+        take: input.pageSize,
+      }),
+    ]);
+    return { rows: rows.map(toAuditEvent), total };
+  }
+
+  async purgeOld(beforeIso: string): Promise<number> {
+    const { count } = await this.prisma.auditEvent.deleteMany({
+      where: { createdAt: { lt: new Date(beforeIso) } },
+    });
+    return count;
+  }
+}
+
+/* ── 组织空间（NEW-6）── */
+
+function toOrganization(row: Record<string, unknown>): OrganizationRecord {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    slug: String(row.slug),
+    maxRelayBytes:
+      row.maxRelayBytes === null || row.maxRelayBytes === undefined
+        ? null
+        : Number(row.maxRelayBytes),
+    createdAt: toIso(row.createdAt),
+    createdBy: (row.createdBy as string | null) ?? null,
+  };
+}
+
+function toOrgMember(row: Record<string, unknown>): OrgMemberRecord {
+  return {
+    id: String(row.id),
+    orgId: String(row.orgId),
+    userId: String(row.userId),
+    role: row.role === 'owner' ? 'owner' : 'member',
+    createdAt: toIso(row.createdAt),
+  };
+}
+
+class PrismaOrgRepo implements OrgRepo {
+  constructor(private readonly prisma: PrismaLike) {}
+
+  async create(input: {
+    name: string;
+    slug: string;
+    maxRelayBytes: number | null;
+    createdBy: string;
+  }): Promise<OrganizationRecord> {
+    /* 建组织 + owner 成员关系在同一事务里：只成功一半的组织（无主空间）比全失败更糟 */
+    return this.prisma.$transaction(async (tx) => {
+      const row = await tx.organization.create({
+        data: {
+          name: input.name,
+          slug: input.slug,
+          maxRelayBytes: input.maxRelayBytes === null ? null : BigInt(input.maxRelayBytes),
+          createdBy: input.createdBy,
+        },
+      });
+      await tx.organizationMember.create({
+        data: { orgId: String(row.id), userId: input.createdBy, role: 'owner' },
+      });
+      return toOrganization(row);
+    });
+  }
+
+  async findById(id: string): Promise<OrganizationRecord | null> {
+    const row = await this.prisma.organization.findUnique({ where: { id } });
+    return row ? toOrganization(row) : null;
+  }
+
+  async findBySlug(slug: string): Promise<OrganizationRecord | null> {
+    const row = await this.prisma.organization.findUnique({ where: { slug } });
+    return row ? toOrganization(row) : null;
+  }
+
+  async listForUser(userId: string): Promise<Array<{ org: OrganizationRecord; role: string }>> {
+    const rows = (await this.prisma.organizationMember.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'asc' },
+    })) as Array<Record<string, unknown>>;
+    // member 行不带组织本体：逐条取（一个人的组织数是个位数，不必为它写 join）
+    const out: Array<{ org: OrganizationRecord; role: string }> = [];
+    for (const m of rows) {
+      const org = await this.prisma.organization.findUnique({ where: { id: String(m.orgId) } });
+      if (org) out.push({ org: toOrganization(org), role: m.role === 'owner' ? 'owner' : 'member' });
+    }
+    return out;
+  }
+
+  async list(): Promise<OrganizationRecord[]> {
+    const rows = await this.prisma.organization.findMany({ orderBy: { createdAt: 'asc' } });
+    return rows.map(toOrganization);
+  }
+
+  async listMembers(orgId: string): Promise<OrgMemberRecord[]> {
+    const rows = await this.prisma.organizationMember.findMany({
+      where: { orgId },
+      orderBy: { createdAt: 'asc' },
+    });
+    return rows.map(toOrgMember);
+  }
+
+  async addMember(
+    orgId: string,
+    userId: string,
+    role: 'owner' | 'member',
+  ): Promise<OrgMemberRecord> {
+    /* 幂等：唯一约束 (orgId, userId) 命中已有关系时返回它，不覆盖角色 */
+    const existing = await this.prisma.organizationMember.findUnique({
+      where: { orgId_userId: { orgId, userId } },
+    });
+    if (existing) return toOrgMember(existing);
+    const row = await this.prisma.organizationMember.create({
+      data: { orgId, userId, role },
+    });
+    return toOrgMember(row);
+  }
+
+  async removeMember(orgId: string, userId: string): Promise<boolean> {
+    const { count } = await this.prisma.organizationMember.deleteMany({
+      where: { orgId, userId },
+    });
+    return count > 0;
+  }
+
+  async findMembership(orgId: string, userId: string): Promise<OrgMemberRecord | null> {
+    const row = await this.prisma.organizationMember.findUnique({
+      where: { orgId_userId: { orgId, userId } },
+    });
+    return row ? toOrgMember(row) : null;
+  }
+
+  async delete(id: string): Promise<boolean> {
+    try {
+      await this.prisma.organization.delete({ where: { id } });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 export async function createPrismaRepos(): Promise<Repos> {
   const { PrismaClient } = await import('@prisma/client');
   const { PrismaPg } = await import('@prisma/adapter-pg');
@@ -1840,10 +2896,16 @@ export async function createPrismaRepos(): Promise<Repos> {
     invites: new PrismaInviteRepo(prisma),
     reports: new PrismaReportRepo(prisma),
     settings: new PrismaSettingsRepo(prisma),
+    storageSettings: new PrismaStorageSettingRepo(prisma),
     banners: new PrismaBannerRepo(prisma),
     assets: new PrismaSiteAssetRepo(prisma),
     pats: new PrismaPatRepo(prisma),
     presence: new PrismaPresenceRepo(prisma),
+    pushSubscriptions: new PrismaPushSubscriptionRepo(prisma),
+    auditWebhooks: new PrismaAuditWebhookRepo(prisma),
+    auditDeliveries: new PrismaAuditDeliveryRepo(prisma),
+    auditEvents: new PrismaAuditEventRepo(prisma),
+    orgs: new PrismaOrgRepo(prisma),
     driver: 'prisma',
     ping: async () => {
       try {

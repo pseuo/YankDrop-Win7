@@ -3,14 +3,28 @@
  * 接口与 Prisma 实现完全一致，切换只改环境变量。
  */
 import { nowIso, uuid } from '../lib/id.js';
-import type { BannerSlot, RecentRecipient, ReportStatus, TransferStatus, TransferVerifySummary } from '@yankdrop/shared';
+import type {
+  AuditEventType,
+  BannerSlot,
+  RecentRecipient,
+  ReportStatus,
+  TransferStatus,
+  TransferVerifySummary,
+} from '@yankdrop/shared';
 import type {
   AdminUserRepo,
+  AuditDeliveryPage,
+  AuditDeliveryRecord,
+  AuditDeliveryRepo,
+  AuditOutboxStats,
+  AuditWebhookRecord,
+  AuditWebhookRepo,
   BannerCreateInput,
   BannerPatch,
   BannerRecord,
   BannerRepo,
   CostAggregate,
+  CreateTransferWithQuotaResult,
   FunnelAggregate,
   InviteRecord,
   InviteRepo,
@@ -20,8 +34,16 @@ import type {
   PatRepo,
   PresenceRecord,
   PresenceRepo,
+  PushSubscriptionRecord,
+  PushSubscriptionRepo,
   RefreshTokenRecord,
   RefreshTokenRepo,
+  RelayQuotaCheck,
+  AuditEventRecord,
+  AuditEventRepo,
+  OrgMemberRecord,
+  OrgRepo,
+  OrganizationRecord,
   Repos,
   ReportRecord,
   ReportRepo,
@@ -29,7 +51,11 @@ import type {
   SiteAssetRecord,
   SiteAssetRepo,
   SiteSettingsRecord,
+  StorageSettingRecord,
+  StorageSettingRepo,
+  TransferCreateInput,
   TransferListQuery,
+  TransferMetricsSnapshot,
   TransferOverviewAggregate,
   TransferRecord,
   TransferRepo,
@@ -38,6 +64,7 @@ import type {
   UserOverviewAggregate,
   UserRecord,
   UserRepoPage,
+  UserUsageAggregate,
 } from './types.js';
 
 class MemoryUserRepo implements AdminUserRepo {
@@ -74,6 +101,9 @@ class MemoryUserRepo implements AdminUserRepo {
       disabledAt: null,
       // 新账号一律是普通账号：永久保存必须由后台显式授予
       canUploadPermanent: false,
+      // 周报默认订阅：价值随使用量增长，默认关等于没人会打开
+      weeklyDigestEnabled: true,
+      weeklyDigestSentAt: null,
     };
     this.rows.set(record.id, record);
     return { ...record };
@@ -131,6 +161,34 @@ class MemoryUserRepo implements AdminUserRepo {
 
   async delete(id: string): Promise<boolean> {
     return this.rows.delete(id);
+  }
+
+  async setWeeklyDigestEnabled(id: string, enabled: boolean): Promise<UserRecord | null> {
+    const row = this.rows.get(id);
+    if (!row) return null;
+    row.weeklyDigestEnabled = enabled;
+    return { ...row };
+  }
+
+  async listWeeklyDigestTargets(sinceIso: string, limit: number): Promise<UserRecord[]> {
+    const since = new Date(sinceIso).getTime();
+    return [...this.rows.values()]
+      .filter((r) => {
+        if (!r.weeklyDigestEnabled) return false;
+        // 停用的账号不发：他的邮箱可能已经不属于这个人了
+        if (r.disabledAt) return false;
+        if (!r.weeklyDigestSentAt) return true;
+        return new Date(r.weeklyDigestSentAt).getTime() < since;
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .slice(0, limit)
+      .map((r) => ({ ...r }));
+  }
+
+  async markWeeklyDigestSent(id: string, atIso: string): Promise<void> {
+    const row = this.rows.get(id);
+    if (!row) return;
+    row.weeklyDigestSentAt = atIso;
   }
 
   async overview(): Promise<UserOverviewAggregate> {
@@ -215,24 +273,13 @@ class MemoryTransferRepo implements TransferRepo {
    */
   constructor(private readonly userCount: () => number = () => 0) {}
 
-  async create(
-    record: Omit<
-      TransferRecord,
-      | 'id'
-      | 'createdAt'
-      | 'completedAt'
-      | 'errorMessage'
-      | 'firstDownloadedAt'
-      | 'downloadCount'
-      | 'degradedAt'
-      | 'degradeReason'
-      | 'notifiedAt'
-      | 'extendedCount'
-      | 'retentionHours'
-      | 'permanent'
-      | 'verify'
-    > & { retentionHours?: number | null; permanent?: boolean },
-  ): Promise<TransferRecord> {
+  async create(record: TransferCreateInput): Promise<TransferRecord> {
+    // 幂等键重试：同键返回已创建的那条，不产生第二条记录（与 prisma 唯一约束语义一致）
+    if (record.idempotencyKey) {
+      const existing = await this.findByIdempotencyKey(record.idempotencyKey);
+      if (existing) return existing;
+    }
+
     const row: TransferRecord = {
       ...record,
       lanOnly: record.lanOnly ?? false,
@@ -262,8 +309,94 @@ class MemoryTransferRepo implements TransferRepo {
        */
       kind: record.kind ?? 'file',
       text: record.text ?? null,
+      // 配额与归属维度
+      senderIp: record.senderIp ?? null,
+      orgId: record.orgId ?? null,
+      idempotencyKey: record.idempotencyKey ?? null,
+      // 存储快照：中转建单盖戳，直传为 null
+      storageRef: record.storageRef ?? null,
     };
     this.rows.set(row.id, row);
+    return { ...row };
+  }
+
+  async findByIdempotencyKey(key: string): Promise<TransferRecord | null> {
+    for (const row of this.rows.values()) {
+      if (row.idempotencyKey === key) return { ...row };
+    }
+    return null;
+  }
+
+  /**
+   * 原子建单（带中转配额守卫）。
+   *
+   * 内存版没有跨进程并发，但**必须**把「求和 → 校验 → 插入」放在
+   * 没有 await 的同步段里：Node 单线程保证这一段原子完成。
+   */
+  async createWithRelayQuota(
+    record: TransferCreateInput,
+    checks: RelayQuotaCheck[],
+  ): Promise<CreateTransferWithQuotaResult> {
+    const active = checks.filter((c) => c.limitBytes > 0);
+    const now = Date.now();
+    const dayStart = new Date(now);
+    dayStart.setUTCHours(0, 0, 0, 0);
+
+    for (const check of active) {
+      let used = 0;
+      for (const row of this.rows.values()) {
+        if (row.mode !== 'relay') continue;
+        if (row.status === 'expired' || row.status === 'canceled' || row.status === 'failed') {
+          continue;
+        }
+        if (check.dimension === 'user') {
+          if (row.senderId !== check.key) continue;
+          const holding =
+            row.expiresAt === null || new Date(row.expiresAt).getTime() > now;
+          if (!holding) continue;
+        } else if (check.dimension === 'org') {
+          if (row.orgId !== check.key) continue;
+          const holding =
+            row.expiresAt === null || new Date(row.expiresAt).getTime() > now;
+          if (!holding) continue;
+        } else {
+          if ((row.senderIp ?? null) !== check.key) continue;
+          if (new Date(row.createdAt).getTime() < dayStart.getTime()) continue;
+        }
+        used += row.totalBytes;
+      }
+
+      if (used + check.incomingBytes > check.limitBytes) {
+        return { ok: false, dimension: check.dimension, used, limit: check.limitBytes };
+      }
+    }
+
+    const row = await this.create(record);
+    return { ok: true, record: row };
+  }
+
+  /**
+   * 乐观并发更新（compare-and-set）。内存版在同步段内完成「比对 + 应用」，
+   * 语义与 prisma 的条件 UPDATE 完全一致：期望值不匹配就不动。
+   */
+  async conditionalUpdate(
+    id: string,
+    expect: Partial<
+      Pick<TransferRecord, 'extendedCount' | 'expiresAt' | 'recipientUserId' | 'status'>
+    >,
+    patch: Partial<TransferRecord>,
+  ): Promise<TransferRecord | null> {
+    const row = this.rows.get(id);
+    if (!row) return null;
+
+    if (expect.extendedCount !== undefined && row.extendedCount !== expect.extendedCount) return null;
+    if (expect.status !== undefined && row.status !== expect.status) return null;
+    if (expect.recipientUserId !== undefined && row.recipientUserId !== expect.recipientUserId) {
+      return null;
+    }
+    if (expect.expiresAt !== undefined && row.expiresAt !== expect.expiresAt) return null;
+
+    Object.assign(row, patch, { id: row.id, createdAt: row.createdAt });
     return { ...row };
   }
 
@@ -332,6 +465,35 @@ class MemoryTransferRepo implements TransferRepo {
       total += row.totalBytes;
     }
     return total;
+  }
+
+  async sumRelayBytesForUsers(userIds: string[], nowIsoStr: string): Promise<Record<string, number>> {
+    const wanted = new Set(userIds);
+    const out: Record<string, number> = {};
+    for (const id of userIds) out[id] = 0;
+
+    const now = new Date(nowIsoStr).getTime();
+    for (const row of this.rows.values()) {
+      if (!wanted.has(row.senderId)) continue;
+      if (row.mode !== 'relay') continue;
+      if (row.status === 'expired' || row.status === 'canceled' || row.status === 'failed') {
+        continue;
+      }
+      if (row.expiresAt && new Date(row.expiresAt).getTime() <= now) continue;
+      out[row.senderId] = (out[row.senderId] ?? 0) + row.totalBytes;
+    }
+    return out;
+  }
+
+  async countForSenders(userIds: string[]): Promise<Record<string, number>> {
+    const wanted = new Set(userIds);
+    const out: Record<string, number> = {};
+    for (const id of userIds) out[id] = 0;
+    for (const row of this.rows.values()) {
+      if (!wanted.has(row.senderId)) continue;
+      out[row.senderId] = (out[row.senderId] ?? 0) + 1;
+    }
+    return out;
   }
 
   async search(query: TransferListQuery, nowIsoStr: string): Promise<TransferRepoPage> {
@@ -427,6 +589,25 @@ class MemoryTransferRepo implements TransferRepo {
     return this.relayUsageByUser(new Date(nowIsoStr).getTime()).slice(0, limit);
   }
 
+  /**
+   * 指标快照：状态计数 + 当前中转占用。
+   *
+   * 刻意不复用 overview()：那个方法还算了 7 天切桶与 Top 账号，
+   * 而这里每分钟被巡检调用一次，只需要两个数。
+   */
+  async metricsSnapshot(nowIsoStr: string): Promise<TransferMetricsSnapshot> {
+    const now = new Date(nowIsoStr).getTime();
+    const byStatus = emptyStatusCount();
+    let relayInUse = 0;
+
+    for (const row of this.rows.values()) {
+      byStatus[row.status] += 1;
+      if (row.mode === 'relay' && isRelaySpaceHolding(row, now)) relayInUse += row.totalBytes;
+    }
+
+    return { byStatus, relayInUse };
+  }
+
   async countForSender(userId: string): Promise<number> {
     let count = 0;
     for (const row of this.rows.values()) {
@@ -504,6 +685,60 @@ class MemoryTransferRepo implements TransferRepo {
       .map(([email, v]) => ({ email, lastUsedAt: v.lastUsedAt, sendCount: v.sendCount }))
       .sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt))
       .slice(0, limit);
+  }
+
+  async usageForSender(
+    senderId: string,
+    fromIso: string,
+    toIso: string,
+  ): Promise<UserUsageAggregate> {
+    const from = new Date(fromIso).getTime();
+    const to = new Date(toIso).getTime();
+
+    /*
+     * 左闭右开 [from, to)。
+     *
+     * 闭区间会让相邻两周重叠一条记录 —— 于是「本周 12 条、上周 12 条」
+     * 而总数只有 20 条，同一封信里的数字互相矛盾。
+     */
+    const rows = [...this.rows.values()].filter((r) => {
+      if (r.senderId !== senderId) return false;
+      const at = new Date(r.createdAt).getTime();
+      return at >= from && at < to;
+    });
+
+    let relayBytes = 0;
+    let directBytes = 0;
+    for (const r of rows) {
+      if (r.mode === 'relay') relayBytes += r.totalBytes;
+      else directBytes += r.totalBytes;
+    }
+
+    const completedRows = rows.filter((r) => r.status === 'completed');
+
+    // 收件人分布：只统计填了邮箱的。文本快传与临时链接本来就没有收件人
+    const emailCount = new Map<string, number>();
+    for (const r of rows) {
+      const email = r.recipientEmail?.trim().toLowerCase();
+      if (!email) continue;
+      emailCount.set(email, (emailCount.get(email) ?? 0) + 1);
+    }
+
+    return {
+      created: rows.length,
+      completed: completedRows.length,
+      failed: rows.filter((r) => r.status === 'failed').length,
+      relayBytes,
+      directBytes,
+      // 取件率的分母只算「本周完成的」：把失败的也放进分母，
+      // 等于用「传递失败」去拉低「对方没取」这个指标，两件事不该混
+      completedForPickup: completedRows.length,
+      pickedUp: completedRows.filter((r) => r.firstDownloadedAt !== null).length,
+      topRecipients: [...emailCount.entries()]
+        .map(([email, count]) => ({ email, count }))
+        .sort((a, b) => b.count - a.count || a.email.localeCompare(b.email))
+        .slice(0, 3),
+    };
   }
 
   async funnel(_nowIsoStr: string): Promise<FunnelAggregate> {
@@ -808,6 +1043,28 @@ class MemorySettingsRepo implements SettingsRepo {
   }
 }
 
+/* ─────────────── 中转存储的后台配置 ─────────────── */
+
+class MemoryStorageSettingRepo implements StorageSettingRepo {
+  private row: StorageSettingRecord | null = null;
+
+  async load(): Promise<StorageSettingRecord | null> {
+    // 与 prisma 实现一致：后台没设置过返回 null（由存储解析层决定 env 兜底）
+    return this.row ? { ...this.row } : null;
+  }
+
+  async save(next: StorageSettingRecord): Promise<StorageSettingRecord> {
+    this.row = { ...next };
+    return { ...this.row };
+  }
+
+  async remove(): Promise<boolean> {
+    const existed = this.row !== null;
+    this.row = null;
+    return existed;
+  }
+}
+
 /* ─────────────── 首页公告 / 广告位 ─────────────── */
 
 /**
@@ -1103,6 +1360,414 @@ class MemoryPresenceRepo implements PresenceRepo {
   }
 }
 
+/* ─────────────── Web Push 订阅 ─────────────── */
+
+class MemoryPushSubscriptionRepo implements PushSubscriptionRepo {
+  /** 用 endpoint 作主键：数据库上有 unique 约束，内存里保持一致 */
+  private readonly rows = new Map<string, PushSubscriptionRecord>();
+
+  async upsert(input: {
+    userId: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    deviceLabel: string;
+  }): Promise<PushSubscriptionRecord> {
+    const existing = this.rows.get(input.endpoint);
+    if (existing) {
+      // 同一浏览器重订阅会刷新密钥（revoke 后重新订阅），所以整条覆盖
+      const updated: PushSubscriptionRecord = {
+        ...existing,
+        userId: input.userId,
+        p256dh: input.p256dh,
+        auth: input.auth,
+        deviceLabel: input.deviceLabel,
+      };
+      this.rows.set(input.endpoint, updated);
+      return { ...updated };
+    }
+    const record: PushSubscriptionRecord = {
+      id: uuid(),
+      userId: input.userId,
+      endpoint: input.endpoint,
+      p256dh: input.p256dh,
+      auth: input.auth,
+      deviceLabel: input.deviceLabel,
+      createdAt: nowIso(),
+    };
+    this.rows.set(input.endpoint, record);
+    return { ...record };
+  }
+
+  async listByUser(userId: string): Promise<PushSubscriptionRecord[]> {
+    return [...this.rows.values()]
+      .filter((r) => r.userId === userId)
+      .map((r) => ({ ...r }));
+  }
+
+  async remove(userId: string, endpoint: string): Promise<boolean> {
+    const row = this.rows.get(endpoint);
+    // 只删本人自己的：endpoint 撞上别人的订阅时不许误删
+    if (!row || row.userId !== userId) return false;
+    return this.rows.delete(endpoint);
+  }
+
+  async removeByEndpoint(endpoint: string): Promise<boolean> {
+    return this.rows.delete(endpoint);
+  }
+}
+
+/* ─────────────── 审计日志外送（C 组：webhook）─────────────── */
+
+class MemoryAuditWebhookRepo implements AuditWebhookRepo {
+  private readonly rows = new Map<string, AuditWebhookRecord>();
+
+  async create(
+    input: Omit<
+      AuditWebhookRecord,
+      'id' | 'createdAt' | 'lastDeliveryAt' | 'lastDeliveryOk' | 'lastDeliveryError'
+    >,
+  ): Promise<AuditWebhookRecord> {
+    const record: AuditWebhookRecord = {
+      ...input,
+      id: uuid(),
+      createdAt: nowIso(),
+      lastDeliveryAt: null,
+      lastDeliveryOk: null,
+      lastDeliveryError: null,
+    };
+    this.rows.set(record.id, record);
+    return { ...record };
+  }
+
+  async findById(id: string): Promise<AuditWebhookRecord | null> {
+    const row = this.rows.get(id);
+    return row ? { ...row } : null;
+  }
+
+  async list(): Promise<AuditWebhookRecord[]> {
+    return [...this.rows.values()]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((r) => ({ ...r }));
+  }
+
+  async listEnabledForEvent(eventType: AuditEventType): Promise<AuditWebhookRecord[]> {
+    return [...this.rows.values()]
+      // 订阅过滤与 Prisma 实现口径一致（那边是 SQL 里做，这里在内存里做）
+      .filter((r) => r.enabled && r.events.includes(eventType))
+      .map((r) => ({ ...r }));
+  }
+
+  async update(
+    id: string,
+    patch: Partial<
+      Pick<AuditWebhookRecord, 'name' | 'url' | 'events' | 'enabled' | 'secret' | 'secretHint'>
+    >,
+  ): Promise<AuditWebhookRecord | null> {
+    const row = this.rows.get(id);
+    if (!row) return null;
+    Object.assign(row, patch);
+    return { ...row };
+  }
+
+  async delete(id: string): Promise<boolean> {
+    return this.rows.delete(id);
+  }
+
+  async recordDeliveryOutcome(
+    id: string,
+    atIso: string,
+    ok: boolean,
+    error: string | null,
+  ): Promise<void> {
+    const row = this.rows.get(id);
+    if (!row) return;
+    row.lastDeliveryAt = atIso;
+    row.lastDeliveryOk = ok;
+    // 成功时把上一条错误清掉：留着它会让后台一直显示「上次失败」，
+    // 而那条失败早就被后面的成功覆盖了
+    row.lastDeliveryError = ok ? null : error;
+  }
+}
+
+class MemoryAuditDeliveryRepo implements AuditDeliveryRepo {
+  private readonly rows = new Map<string, AuditDeliveryRecord>();
+
+  async enqueue(input: {
+    webhookId: string;
+    eventId: string;
+    eventType: AuditEventType;
+    payload: Record<string, unknown>;
+  }): Promise<AuditDeliveryRecord | null> {
+    /*
+     * 幂等：(webhookId, eventId) 已存在就返回 null。
+     *
+     * 为什么需要这层判重而不是只靠调用方：事件可能因重试路径被再次触发
+     * （比如业务重试），而入队本身必须不会制造第二条投递——否则接收方
+     * 会被两条 eventId 相同、id 不同的记录攻击，去重逻辑直接失效。
+     */
+    for (const row of this.rows.values()) {
+      if (row.webhookId === input.webhookId && row.eventId === input.eventId) return null;
+    }
+
+    const now = nowIso();
+    const record: AuditDeliveryRecord = {
+      id: uuid(),
+      webhookId: input.webhookId,
+      eventId: input.eventId,
+      eventType: input.eventType,
+      payload: input.payload,
+      status: 'pending',
+      attempts: 0,
+      nextAttemptAt: now,
+      responseStatus: null,
+      error: null,
+      createdAt: now,
+      lastAttemptAt: null,
+    };
+    this.rows.set(record.id, record);
+    return { ...record };
+  }
+
+  async due(nowIsoStr: string, limit: number): Promise<AuditDeliveryRecord[]> {
+    const now = new Date(nowIsoStr).getTime();
+    return [...this.rows.values()]
+      .filter((r) => r.status === 'pending' && new Date(r.nextAttemptAt).getTime() <= now)
+      .sort((a, b) => a.nextAttemptAt.localeCompare(b.nextAttemptAt))
+      .slice(0, limit)
+      .map((r) => ({ ...r }));
+  }
+
+  async markAttempt(
+    id: string,
+    patch: {
+      status: AuditDeliveryRecord['status'];
+      attempts: number;
+      nextAttemptAt: string;
+      responseStatus: number | null;
+      error: string | null;
+      atIso: string;
+    },
+  ): Promise<void> {
+    const row = this.rows.get(id);
+    if (!row) return;
+    row.status = patch.status;
+    row.attempts = patch.attempts;
+    row.nextAttemptAt = patch.nextAttemptAt;
+    row.responseStatus = patch.responseStatus;
+    row.error = patch.error;
+    row.lastAttemptAt = patch.atIso;
+  }
+
+  async page(input: {
+    webhookId: string | null;
+    page: number;
+    pageSize: number;
+  }): Promise<AuditDeliveryPage> {
+    const filtered = [...this.rows.values()]
+      .filter((r) => (input.webhookId ? r.webhookId === input.webhookId : true))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    const start = (input.page - 1) * input.pageSize;
+    return {
+      rows: filtered.slice(start, start + input.pageSize).map((r) => ({ ...r })),
+      total: filtered.length,
+    };
+  }
+
+  async requeue(id: string, nowIsoStr: string): Promise<AuditDeliveryRecord | null> {
+    const row = this.rows.get(id);
+    if (!row) return null;
+    /*
+     * 手动重投把 attempts 归零，而不是保留原值。
+     *
+     * 理由是语义：人工点了「重投」意味着「环境已经修好了，当作一次新尝试」。
+     * 保留计数会让它一上来就接近 AUDIT_MAX_ATTEMPTS，一次网络抖动就进死信，
+     * 于是运维点了一次按钮却什么都没发生。
+     */
+    row.status = 'pending';
+    row.attempts = 0;
+    row.nextAttemptAt = nowIsoStr;
+    row.error = null;
+    row.responseStatus = null;
+    return { ...row };
+  }
+
+  async stats(nowIsoStr: string): Promise<AuditOutboxStats> {
+    const now = new Date(nowIsoStr).getTime();
+    let pending = 0;
+    let dead = 0;
+    let delivered = 0;
+    let oldest: number | null = null;
+
+    for (const row of this.rows.values()) {
+      if (row.status === 'pending') {
+        pending += 1;
+        const age = now - new Date(row.createdAt).getTime();
+        if (oldest === null || age > oldest) oldest = age;
+      } else if (row.status === 'dead') dead += 1;
+      else if (row.status === 'delivered') delivered += 1;
+    }
+
+    return { pending, dead, delivered, oldestPendingAgeMs: oldest };
+  }
+}
+
+/**
+ * 本地持久化审计事件（内存版）。
+ * append 幂等：同 id（= eventId）重复 append 静默跳过。
+ */
+class MemoryAuditEventRepo implements AuditEventRepo {
+  private readonly rows = new Map<string, AuditEventRecord>();
+
+  async append(input: {
+    eventId: string;
+    eventType: string;
+    payload: Record<string, unknown>;
+  }): Promise<void> {
+    if (this.rows.has(input.eventId)) return;
+    this.rows.set(input.eventId, {
+      id: input.eventId,
+      eventType: input.eventType,
+      payload: input.payload,
+      createdAt: nowIso(),
+    });
+  }
+
+  async page(input: {
+    eventType: string | null;
+    page: number;
+    pageSize: number;
+  }): Promise<{ rows: AuditEventRecord[]; total: number }> {
+    const filtered = [...this.rows.values()]
+      .filter((r) => (input.eventType ? r.eventType === input.eventType : true))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const start = (input.page - 1) * input.pageSize;
+    return {
+      rows: filtered.slice(start, start + input.pageSize).map((r) => ({ ...r })),
+      total: filtered.length,
+    };
+  }
+
+  async purgeOld(beforeIso: string): Promise<number> {
+    let removed = 0;
+    for (const [id, row] of this.rows) {
+      if (row.createdAt < beforeIso) {
+        this.rows.delete(id);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+}
+
+/**
+ * 组织空间（内存版）。
+ * slug 冲突与 prisma 的唯一约束同一语义：抛 Error('slug-taken')，服务层转 409。
+ */
+class MemoryOrgRepo implements OrgRepo {
+  private readonly rows = new Map<string, OrganizationRecord>();
+  private readonly members = new Map<string, OrgMemberRecord>(); // key = `${orgId}:${userId}`
+
+  async create(input: {
+    name: string;
+    slug: string;
+    maxRelayBytes: number | null;
+    createdBy: string;
+  }): Promise<OrganizationRecord> {
+    const slug = input.slug.toLowerCase();
+    for (const row of this.rows.values()) {
+      if (row.slug === slug) throw new Error('slug-taken');
+    }
+    const row: OrganizationRecord = {
+      id: uuid(),
+      name: input.name,
+      slug,
+      maxRelayBytes: input.maxRelayBytes,
+      createdAt: nowIso(),
+      createdBy: input.createdBy,
+    };
+    this.rows.set(row.id, row);
+    this.members.set(`${row.id}:${input.createdBy}`, {
+      id: uuid(),
+      orgId: row.id,
+      userId: input.createdBy,
+      role: 'owner',
+      createdAt: nowIso(),
+    });
+    return { ...row };
+  }
+
+  async findById(id: string): Promise<OrganizationRecord | null> {
+    const row = this.rows.get(id);
+    return row ? { ...row } : null;
+  }
+
+  async findBySlug(slug: string): Promise<OrganizationRecord | null> {
+    const wanted = slug.toLowerCase();
+    for (const row of this.rows.values()) {
+      if (row.slug === wanted) return { ...row };
+    }
+    return null;
+  }
+
+  async listForUser(userId: string): Promise<Array<{ org: OrganizationRecord; role: string }>> {
+    const out: Array<{ org: OrganizationRecord; role: string }> = [];
+    for (const m of this.members.values()) {
+      if (m.userId !== userId) continue;
+      const org = this.rows.get(m.orgId);
+      if (org) out.push({ org: { ...org }, role: m.role });
+    }
+    return out.sort((a, b) => a.org.createdAt.localeCompare(b.org.createdAt));
+  }
+
+  async list(): Promise<OrganizationRecord[]> {
+    return [...this.rows.values()]
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((r) => ({ ...r }));
+  }
+
+  async listMembers(orgId: string): Promise<OrgMemberRecord[]> {
+    return [...this.members.values()]
+      .filter((m) => m.orgId === orgId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((m) => ({ ...m }));
+  }
+
+  async addMember(orgId: string, userId: string, role: 'owner' | 'member'): Promise<OrgMemberRecord> {
+    const key = `${orgId}:${userId}`;
+    const existing = this.members.get(key);
+    if (existing) return { ...existing };
+    const record: OrgMemberRecord = {
+      id: uuid(),
+      orgId,
+      userId,
+      role,
+      createdAt: nowIso(),
+    };
+    this.members.set(key, record);
+    return { ...record };
+  }
+
+  async removeMember(orgId: string, userId: string): Promise<boolean> {
+    return this.members.delete(`${orgId}:${userId}`);
+  }
+
+  async findMembership(orgId: string, userId: string): Promise<OrgMemberRecord | null> {
+    const row = this.members.get(`${orgId}:${userId}`);
+    return row ? { ...row } : null;
+  }
+
+  async delete(id: string): Promise<boolean> {
+    const removed = this.rows.delete(id);
+    if (!removed) return false;
+    for (const key of [...this.members.keys()]) {
+      if (key.startsWith(`${id}:`)) this.members.delete(key);
+    }
+    return true;
+  }
+}
+
 export function createMemoryRepos(): Repos {
   const users = new MemoryUserRepo();
   // 激活率的分母：内存模式直接读用户的 Map.size（不额外维护计数器，避免两边不同步）
@@ -1118,10 +1783,16 @@ export function createMemoryRepos(): Repos {
     invites: new MemoryInviteRepo(),
     reports: new MemoryReportRepo(),
     settings: new MemorySettingsRepo(),
+    storageSettings: new MemoryStorageSettingRepo(),
     banners: new MemoryBannerRepo(),
     assets: new MemorySiteAssetRepo(),
     pats: new MemoryPatRepo(),
     presence: new MemoryPresenceRepo(),
+    pushSubscriptions: new MemoryPushSubscriptionRepo(),
+    auditWebhooks: new MemoryAuditWebhookRepo(),
+    auditDeliveries: new MemoryAuditDeliveryRepo(),
+    auditEvents: new MemoryAuditEventRepo(),
+    orgs: new MemoryOrgRepo(),
     driver: 'memory',
     ping: async () => true,
   };
