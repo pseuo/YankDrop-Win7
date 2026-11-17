@@ -12,8 +12,18 @@ import type { Readable } from 'node:stream';
 
 export interface RelayStorage {
   readonly driver: 'local' | 's3';
+  /** 对象存储供应商标识（local 驱动为 null），后台「系统」页展示用 */
+  readonly provider: string | null;
+  /** 供应商中文名（local 驱动为 null） */
+  readonly providerLabel: string | null;
   /** 启动时准备底层资源（建目录 / 建 bucket），失败即抛 */
   init(): Promise<void>;
+  /**
+   * 就绪写探测：真写一个小对象再删掉。
+   * init() 成功只说明「资源准备好了」，不说明「此刻能写」——
+   * 权限被改、磁盘写满这类故障只有写一次才会暴露。/ready 用它。
+   */
+  probe(): Promise<void>;
   /** 写入一个分片（part 从 1 开始） */
   putPart(scope: string, part: number, body: Uint8Array): Promise<void>;
   /** 列出已落盘的分片序号，升序 */
