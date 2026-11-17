@@ -80,7 +80,7 @@ export function InstallPrompt({ trigger }: { trigger: boolean }) {
         type="button"
         aria-label="不再提示"
         onClick={close}
-        className="absolute right-2 top-2 grid h-6 w-6 place-items-center rounded-xs text-ink-faint transition-colors hover:bg-white/[0.06] hover:text-ink-soft"
+        className="absolute right-2 top-2 grid h-6 w-6 place-items-center rounded-xs text-ink-faint transition-colors hover:bg-wash-strong hover:text-ink-soft"
       >
         <X className="h-3 w-3" />
       </button>

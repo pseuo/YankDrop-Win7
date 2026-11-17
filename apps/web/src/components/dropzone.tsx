@@ -276,7 +276,7 @@ export function DropBar({
         'text-[13px] text-ink-muted transition-all duration-200',
         over
           ? 'border-yank-400 bg-yank-400/8 text-yank-300'
-          : 'border-line-strong hover:border-line-strong hover:bg-white/[0.03]',
+          : 'border-line-strong hover:border-line-strong hover:bg-wash',
         disabled && 'pointer-events-none opacity-50',
       )}
     >
@@ -313,7 +313,7 @@ export function FileRow({
 }) {
   const dir = path && path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
   return (
-    <div className="group flex items-center gap-3 rounded-md px-2 py-2 transition-colors hover:bg-white/[0.035]">
+    <div className="group flex items-center gap-3 rounded-md px-2 py-2 transition-colors hover:bg-wash">
       <FileGlyph name={name} mime={mime} />
       <div className="min-w-0 flex-1">
         <p className="truncate text-[13px] font-medium text-ink">{name}</p>
@@ -358,7 +358,7 @@ export function FileGlyph({ name, mime }: { name: string; mime?: string }) {
     : ['ts', 'tsx', 'js', 'json', 'py', 'go', 'rs', 'md'].includes(ext) ? 'code'
     : 'file';
 
-  const tone = EXT_TONE[kind] ?? 'text-ink-muted bg-white/[0.06]';
+  const tone = EXT_TONE[kind] ?? 'text-ink-muted bg-wash-strong';
   const label = (ext || 'file').slice(0, 4).toUpperCase();
 
   return (

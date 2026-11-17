@@ -187,6 +187,21 @@ function createAckWaiter(
     opts.signal?.addEventListener('abort', onAbort);
   });
 
+  /**
+   * 立刻挂一个空 catch，保住这个 promise 的「已处理」状态。
+   *
+   * 调用方拿到 waiter 之后还要**先算自己的 sha256**（见 sendFilesDirect 的 ④），
+   * 那一步可能耗时几秒。在这段空档里对端可能已经断开，于是 `failWith`
+   * 会 reject 这个 promise——而那时调用方还没 await 它。
+   *
+   * 在浏览器里这只会打一条 console 警告；在 Node（我们的回归测试就运行在 Node）
+   * 里它是 unhandled rejection，**直接终止进程**，断言永远跑不到。
+   * 更实际的影响是：这条错误信息会被吞掉，用户只看到「传完了」但实际上失败了。
+   *
+   * 加一个空 catch 不改变任何语义——调用方仍然 await 原 promise 取错误。
+   */
+  result.catch(() => undefined);
+
   return { result };
 }
 

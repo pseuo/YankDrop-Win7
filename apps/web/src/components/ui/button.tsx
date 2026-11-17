@@ -32,9 +32,9 @@ const buttonVariants = cva(
         secondary: [
           'border border-line-control/60 bg-surface text-ink',
           'shadow-[0_1px_0_0_rgb(255_255_255/0.05)_inset]',
-          'hover:border-line-control hover:bg-surface-hover hover:text-white',
+          'hover:border-line-control hover:bg-surface-hover hover:text-ink',
         ].join(' '),
-        ghost: 'text-ink-soft hover:bg-white/[0.06] hover:text-ink',
+        ghost: 'text-ink-soft hover:bg-wash-strong hover:text-ink',
         danger: 'bg-danger/12 text-danger border border-danger/25 hover:bg-danger/20',
         pah: [
           'bg-pah-500 text-pah-ink shadow-pah',

@@ -13,8 +13,11 @@ import { LoginPage } from '@/pages/login-page';
 import { ResetPasswordPage } from '@/pages/reset-password-page';
 import { SettingsPage } from '@/pages/settings-page';
 import { ShareTargetPage } from '@/pages/share-target-page';
+import { DownloadPage } from '@/pages/download-page';
 import { NotFoundPage } from '@/pages/not-found-page';
 import { RequireAuth } from '@/components/require-auth';
+import { I18nProvider } from '@/lib/i18n';
+import { ThemeProvider } from '@/lib/theme';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -35,6 +38,8 @@ const queryClient = new QueryClient({
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
+      <ThemeProvider>
+      <I18nProvider>
       <TooltipProvider delayDuration={300}>
         <AuthProvider>
           <BrowserRouter>
@@ -43,6 +48,8 @@ export function App() {
               <Route path="/login" element={<LoginPage />} />
               {/* 重置密码：从邮件链接直达，不需要 AppShell（也不需要登录） */}
               <Route path="/reset-password" element={<ResetPasswordPage />} />
+              {/* 桌面客户端下载页：邀请同事的扫码落点，匿名可达、可离线缓存 */}
+              <Route path="/download" element={<DownloadPage />} />
 
               {/* 收件页可达但不需要登录（零安装） */}
               <Route
@@ -147,6 +154,8 @@ export function App() {
           />
         </AuthProvider>
       </TooltipProvider>
+      </I18nProvider>
+      </ThemeProvider>
     </QueryClientProvider>
   );
 }

@@ -17,6 +17,8 @@
  * 14 字节头 + 64KiB 载荷，单帧开销可忽略。
  */
 
+import { sha256 } from '@noble/hashes/sha2.js';
+
 export const MAGIC_0 = 0x59; // 'Y'
 export const MAGIC_1 = 0x44; // 'D'
 export const PROTOCOL_VERSION = 1;
@@ -165,16 +167,15 @@ export const HIGH_WATER_MARK = 8 * 1024 * 1024;
 export const LOW_WATER_MARK = 2 * 1024 * 1024;
 
 /**
- * 计算单个文件（或 Blob 片段）的 sha256，返回十六进制串。
- *
- * 用 WebCrypto 的 subtle.digest 而不是自己写 SHA-256：
- * 浏览器原生实现通常有硬件加速，且不必担心实现细节出错。
- * 代价是它要求一次性拿到完整 buffer，所以大文件只能整块读入——
- * 这是为什么校验做成「传输完成后单独一步」而不是边传边算。
+ * 计算一段字节的 sha256，返回十六进制串（WebCrypto 原生实现）。
+ * 仅用于小片段；大文件请用 sha256OfBlob，它走增量计算，内存恒定。
  */
 export async function sha256Hex(data: ArrayBuffer): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', data);
-  const bytes = new Uint8Array(digest);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+function bytesToHex(bytes: Uint8Array): string {
   let out = '';
   for (let i = 0; i < bytes.length; i += 1) {
     out += bytes[i]!.toString(16).padStart(2, '0');
@@ -183,24 +184,29 @@ export async function sha256Hex(data: ArrayBuffer): Promise<string> {
 }
 
 /**
- * 按 4 MiB 分块读文件算 sha256，避免超大文件整块进内存。
+ * 流式计算 Blob 的 sha256：按流分块喂给增量哈希实例，内存峰值是常量级，
+ * 与文件大小无关。
  *
- * 注：分块读入后仍然要拼成一个连续 buffer 才能喂给 subtle.digest，
- * 所以内存峰值仍是文件大小。真正流式的做法要自己实现 SHA-256 增量计算
- * （WebCrypto 不暴露 update/final）。这里选择「用原生实现 + 整块」，
- * 换来的是正确性确定、代码量少；代价是校验 GB 级文件时内存会短暂翻倍。
- * 因此校验默认只对总字节数在阈值以内的传输启用（见 DIRECT_VERIFY_MAX_BYTES）。
+ * 历史背景：旧实现用 `blob.arrayBuffer()` 整块读入再喂给 WebCrypto 的
+ * `subtle.digest`（它不暴露 update/final），5 GB 文件直传完成后两端会各
+ * 整块入内存、峰值≈文件大小，标签页必崩。当时还留了一个 512 MiB 阈值常量
+ * 想做「超限跳过」，但它从未被任何调用点使用，等于没有保护。
+ *
+ * 现在改用 @noble/hashes 的 sha256.create()，支持 update() 增量喂入，
+ * 输出与 subtle.digest 逐字节一致（有回归测试对齐标准向量）。因此不再需要
+ * 按大小跳过——所有文件都能安全校验，也符合「校验不静默跳过」的规格要求。
  */
 export async function sha256OfBlob(blob: Blob): Promise<string> {
-  const buf = await blob.arrayBuffer();
-  return sha256Hex(buf);
+  const hash = sha256.create();
+  const reader = blob.stream().getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) hash.update(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return bytesToHex(hash.digest());
 }
-
-/**
- * 是否值得做端到端校验。
- *
- * 上限之外只报警告而不阻断：校验的目的本来就是「发现坏传输」，
- * 因为文件太大就悄悄跳过，等于在最需要它的时候关掉它。
- * 调用方拿到 false 时应当把「未校验」如实告诉用户。
- */
-export const DIRECT_VERIFY_MAX_BYTES = 512 * 1024 * 1024;

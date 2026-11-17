@@ -289,8 +289,17 @@ export const newEntryEndpoints = {
   /* 个人访问令牌：用前台会话管理，令牌本身用来调 /api/v1 */
   tokens: '/api/auth/tokens',
   token: (id: string) => `/api/auth/tokens/${id}`,
+  /* 用量周报（C 组） */
+  weeklyDigest: '/api/auth/weekly-digest',
+  weeklyDigestPreview: '/api/auth/weekly-digest/preview',
   /* 同网设备在场 */
   heartbeat: '/api/presence/heartbeat',
   nearby: '/api/presence/nearby',
   presenceDevice: (id: string) => `/api/presence/devices/${id}`,
+  /* Web Push 订阅 */
+  pushConfig: '/api/push/config',
+  pushSubscribe: '/api/push/subscribe',
+  pushUnsubscribe: '/api/push/unsubscribe',
+  /* 桌面客户端更新通道：纯拉取，服务端不接收任何上报 */
+  clientRelease: '/api/client/release',
 } as const;

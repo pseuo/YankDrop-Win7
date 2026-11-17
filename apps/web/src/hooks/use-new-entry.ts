@@ -14,6 +14,7 @@ import type {
   CreatePatInput,
   NearbyList,
   PersonalAccessToken,
+  WeeklyDigestPref,
 } from '@yankdrop/shared';
 import { api, friendlyMessage, newEntryEndpoints } from '@/lib/api';
 import { toast } from 'sonner';
@@ -139,3 +140,62 @@ export const SCOPE_SHORT_LABEL: Record<string, string> = {
   'transfers:write': '建/改传输',
   'upload:relay': '上传文件',
 };
+
+/* ─────────────── 用量周报（C 组）─────────────── */
+
+export const digestKeys = {
+  all: ['weekly-digest'] as const,
+  pref: () => [...digestKeys.all, 'pref'] as const,
+};
+
+export function useWeeklyDigestPref() {
+  return useQuery({
+    queryKey: digestKeys.pref(),
+    queryFn: () => api.get<WeeklyDigestPref>(newEntryEndpoints.weeklyDigest),
+    // 这个偏好一年改不了几次，但「上次发送时刻」需要相对新鲜
+    staleTime: 60_000,
+  });
+}
+
+export function useUpdateWeeklyDigest() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) =>
+      api.patch<WeeklyDigestPref>(newEntryEndpoints.weeklyDigest, { enabled }),
+    onSuccess: (next) => {
+      // 直接把服务端返回值写进缓存，而不是 invalidate 再取一次：
+      // 这条接口的返回值就是完整状态，多一次往返只会让开关闪一下
+      qc.setQueryData(digestKeys.pref(), next);
+    },
+    onError: (err) => {
+      toast.error('没能更新周报设置', { description: friendlyMessage(err) });
+    },
+  });
+}
+
+/**
+ * 发一封预览给自己。
+ *
+ * 存在理由：周报只在周一发，用户改了开关之后没有任何即时反馈。
+ * 没有这个按钮，他只能等一周才知道那个开关到底做了什么。
+ */
+export function usePreviewWeeklyDigest() {
+  return useMutation({
+    mutationFn: () =>
+      api.post<{ sent: number; window: { from: string; to: string } }>(
+        newEntryEndpoints.weeklyDigestPreview,
+      ),
+    onSuccess: (res) => {
+      if (res.sent > 0) {
+        toast.success('已发到你的邮箱', { description: '用的是上周（周一至周日）的数据' });
+      } else {
+        toast.warning('这封没发出去', {
+          description: '邮件通道可能未配置，或你的账号邮箱不可用',
+        });
+      }
+    },
+    onError: (err) => {
+      toast.error('没能发送预览', { description: friendlyMessage(err) });
+    },
+  });
+}

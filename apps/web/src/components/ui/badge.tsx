@@ -7,7 +7,7 @@ const badgeVariants = cva(
   {
     variants: {
       tone: {
-        neutral: 'border-line-strong bg-white/[0.04] text-ink-soft',
+        neutral: 'border-line-strong bg-wash text-ink-soft',
         yank: 'border-yank-400/30 bg-yank-400/12 text-yank-300',
         pah: 'border-pah-500/30 bg-pah-500/12 text-pah-300',
         ok: 'border-ok/30 bg-ok/12 text-ok',

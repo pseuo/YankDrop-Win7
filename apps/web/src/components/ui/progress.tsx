@@ -25,7 +25,7 @@ export const Progress = React.forwardRef<
     >
       <ProgressPrimitive.Track
         className={cn(
-          'relative h-2 w-full overflow-hidden rounded-full bg-white/[0.07]',
+          'relative h-2 w-full overflow-hidden rounded-full bg-wash-strong',
           'shadow-[0_1px_2px_0_rgb(0_0_0/0.4)_inset]',
         )}
       >

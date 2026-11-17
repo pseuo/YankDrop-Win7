@@ -36,7 +36,7 @@ export const DialogContent = React.forwardRef<
         <DialogPrimitive.Close
           className={cn(
             'absolute right-4 top-4 grid h-8 w-8 place-items-center rounded-sm',
-            'text-ink-muted transition-colors hover:bg-white/[0.07] hover:text-ink',
+            'text-ink-muted transition-colors hover:bg-wash-strong hover:text-ink',
           )}
           aria-label="关闭"
         >

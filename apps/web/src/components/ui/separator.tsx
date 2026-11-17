@@ -24,7 +24,7 @@ Separator.displayName = 'Separator';
 export function Skeleton({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn('animate-pulse rounded-sm bg-white/[0.055]', className)}
+      className={cn('animate-pulse rounded-sm bg-wash-strong', className)}
       {...props}
     />
   );

@@ -49,8 +49,8 @@ const TONE_STYLES: Record<
     label: '重要',
   },
   neutral: {
-    wrap: 'border-line bg-white/[0.03]',
-    badge: 'bg-white/[0.06] text-ink-soft',
+    wrap: 'border-line bg-wash',
+    badge: 'bg-wash-strong text-ink-soft',
     icon: Megaphone,
     label: '公告',
   },
@@ -144,7 +144,7 @@ export function NoticeBar({ items }: { items: Banner[] }) {
         type="button"
         onClick={dismiss}
         aria-label="关闭这条公告"
-        className="-mr-1 mt-0.5 shrink-0 rounded-sm p-0.5 text-ink-faint transition-colors hover:bg-white/[0.06] hover:text-ink-soft"
+        className="-mr-1 mt-0.5 shrink-0 rounded-sm p-0.5 text-ink-faint transition-colors hover:bg-wash-strong hover:text-ink-soft"
       >
         <X className="h-3.5 w-3.5" />
       </button>
