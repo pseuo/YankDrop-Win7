@@ -30,6 +30,10 @@ const (
 	ErrCodeNotReady     = "not-ready"
 	ErrCodeBusy         = "busy"
 	ErrCodeNoInstaller  = "no-installer"
+	// ErrCodeInstallerStale：本地找到的安装包版本与当前客户端不一致。
+	// 「发他新版」直传旧包会加剧版本碎片，后端直接拒绝（fail closed），
+	// 前端转而引导用下载页。
+	ErrCodeInstallerStale = "installer-stale"
 	ErrCodeBadAddr      = "bad-addr"
 	ErrCodePeerRejected = "peer-rejected"
 	ErrCodePeerTimeout  = "peer-timeout"

@@ -1043,6 +1043,14 @@ func (s *Service) SendInstaller(addr string) error {
 	if err != nil {
 		return err
 	}
+	// 版本守卫：本地包和本机版本不一致（典型是 Downloads 里躺着一份旧 zip）
+	// 时拒绝直传——发旧版出去，版本碎片治理就变成碎片制造机。
+	// 前端把 installer-stale 翻译出来，引导用下载页。
+	if !installer.VersionMatch {
+		return errCodeDetail(ErrCodeInstallerStale, fmt.Sprintf(
+			"local installer is v%s, current is v%s; use the download page instead",
+			installer.Version, CurrentVersion))
+	}
 	s.emit(EventToast, msg(s.currentLang(), "正在把安装包发给对方：", "Sending the installer: ")+installer.Name)
 	// 与普通发送完全同一条路径（含 start 事件 / 进度 / 历史）。
 	// 旧版这里自己复制了一遍节流逻辑，结果是进度卡片不出现、速率显示 NaN。
@@ -1067,6 +1075,12 @@ func (s *Service) SendInstallerToAll() (InstallerBatchDTO, error) {
 	installer, err := s.FindInstaller()
 	if err != nil {
 		return InstallerBatchDTO{}, err
+	}
+	// 与 SendInstaller 同一条版本守卫：批量往十几台设备推旧包，危害更大。
+	if !installer.VersionMatch {
+		return InstallerBatchDTO{}, errCodeDetail(ErrCodeInstallerStale, fmt.Sprintf(
+			"local installer is v%s, current is v%s; use the download page instead",
+			installer.Version, CurrentVersion))
 	}
 	self := CurrentVersion
 

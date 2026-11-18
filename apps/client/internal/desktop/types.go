@@ -425,6 +425,12 @@ type InstallerDTO struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 	Size int64  `json:"size"`
+	// Version 是从 zip 内 VERSION 条目或文件名解析出的安装包版本；
+	// 两处都解析不出时为空（不猜——猜错就是把旧版发出去）。
+	Version string `json:"version,omitempty"`
+	// VersionMatch 表示 Version 与当前客户端一致。不一致时后端拒绝直传：
+	// 「发他新版」发出去一份旧包，等于亲手加剧版本碎片。
+	VersionMatch bool `json:"versionMatch"`
 }
 
 // InstallerBatchDTO 是批量安装包发送的受理结果；实际传输结果通过 transfer 事件推送。

@@ -8,13 +8,16 @@ package desktop
 // 服务端最多知道「有一个匿名请求来问过版本号」，不知道是谁、传过什么。
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,11 +49,11 @@ type releaseMetadata struct {
 // CheckUpdate 检查是否有新版本。
 //
 // 三条硬约束：
-// 1. ServerURL 为空 → 直接返回 not-configured，一个包都不发（纯局域网默认）。
-// 2. 失败一律吞掉并返回 offline，绝不弹 toast——「检查更新」失败不该打扰传文件的人。
-// 3. 只 GET 元数据，请求里不带任何本机标识（设备名/IP/对端/统计）。
-// 4. 明文 http 只对回环/局域网地址放行；公网走 http 视为链路不可信，
-//    返回 insecure 拒绝拉取（见 update.go 的 plainHTTPAllowed）。
+//  1. ServerURL 为空 → 直接返回 not-configured，一个包都不发（纯局域网默认）。
+//  2. 失败一律吞掉并返回 offline，绝不弹 toast——「检查更新」失败不该打扰传文件的人。
+//  3. 只 GET 元数据，请求里不带任何本机标识（设备名/IP/对端/统计）。
+//  4. 明文 http 只对回环/局域网地址放行；公网走 http 视为链路不可信，
+//     返回 insecure 拒绝拉取（见 update.go 的 plainHTTPAllowed）。
 func (s *Service) CheckUpdate() UpdateDTO {
 	out := UpdateDTO{CurrentVersion: CurrentVersion}
 	s.mu.Lock()
@@ -207,11 +210,50 @@ func compareVersion(a, b string) int {
 	return 0
 }
 
+// installerVersionName 从文件名兜底解析版本：YankDrop-Windows-x64-v0.7.0.zip。
+var installerVersionName = regexp.MustCompile(`-v(\d+\.\d+\.\d+)`)
+
+// installerVersionOf 解析安装包 zip 的版本：优先读 zip 内根目录的 VERSION
+// 条目（build-package.ps1 / build-win7.sh / release CI 都会放），兜底解析
+// 文件名里的 -vX.Y.Z。两处都读不出返回空串——不猜，猜错就是把旧版发出去。
+func installerVersionOf(path, name string) string {
+	if r, err := zip.OpenReader(path); err == nil {
+		defer func() { _ = r.Close() }()
+		for _, f := range r.File {
+			if f.FileInfo().IsDir() || !strings.EqualFold(filepath.Base(f.Name), "VERSION") {
+				continue
+			}
+			rc, err := f.Open()
+			if err != nil {
+				break
+			}
+			// 版本号一行足矣；限制读取量，防恶意 zip 里的超大条目
+			buf := make([]byte, 32)
+			n, _ := io.ReadFull(rc, buf)
+			_ = rc.Close()
+			if v := strings.TrimSpace(string(buf[:n])); v != "" && len(v) <= 32 {
+				return strings.TrimPrefix(v, "v")
+			}
+			break
+		}
+	}
+	if m := installerVersionName.FindStringSubmatch(strings.ToLower(name)); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 // FindInstaller 在本机找可发给同事的安装包 zip。
 //
 // 查找顺序：可执行文件同目录 → 用户下载目录。只认 zip，且文件名带 yankdrop
 // （避免把用户桌面随便一个 zip 当成安装包发出去）。
 // 便携包本身就放在发布目录搭档 exe，因此「解压即用」的用户天然具备直传能力。
+//
+// 版本守卫（防「发他新版」发出去的是旧版）：每个候选都解出 VERSION 与
+// 当前版本比对，**版本一致的优先**，同级才按修改时间。全部不一致时仍返回
+// 最新的一个，但 VersionMatch=false——SendInstaller 会拒绝直传，前端转而
+// 引导去下载页。Downloads 里躺着一份改过时间的旧 zip 时，单靠「取最新」
+// 会反向加剧版本碎片，这一步是硬闸门。
 func (s *Service) FindInstaller() (InstallerDTO, error) {
 	candidates := make([]string, 0, 2)
 	if exe, err := os.Executable(); err == nil {
@@ -222,8 +264,12 @@ func (s *Service) FindInstaller() (InstallerDTO, error) {
 	}
 
 	type hit struct {
-		path string
-		info os.FileInfo
+		path    string
+		name    string
+		size    int64
+		modTime time.Time
+		version string
+		matched bool
 	}
 	var hits []hit
 	seen := map[string]bool{}
@@ -246,7 +292,15 @@ func (s *Service) FindInstaller() (InstallerDTO, error) {
 			}
 			full := filepath.Join(dir, e.Name())
 			seen[e.Name()] = true
-			hits = append(hits, hit{full, info})
+			v := installerVersionOf(full, e.Name())
+			hits = append(hits, hit{
+				path:    full,
+				name:    info.Name(),
+				size:    info.Size(),
+				modTime: info.ModTime(),
+				version: v,
+				matched: v != "" && compareVersion(v, CurrentVersion) == 0,
+			})
 		}
 	}
 	if len(hits) == 0 {
@@ -254,14 +308,19 @@ func (s *Service) FindInstaller() (InstallerDTO, error) {
 			"没有找到安装包 zip。把 YankDrop 的便携 zip 放在客户端同目录或「下载」文件夹后再试；也可以用下载页链接发给对方",
 		)
 	}
-	// 同名多版本时取最新修改的——通常就是刚下载的新版。
 	sort.Slice(hits, func(i, j int) bool {
-		return hits[i].info.ModTime().After(hits[j].info.ModTime())
+		if hits[i].matched != hits[j].matched {
+			return hits[i].matched
+		}
+		return hits[i].modTime.After(hits[j].modTime)
 	})
+	best := hits[0]
 	return InstallerDTO{
-		Name: hits[0].info.Name(),
-		Path: hits[0].path,
-		Size: hits[0].info.Size(),
+		Name:         best.name,
+		Path:         best.path,
+		Size:         best.size,
+		Version:      best.version,
+		VersionMatch: best.matched,
 	}, nil
 }
 
