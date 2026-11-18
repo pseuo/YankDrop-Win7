@@ -11,8 +11,17 @@ package transfer
  * 3. **空偏移与满偏移**：0 字节文件、已完整的文件、比声明更大的旧文件，
  *    都不能让续传逻辑陷入死循环或凭空追加。
  *
- * 之所以能在没有真实断网的条件下测：续传的唯一输入是「目标文件里已有多少字节」，
- * 只要在 Receive 之前把半截文件放好，走的就完全是同一条代码路径。
+ * 之所以能在没有真实断网的条件下测：续传的唯一输入是「上次落盘了多少字节」，
+ * 只要在 Receive 之前把残件放好，走的就完全是同一条代码路径。
+ *
+ * ��「残件」到底是什么，必须说准：
+ *
+ * 续传的判据是 **.ydpart 残件 + .ydmeta 指纹 sidecar**，不是最终文件名。
+ * 这一版的测试以前预置的是「最终文件名」（resume.bin）——可实现早就不看它了，
+ * 于是那些用例其实**一次都没走过续传路径**：把残件预置逻辑整个删掉，
+ * 它们照样全绿。这正是「只审读不算验证」的典型反例。
+ * 现在预置的是真正的 .ydpart，并且用「发送端有没有出现校验前缀阶段」
+ * 来证明续传真的发生了（见下面的 sawVerifying 断言）。
  */
 
 import (
@@ -37,7 +46,23 @@ func shaOfBytes(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// TestResumeFromPartialFile 预置一个半截文件，验证只补传剩余部分且摘要正确。
+/**
+ * preplacePart 预置一个「上次传了一半」的残件。
+ *
+ * 写的是 .ydpart（传输中间态）并补上 .ydmeta 指纹 sidecar——
+ * 缺 sidecar 的残件会被判为不可信（见 verifyPartPrefix），从零重传。
+ */
+func preplacePart(t *testing.T, dstDir, name string, content []byte) {
+	t.Helper()
+	pp := filepath.Join(dstDir, name) + partSuffix
+	if err := os.WriteFile(pp, content, 0o644); err != nil {
+		t.Fatalf("预置残件失败：%v", err)
+	}
+	sum := sha256.Sum256(content)
+	writePartMeta(pp, partMeta{Size: int64(len(content)), Digest: hex.EncodeToString(sum[:])})
+}
+
+// TestResumeFromPartialFile 预置半截残件，验证只补传剩余部分且摘要正确。
 func TestResumeFromPartialFile(t *testing.T) {
 	srcDir := t.TempDir()
 	dstDir := t.TempDir()
@@ -47,16 +72,13 @@ func TestResumeFromPartialFile(t *testing.T) {
 
 	path, wantSum := makeFile(t, srcDir, "resume.bin", size, 21)
 
-	// 预置半截文件：内容必须是真实文件的前 sentinel 字节，
-	// 否则续传后拼出来的必然不是原文件（这正好也验证了摘要会报错）
+	// 残件内容必须是真实文件的前 sentinel 字节：
+	// 续传是「接着写」，拼出来的必须是原文件本身。
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("读取源文件失败：%v", err)
 	}
-	partial := filepath.Join(dstDir, "resume.bin")
-	if err := os.WriteFile(partial, raw[:sentinel], 0o644); err != nil {
-		t.Fatalf("预置半截文件失败：%v", err)
-	}
+	preplacePart(t, dstDir, "resume.bin", raw[:sentinel])
 
 	srv := startServer(t)
 
@@ -76,10 +98,20 @@ func TestResumeFromPartialFile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	// 发送端会收到 resume 帧，只从 sentinel 开始发
+	/**
+	 * sawVerifying 是「续传真的发生了」的唯一可靠信号。
+	 *
+	 * 发送端只在 startAt > 0 时才会先读一遍已有前缀来补齐摘要，
+	 * 这段时间没有新字节上网，只报 Verifying=true 的进度。
+	 * 没有这一步，说明残件没被认出来（白预置了），或者对方根本没给偏移。
+	 */
+	var sawVerifying bool
 	var lastSent int64
 	if _, err := Send(ctx, srv.Addr(), []FileEntry{{Name: "resume.bin", Path: path, Size: size}},
 		func(p Progress) {
+			if p.Verifying {
+				sawVerifying = true
+			}
 			lastSent = p.BytesDone
 		}); err != nil {
 		t.Fatalf("发送失败：%v", err)
@@ -92,10 +124,13 @@ func TestResumeFromPartialFile(t *testing.T) {
 		if !res.Verified {
 			t.Errorf("续传后校验未通过")
 		}
-		// 续传的语义：实际新增传输量应远小于文件总大小
 		if res.TotalBytes != size {
 			t.Errorf("总字节应等于完整文件大小：got %d want %d", res.TotalBytes, size)
 		}
+	}
+
+	if !sawVerifying {
+		t.Errorf("没有出现「给已有前缀补摘要」阶段：残件没被认出来，续传路径没走到")
 	}
 
 	// 进度回调里最后一次的值必须回到「整份文件」的量级，而不是只有剩余部分
@@ -112,7 +147,7 @@ func TestResumeFromPartialFile(t *testing.T) {
 	}
 }
 
-// TestResumeSkipsCompletedFile 已完整的文件不该重传，也不该报错。
+// TestResumeSkipsCompletedFile 已完整的残件不该重传，也不该报错。
 func TestResumeSkipsCompletedFile(t *testing.T) {
 	srcDir := t.TempDir()
 	dstDir := t.TempDir()
@@ -120,14 +155,12 @@ func TestResumeSkipsCompletedFile(t *testing.T) {
 	const size = int64(256 * 1024)
 	path, wantSum := makeFile(t, srcDir, "done.bin", size, 22)
 
-	// 目标位置已有完整且内容正确的同一份文件
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("读取源文件失败：%v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dstDir, "done.bin"), raw, 0o644); err != nil {
-		t.Fatalf("预置完整文件失败：%v", err)
-	}
+	// 残件已经是完整的：续传应当从末尾开始，一个字节都不用重传。
+	preplacePart(t, dstDir, "done.bin", raw)
 
 	srv := startServer(t)
 	errCh := make(chan error, 1)
@@ -146,7 +179,18 @@ func TestResumeSkipsCompletedFile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if _, err := Send(ctx, srv.Addr(), []FileEntry{{Name: "done.bin", Path: path, Size: size}}, nil); err != nil {
+	// 完整的残件：发送端只补摘要，不发数据。
+	var sawVerifying bool
+	var maxSent int64
+	if _, err := Send(ctx, srv.Addr(), []FileEntry{{Name: "done.bin", Path: path, Size: size}},
+		func(p Progress) {
+			if p.Verifying {
+				sawVerifying = true
+			}
+			if p.BytesDone > maxSent {
+				maxSent = p.BytesDone
+			}
+		}); err != nil {
 		t.Fatalf("发送失败：%v", err)
 	}
 
@@ -158,26 +202,94 @@ func TestResumeSkipsCompletedFile(t *testing.T) {
 			t.Errorf("已完整文件仍应校验通过")
 		}
 	}
+	if !sawVerifying {
+		t.Errorf("完整残件应被认成断点（应出现补摘要阶段）")
+	}
 	if sum := shaOfFile(t, filepath.Join(dstDir, "done.bin")); sum != wantSum {
 		t.Errorf("内容被意外改动")
 	}
 }
 
-// TestResumeIgnoresOversizedTarget 目标文件比声明更大（同名不同内容）时，必须从头覆盖。
-func TestResumeIgnoresOversizedTarget(t *testing.T) {
+// TestResumeIgnoresOversizedPart 残件比声明更大（同名不同内容）时，必须丢弃重来。
+func TestResumeIgnoresOversizedPart(t *testing.T) {
 	srcDir := t.TempDir()
 	dstDir := t.TempDir()
 
 	const size = int64(200 * 1024)
 	path, wantSum := makeFile(t, srcDir, "conflict.bin", size, 23)
 
-	// 预置一个更大的同名文件：内容完全无关
-	if err := os.WriteFile(
-		filepath.Join(dstDir, "conflict.bin"),
-		make([]byte, size*2),
-		0o644,
-	); err != nil {
-		t.Fatalf("预置冲突文件失败：%v", err)
+	// 预置一个更大的残件：内容完全无关
+	preplacePart(t, dstDir, "conflict.bin", make([]byte, size*2))
+
+	srv := startServer(t)
+	errCh := make(chan error, 1)
+	done := make(chan Result, 1)
+	go func() {
+		res, err := srv.Receive(context.Background(), dstDir, nil)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		done <- res
+	}()
+
+	time.Sleep(120 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// 比声明更大 → 不该被当成续传起点，必须从零重传。
+	var sawVerifying bool
+	if _, err := Send(ctx, srv.Addr(), []FileEntry{{Name: "conflict.bin", Path: path, Size: size}},
+		func(p Progress) {
+			if p.Verifying {
+				sawVerifying = true
+			}
+		}); err != nil {
+		t.Fatalf("发送失败：%v", err)
+	}
+	if sawVerifying {
+		t.Errorf("比声明更大的残件不该被当成续传起点")
+	}
+
+	select {
+	case err := <-errCh:
+		t.Fatalf("接收失败：%v", err)
+	case res := <-done:
+		if !res.Verified {
+			t.Errorf("重传后应校验通过")
+		}
+	}
+
+	got := filepath.Join(dstDir, "conflict.bin")
+	if info, err := os.Stat(got); err != nil || info.Size() != size {
+		t.Errorf("应被重传成声明尺寸 %d，实际 %v", size, info)
+	}
+	if sum := shaOfFile(t, got); sum != wantSum {
+		t.Errorf("重传后内容不一致")
+	}
+}
+
+// TestResumeIgnoresPartWithoutSidecar 没有指纹 sidecar 的残件不可信，必须从零重来。
+//
+// 这条路径防的是「拿别的传输留下的残件冒充续传起点」：
+// 按长度续传会拼出一个「前半是旧内容、后半是新内容」的错位文件，
+// 而且照样落盘、照样自报成功。
+func TestResumeIgnoresPartWithoutSidecar(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+
+	const size = int64(128 * 1024)
+	path, wantSum := makeFile(t, srcDir, "noside.bin", size, 24)
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读取源文件失败：%v", err)
+	}
+	// 只有 .ydpart，没有 .ydmeta。
+	pp := filepath.Join(dstDir, "noside.bin") + partSuffix
+	if err := os.WriteFile(pp, raw[:1024], 0o644); err != nil {
+		t.Fatalf("预置残件失败：%v", err)
 	}
 
 	srv := startServer(t)
@@ -197,8 +309,17 @@ func TestResumeIgnoresOversizedTarget(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if _, err := Send(ctx, srv.Addr(), []FileEntry{{Name: "conflict.bin", Path: path, Size: size}}, nil); err != nil {
+	var sawVerifying bool
+	if _, err := Send(ctx, srv.Addr(), []FileEntry{{Name: "noside.bin", Path: path, Size: size}},
+		func(p Progress) {
+			if p.Verifying {
+				sawVerifying = true
+			}
+		}); err != nil {
 		t.Fatalf("发送失败：%v", err)
+	}
+	if sawVerifying {
+		t.Errorf("没有指纹 sidecar 的残件不该被当成续传起点")
 	}
 
 	select {
@@ -206,16 +327,11 @@ func TestResumeIgnoresOversizedTarget(t *testing.T) {
 		t.Fatalf("接收失败：%v", err)
 	case res := <-done:
 		if !res.Verified {
-			t.Errorf("覆盖后应校验通过")
+			t.Errorf("重传后应校验通过")
 		}
 	}
-
-	got := filepath.Join(dstDir, "conflict.bin")
-	if info, err := os.Stat(got); err != nil || info.Size() != size {
-		t.Errorf("应被覆盖成声明尺寸 %d，实际 %v", size, info)
-	}
-	if sum := shaOfFile(t, got); sum != wantSum {
-		t.Errorf("覆盖后内容不一致")
+	if sum := shaOfFile(t, filepath.Join(dstDir, "noside.bin")); sum != wantSum {
+		t.Errorf("重传后内容不一致")
 	}
 }
 

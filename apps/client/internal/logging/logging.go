@@ -19,6 +19,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/yankdrop/client/internal/config"
 )
 
 const (
@@ -145,11 +147,11 @@ func handlerOpts() *slog.HandlerOptions {
 }
 
 func defaultDir() (string, error) {
-	base, err := os.UserConfigDir()
-	if err != nil || base == "" {
+	base, err := config.Dir()
+	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "yankdrop", "logs"), nil
+	return filepath.Join(base, "logs"), nil
 }
 
 func dirOnce() string {

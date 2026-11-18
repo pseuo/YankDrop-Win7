@@ -111,6 +111,9 @@ type control struct {
 	 * 传一个只含受影响文件的稀疏表比让发送方为每个文件都算一遍更省事。
 	 */
 	Offsets map[int]int64 `json:"offsets,omitempty"`
+	// Discard 是 resume 帧中只接收、不落盘的文件序号，用于发送端空间预检。
+	// 旧客户端不携带此字段时，仍按普通文件估算空间。
+	Discard []int `json:"discard,omitempty"`
 	/**
 	 * Await 是接收方在 resume 帧里给发送方的额外指示。
 	 *
@@ -148,6 +151,31 @@ type control struct {
 	Auth *authProof `json:"auth,omitempty"`
 	// Clip 是 clip-res 帧携带的剪贴板文本（取回方向）。
 	Clip string `json:"clip,omitempty"`
+	// Note 是发送方留下的一句话。
+	//
+	// 传输是「东西过去了」，但人常想知道「这是什么」。浏览器版早有发件备注，
+	// 客户端的聊天里有、文件传输里一直没有。放在 manifest 里，
+	// 接收端在确认弹层与传输记录里都能显示。
+	Note string `json:"note,omitempty"`
+	// PickCapable 表示发送端支持「选择性接收」。
+	//
+	// 接收端要在 decision 里给出子集时，必须先确认对端认这个字段：
+	// 老发送端不认识 Picked，会把全部文件都发过来；接收端若按子集跳过，
+	// 文件流的序号就与对端错位（一号流对二号文件），必然报错。
+	// 两端各自按自己的能力退化——老接收端忽略 PickCapable 照收全部，
+	// 老发送端让新接收端退回全收——不会静默坏数据。
+	PickCapable bool `json:"pickCapable,omitempty"`
+	// Picked 是接收端选中的文件序号（空 = 全收）。
+	//
+	// 只在 PickCapable 为真时才有意义。
+	Picked []int `json:"picked,omitempty"`
+	// Free 是接收端回传的可用磁盘字节数（0 = 不知道）。
+	//
+	// 发送端据此在开流之前就告诉用户「对方只剩 2 GB，装不下这 20 GB」，
+	// 而不是等传到 90% 才在对方那边磁盘满。
+	Free int64 `json:"free,omitempty"`
+	// Paths 是 pull-req 帧携带的远端路径（相对对方的共享根目录）。
+	Paths []string `json:"paths,omitempty"`
 }
 
 // authProof 是传输口令的握手证明。
@@ -245,6 +273,18 @@ const (
 	 */
 	ctrlClipReq = "clip-req"
 	ctrlClipRes = "clip-res"
+	/**
+	 * ctrlPullReq / ctrlPullRes 是「主动从对方那里取文件」的握手。
+	 *
+	 * 方向与常规传输相反：发起方（pull）先发请求，对端（被取的机器）
+	 * 回一份清单再逐个发文件。复用同一套 file-begin/file-end/file-end 帧，
+	 * 因此断点续传、摘要校验、路径清洗这些机制全都直接可用。
+	 *
+	 * 老接收端不认识 pull-req，会按协议错误挂断——发起方拿到明确的失败信息，
+	 * 不会卡住不动。
+	 */
+	ctrlPullReq = "pull-req"
+	ctrlPullRes = "pull-res"
 )
 
 // Result 是传输结果。
@@ -294,6 +334,19 @@ func normalizeConflictPolicy(p ConflictPolicy) ConflictPolicy {
 	}
 }
 
+// OfferFile 是投递清单里的一个条目。
+//
+// 之前 Offer.Files 只有文件名（且最多 8 个），接收端没法告诉用户
+// 「这批一共多大、哪个文件占地方」，也没法让人只挑其中几个。
+type OfferFile struct {
+	// Index 是这个文件在 manifest 里的序号（选中子集时用它回话）。
+	Index int
+	// Name 是清洗后的文件名。
+	Name string
+	// Size 是字节数。
+	Size int64
+}
+
 // Offer 是「有人要给你发东西」的完整描述，交给 UI 决定接不接。
 type Offer struct {
 	// PeerFingerprint 是发送端的证书指纹（来自 TLS 层，不可伪造）。
@@ -302,10 +355,33 @@ type Offer struct {
 	PeerName   string
 	FileCount  int
 	TotalBytes int64
-	// Files 是清洗后的文件名，最多前 8 个，供弹层展示。
+	/**
+	 * Files 是清洗后的文件名，最多前 8 个，供弹层展示。
+	 *
+	 * 保留是为了兼容只读这个字段的老调用方；完整清单在 Entries 里。
+	 */
 	Files []string
+	// Entries 是完整清单（可能很长，UI 负责滚动）。
+	Entries []OfferFile
 	// HasText 表示这批里含文本/剪贴板条目。
 	HasText bool
+	// Note 是发送方留的一句话（可为空）。
+	Note string
+	// PickCapable 为真时，接收端可以在决策里挑一个子集（只收其中几个）。
+	//
+	// 为假时（对端是老版本）挑子集会让两边的文件流序号错位，
+	// 所以此时只能全收或全拒。
+	PickCapable bool
+}
+
+// Decision 是接收端对一次投递的结论。
+type Decision struct {
+	// Accept 是接不接。
+	Accept bool
+	// Picked 是要接的文件序号（空 = 全部都接）。
+	//
+	// 只有对端声明 PickCapable 时才生效，否则整份决策会退回「全收」。
+	Picked []int
 }
 
 // ReceiveOptions 是接收端的可选配置。零值等价于默认改名策略、不确认、不限量。
@@ -316,8 +392,31 @@ type ReceiveOptions struct {
 	 *
 	 * 实现方（GUI）应阻塞到用户点「接受 / 拒绝」，并自行控制超时。
 	 * 为 nil 表示不确认，直接接收（CLI 与自动化场景）。
+	 *
+	 * 只能表达「全收或全拒」。要表达「只收其中几个」请用 DecideFiles——
+	 * 两个回调并存时 DecideFiles 优先，Decide 不会被调用。
 	 */
 	Decide func(ctx context.Context, offer Offer) bool
+	/**
+	 * DecideFiles 是「接不接 + 接哪几个」的决策入口。
+	 *
+	 * 返回的 Picked 是要接的文件序号；为空表示全收。
+	 * 只有对端声明支持（Offer.PickCapable）时才会真的按子集发，
+	 * 否则一律退回全收——老发送端会无视子集把文件全发过来，
+	 * 接收端若按子集跳过就会与对端的文件流序号错位。
+	 */
+	DecideFiles func(ctx context.Context, offer Offer) Decision
+	/**
+	 * ShareRoot 是「允许别人来取」的目录根。
+	 *
+	 * 非空时，本机除了被动接收，也接受对方的 pull 请求：从这个根目录
+	 * 下按相对路径取文件。留空表示不开放取件——对方来 pull 会收到
+	 * 「对方没有开放取件目录」。
+	 *
+	 * 所有请求路径都要拼到根下再校验（见 resolveSharePath），
+	 * 绝不能直接用请求里的路径开文件。
+	 */
+	ShareRoot string
 	// MaxBytes > 0 时限制单次接收的总字节数（0 = 不限）。
 	MaxBytes int64
 	/**
@@ -493,7 +592,20 @@ type SendOptions struct {
 	 * 重放一次握手也会因清单不同而对不上。
 	 */
 	Passphrase string
+	/**
+	 * Note 是给接收方看的一句话（可为空）。
+	 *
+	 * 写进 manifest，接收端在确认弹层与传输记录里显示。
+	 * 长度上限见 noteMaxLen。
+	 */
+	Note string
 }
+
+// noteMaxLen 是留言的长度上限（字节）。
+//
+// manifest 是控制帧，单帧体积有上限；留言是给人看的一句话，
+// 超长说明用错了地方。超限直接截断，不报错——留言不该让整次传输失败。
+const noteMaxLen = 512
 
 // partSuffix 是传输中文件的临时后缀。
 //
@@ -903,6 +1015,15 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 		}
 		return Result{}, ErrClipHandled
 	}
+	if manifest.Type == ctrlPullReq {
+		/**
+		 * 「对方来取文件」：方向反过来了，本机是**被取方**。
+		 *
+		 * 这条路只在开放了取件目录时才有意义（opts.ShareRoot 非空），
+		 * 否则回一句「没有开放取件目录」让对方知道原因，而不是让它干等超时。
+		 */
+		return c.servePull(ctx, ctrlStream, ctrlReader, manifest, opts)
+	}
 	if manifest.Type != ctrlManifest {
 		return Result{}, fmt.Errorf("协议错误：期望 %s，收到 %s", ctrlManifest, manifest.Type)
 	}
@@ -949,12 +1070,9 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 		return Result{}, rejectAndWait(conn, ctrlStream,
 			fmt.Sprintf("这批文件共 %d 字节，超过本机单次接收上限 %d 字节", declared, opts.MaxBytes))
 	}
-	if opts.FreeSpace != nil {
-		if free := opts.FreeSpace(); free > 0 && declared > free {
-			return Result{}, rejectAndWait(conn, ctrlStream,
-				fmt.Sprintf("磁盘空间不足：需要 %d 字节，可用 %d 字节", declared, free))
-		}
-	}
+	// 磁盘空间检查放在**算完续传偏移之后**：要写进磁盘的是「还没收到的部分」，
+	// 已落盘的前缀早就占着空间了。用整份大小去比，会把「续传一个已传 90% 的
+	// 大文件」误判成空间不够——而实际只需要那 10%。检查挪到下面做。
 
 	// 按设备分目录收件：拿到对端身份（TLS 指纹不可伪造 + 自称名）后才可能决定子目录。
 	// 回调返回相对名，拼到根目录下——所有下游（planConflict/partPath/MkdirAll）自动生效。
@@ -972,6 +1090,7 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 	names := safeNames(manifest.Files)
 	digests := make(map[int]string, len(manifest.Files))
 	plan := planConflict(destDir, names, policy)
+	var pickedSet map[int]bool
 	savedPaths := make([]string, 0, len(names))
 	var texts []string
 	dedupHits := 0 // 内容去重命中的文件数（内容已存在，本次不重复落盘）
@@ -1035,25 +1154,73 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 		}
 	}
 
+	/**
+	 * 磁盘空间：真正要写进磁盘的是「还没收到的部分」。
+	 *
+	 * 续传时已落盘的前缀早就占着空间了，用整份大小去比会把
+	 * 「续传一个已传 90% 的大文件」误判成空间不够。
+	 * 需要 = Σ(声明大小 - 已落盘偏移)。
+	 */
+	free := int64(0)
+	if opts.FreeSpace != nil {
+		free = opts.FreeSpace()
+	}
+	var need int64
+	var discard []int
+	for i, meta := range manifest.Files {
+		if meta.Text || plan.skip[i] {
+			discard = append(discard, i)
+			continue
+		}
+		need += meta.Size - resumeOffsets[i]
+	}
+
+	needsDecision := opts.Decide != nil || opts.DecideFiles != nil
+	/**
+	 * 没有确认环节时（CLI、自动化）空间不够就直接拒收——没人能替你挑。
+	 *
+	 * 有确认环节时**不在这里拒**：把可用空间报给发送端，让界面显示
+	 * 「对方只剩 2 GB」，由用户挑几个装得下的文件——这正是选择性接收
+	 * 最实在的用处。挑完再按子集复核一次（见下面的 pickedNeed 检查）。
+	 */
+	if !needsDecision && free > 0 && need > free {
+		return Result{}, rejectAndWait(conn, ctrlStream,
+			fmt.Sprintf("磁盘空间不足：还需要写入 %d 字节，可用 %d 字节", need, free))
+	}
+
 	// resume 帧总是发（哪怕 Offsets 为空）：发送方只保留「等 resume」一条路径。
-	resumeFrame := control{Type: ctrlResume, Offsets: resumeOffsets}
-	if opts.Decide != nil {
+	//
+	// Free 一并回传：发送端据此在开流之前就告诉用户「对方只剩 2 GB，
+	// 装不下这 20 GB」，而不是等传到 90% 才在对方那边磁盘满。
+	resumeFrame := control{Type: ctrlResume, Offsets: resumeOffsets, Free: free, Discard: discard}
+	if needsDecision {
 		resumeFrame.Await = awaitAsk
 	}
 	if err := writeControl(ctrlStream, resumeFrame); err != nil {
-		return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
+		return resultOf(manifest, pickedSet, diskTotal, started, false, savedPaths, texts, peerFP),
 			fmt.Errorf("回传续传偏移失败：%w", err)
 	}
 
+	/**
+	 * pickedSet 是「接收端选中的文件序号」集合。
+	 *
+	 * 为 nil 表示全收。子集只在**对端声明支持**时才生效：
+	 * 老发送端不认识 Picked，会把全部文件都发过来；接收端若按子集跳过，
+	 * 文件流的序号就与对端错位（一号流对二号文件），必然报错。
+	 * 所以这里宁可不生效，也不能错位。
+	 */
+
 	// 需要确认时，先让用户决定再接数据流。
 	// 顺序很关键：resume 已经发出（发送方据此知道要等），decision 必须在开流之前写。
-	if opts.Decide != nil {
+	if needsDecision {
 		offer := Offer{
 			PeerFingerprint: peerFP,
 			PeerName:        manifest.From,
 			FileCount:       len(manifest.Files),
 			TotalBytes:      declared,
 			HasText:         hasText,
+			Note:            manifest.Note,
+			PickCapable:     manifest.PickCapable,
 		}
 		for i, n := range names {
 			if i >= 8 {
@@ -1061,12 +1228,55 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 			}
 			offer.Files = append(offer.Files, n)
 		}
-		accepted := opts.Decide(ctx, offer)
-		if err := writeControl(ctrlStream, control{Type: ctrlDecision, Accept: accepted}); err != nil {
-			return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
+		for i, n := range names {
+			size := int64(0)
+			if i < len(manifest.Files) {
+				size = manifest.Files[i].Size
+			}
+			offer.Entries = append(offer.Entries, OfferFile{Index: i, Name: n, Size: size})
+		}
+
+		var decision Decision
+		if opts.DecideFiles != nil {
+			decision = opts.DecideFiles(ctx, offer)
+		} else {
+			decision = Decision{Accept: opts.Decide(ctx, offer)}
+		}
+		/**
+		 * 子集只在「对端声明支持」且「确实挑了东西」时生效。
+		 *
+		 * 空 Picked 的语义是「全收」——想一个都不收，实现方应该给
+		 * Accept=false（那是明确的拒绝，与「没挑」不是一回事）。
+		 */
+		if decision.Accept && manifest.PickCapable && len(decision.Picked) > 0 {
+			pickedSet = make(map[int]bool, len(decision.Picked))
+			for _, idx := range decision.Picked {
+				if idx >= 0 && idx < len(manifest.Files) {
+					pickedSet[idx] = true
+				}
+			}
+			// 全是越界序号 = 实际上什么都没挑：当成全拒，
+			// 否则会传完全部却一个都不落盘。
+			if len(pickedSet) == 0 {
+				decision.Accept = false
+				pickedSet = nil
+			}
+		}
+		decisionFrame := control{Type: ctrlDecision, Accept: decision.Accept}
+		if pickedSet != nil {
+			picked := make([]int, 0, len(pickedSet))
+			for i := range manifest.Files {
+				if pickedSet[i] {
+					picked = append(picked, i)
+				}
+			}
+			decisionFrame.Picked = picked
+		}
+		if err := writeControl(ctrlStream, decisionFrame); err != nil {
+			return resultOf(manifest, pickedSet, diskTotal, started, false, savedPaths, texts, peerFP),
 				fmt.Errorf("回传接收决定失败：%w", err)
 		}
-		if !accepted {
+		if !decision.Accept {
 			/**
 			 * 拒绝也要「把话说完」再挂断。
 			 *
@@ -1080,7 +1290,50 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 			case <-conn.Context().Done():
 			case <-time.After(2 * time.Second):
 			}
-			return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP), ErrRejected
+			return resultOf(manifest, pickedSet, diskTotal, started, false, savedPaths, texts, peerFP), ErrRejected
+		}
+		/**
+		 * 空间复核：按**最终要收的集合**再算一次。
+		 *
+		 * 前面没有硬拒是有意的——界面上有「只挑装得下的几个」这条路。
+		 * 但用户要是「全都要」，而全都要确实装不下，这里必须拦下来，
+		 * 并把「需要多少、还剩多少」说清楚。
+		 */
+		{
+			var finalNeed int64
+			for i, meta := range manifest.Files {
+				if (pickedSet != nil && !pickedSet[i]) || meta.Text || plan.skip[i] {
+					continue
+				}
+				finalNeed += meta.Size - resumeOffsets[i]
+			}
+			if finalNeed < 0 {
+				finalNeed = 0
+			}
+			if free > 0 && finalNeed > free {
+				scope := "这批文件"
+				if pickedSet != nil {
+					scope = "选中的文件"
+				}
+				return Result{}, rejectAndWait(conn, ctrlStream,
+					fmt.Sprintf("磁盘空间不足：%s还需要写入 %d 字节，可用 %d 字节", scope, finalNeed, free))
+			}
+		}
+		/**
+		 * 子集确定后，进度与总量口径跟着子集走。
+		 *
+		 * 两端报的总字节必须都是「实际在传的那几个」：发送端只发子集，
+		 * 接收端也只收子集，若接收端还按整批算，两边的 TotalBytes 就对不上，
+		 * 记录里会出现「发了 20 GB 收了 3 MB」这种看不懂的记录。
+		 */
+		if pickedSet != nil {
+			var pickedTotal int64
+			for i := range manifest.Files {
+				if pickedSet[i] {
+					pickedTotal += manifest.Files[i].Size
+				}
+			}
+			declared = pickedTotal
 		}
 	}
 
@@ -1100,11 +1353,21 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 		reason := fmt.Sprintf(format, args...)
 		failControl(ctrlStream, reason)
 		closeCode, closeReason = 1, reason
-		return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
+		return resultOf(manifest, pickedSet, diskTotal, started, false, savedPaths, texts, peerFP),
 			errors.New(reason)
 	}
 
 	for i, meta := range manifest.Files {
+		/**
+		 * 没被选中的文件：发送端根本不会为它开流，直接跳过。
+		 *
+		 * 这里**不能**照样 AcceptStream：那样接到的会是下一个（被选中的）
+		 * 文件的流，序号就错位了（一号流对二号文件），
+		 * 表现为「文件头顺序不符」的协议错误。
+		 */
+		if pickedSet != nil && !pickedSet[i] {
+			continue
+		}
 		// 每个文件一条独立流，接收方按开启顺序 Accept
 		stream, err := conn.AcceptStream(ctx)
 		if err != nil {
@@ -1133,7 +1396,7 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 				if onProgress != nil {
 					onProgress(Progress{
 						BytesDone:  total + done,
-						BytesTotal: manifest.Total,
+						BytesTotal: declared,
 						FileName:   names[i],
 					})
 				}
@@ -1168,7 +1431,7 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 				if onProgress != nil {
 					onProgress(Progress{
 						BytesDone:  total + done,
-						BytesTotal: manifest.Total,
+						BytesTotal: declared,
 						FileName:   names[i],
 					})
 				}
@@ -1237,7 +1500,7 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 	// 而字节数一致并不能证明内容一致。
 	if err := writeControl(ctrlStream, control{Type: ctrlDigests, Digests: digests}); err != nil {
 		// 回传失败不致命：文件已在磁盘上，只是这次没法交叉验证
-		return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP), nil
+		return resultOf(manifest, pickedSet, diskTotal, started, false, savedPaths, texts, peerFP), nil
 	}
 
 	/**
@@ -1264,10 +1527,10 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 		// 外层 defer 会关掉连接。数据早已 Flush，不影响已落盘的文件。
 	}
 
-	res := resultOf(manifest, diskTotal, started, true, savedPaths, texts, peerFP)
+	res := resultOf(manifest, pickedSet, diskTotal, started, true, savedPaths, texts, peerFP)
 	res.Skipped = 0
-	for _, s := range plan.skip {
-		if s {
+	for i, s := range plan.skip {
+		if s && (pickedSet == nil || pickedSet[i]) {
 			res.Skipped++
 		}
 	}
@@ -1336,9 +1599,13 @@ func receiveText(r io.Reader, expected int64) (string, string, error) {
 	return string(buf), hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-func resultOf(manifest control, total int64, started time.Time, verified bool, savedPaths, texts []string, peerFP string) Result {
+func resultOf(manifest control, picked map[int]bool, total int64, started time.Time, verified bool, savedPaths, texts []string, peerFP string) Result {
+	fileCount := len(manifest.Files)
+	if picked != nil {
+		fileCount = len(picked)
+	}
 	return Result{
-		FileCount:       len(manifest.Files),
+		FileCount:       fileCount,
 		TotalBytes:      total,
 		Duration:        time.Since(started),
 		Verified:        verified,
@@ -1350,10 +1617,16 @@ func resultOf(manifest control, total int64, started time.Time, verified bool, s
 }
 
 // Receive 接受一个连接并把文件收到 destDir。
-// 兼容旧调用与 CLI：保持覆盖 + 断点续传语义。GUI 走 ReceiveWithOptions 显式
-// 传用户配置的冲突策略（默认改名），避免静默覆盖丢文件。
+//
+// 默认策略是**改名保底**（report.pdf → report (2).pdf），与 GUI 完全一致。
+//
+// 旧版本这里写死的是覆盖语义。CLI 直接用了它，于是「同一个文件收到两次」
+// 会静默把用户的第一份冲掉——而 GUI 走 ReceiveWithOptions 传的是改名策略，
+// 同一件事在两个入口有两种结果，CLI 那条还恰好是最不可接受的那种
+// （同名覆盖会静默丢失用户数据）。默认值必须指向安全的那一侧：
+// 要覆盖的调用方自己显式传 ReceiveOptions。
 func (s *Server) Receive(ctx context.Context, destDir string, onProgress func(Progress)) (Result, error) {
-	return s.ReceiveWithOptions(ctx, destDir, ReceiveOptions{ConflictPolicy: ConflictOverwrite}, onProgress)
+	return s.ReceiveWithOptions(ctx, destDir, ReceiveOptions{ConflictPolicy: ConflictRename}, onProgress)
 }
 
 // Send 以默认选项发送（不校验指纹、不等待确认）。
@@ -1566,7 +1839,8 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 		auth = &authProof{Salt: salt, Proof: computeAuthProof(salt, opts.Passphrase, files)}
 	}
 
-	if err := writeManifest(ctrlStream, files, total, opts.FromName, auth); err != nil {
+	if err := writeManifest(ctrlStream, files, total, opts.FromName, auth,
+		truncateNote(opts.Note), true); err != nil {
 		return Result{}, fmt.Errorf("发送清单失败：%w", err)
 	}
 
@@ -1589,7 +1863,9 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 	 *   用户会以为客户端卡死。宁可把兼容代价压到 5 秒。
 	 */
 	resumeOffsets := map[int]int64{}
+	var discard map[int]bool
 	awaitConfirm := false
+	peerFree := int64(0)
 	{
 		resumeTimer := time.NewTimer(5 * time.Second)
 		defer resumeTimer.Stop()
@@ -1615,13 +1891,19 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 				case ctrlResume:
 					resumeOffsets = r.msg.Offsets
 					awaitConfirm = r.msg.Await == awaitAsk
+					peerFree = r.msg.Free
+					discard = make(map[int]bool, len(r.msg.Discard))
+					for _, i := range r.msg.Discard {
+						if i >= 0 && i < len(files) {
+							discard[i] = true
+						}
+					}
 					for i, off := range resumeOffsets {
 						// 防御：对端给的偏移超出声明尺寸说明协议错乱，按 0 处理重新传
 						if i < 0 || i >= len(files) || off < 0 || off > files[i].Size {
 							delete(resumeOffsets, i)
 							continue
 						}
-						sent += off
 					}
 					break waitResume
 				default:
@@ -1632,12 +1914,44 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 	}
 
 	/**
+	 * 对方磁盘空间预检。
+	 *
+	 * 接收端在 resume 帧里回传了它的可用空间（Free）。装不下就该在开流之前
+	 * 说清楚——「对方只剩 2 GB」比传到 90% 才在对方那边磁盘满友好得多。
+	 *
+	 * 需要算「还没传过去的部分」：续传时已落盘的前缀不占新空间。
+	 *
+	 * 对方在等确认（Await="ask"）时**不在这里失败**：那种情况下对方界面上
+	 * 有「只挑装得下的几个」的选择，由它决定。让它先选完再说。
+	 */
+	if !awaitConfirm && peerFree > 0 {
+		var need int64
+		for i, f := range files {
+			if f.Text || discard[i] {
+				continue
+			}
+			need += f.Size - resumeOffsets[i]
+		}
+		if need > peerFree {
+			return Result{}, fmt.Errorf("对方磁盘空间不足：本次还需要 %d 字节，对方只剩 %d 字节",
+				need, peerFree)
+		}
+	}
+
+	/**
 	 * 对方要求「先确认再接」时，在这里等决定，**不要**先开数据流。
 	 *
 	 * 为什么值得多等这一下：不确认就开流的话，对方一旦点「拒绝」，
 	 * 我已经白白往网络里灌了几十 MB。等待是有上限的（默认 3 分钟，
 	 * 可被调用方的 ctx 提前打断），超时按「对方没响应」报错，不静默继续。
 	 */
+	/**
+	 * picked 是接收端选中的文件序号集合（nil = 全要）。
+	 *
+	 * 只有新接收端 + 对方声明支持时才会有子集。旧接收端不会给子集，
+	 * 这里自然按全发处理——不需要额外的兼容分支。
+	 */
+	var picked map[int]bool
 	if awaitConfirm {
 		timeout := opts.DecisionTimeout
 		if timeout <= 0 {
@@ -1663,12 +1977,62 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 				if !d.msg.Accept {
 					return Result{}, ErrRejected
 				}
+				if len(d.msg.Picked) > 0 {
+					picked = make(map[int]bool, len(d.msg.Picked))
+					for _, idx := range d.msg.Picked {
+						if idx >= 0 && idx < len(files) {
+							picked[idx] = true
+						}
+					}
+					if len(picked) == 0 {
+						// 对方说「一个都不收」但又点了接受：按全拒处理，
+						// 否则会传完全部却一个都不落盘。
+						return Result{}, ErrRejected
+					}
+				}
 				break waitDecision
 			}
 		}
 	}
+	if awaitConfirm && peerFree > 0 {
+		var need int64
+		for i, f := range files {
+			if (picked != nil && !picked[i]) || f.Text || discard[i] {
+				continue
+			}
+			off := resumeOffsets[i]
+			if off < 0 || off > f.Size {
+				off = 0
+			}
+			need += f.Size - off
+		}
+		if need > peerFree {
+			return Result{}, fmt.Errorf("对方磁盘空间不足：选中的文件还需要 %d 字节，对方只剩 %d 字节",
+				need, peerFree)
+		}
+	}
 
-	for i, f := range files {
+	/**
+	 * sendIdx 是「实际要发的文件序号」，progressTotal 是它们的总字节。
+	 *
+	 * 两者的口径必须与接收端一致（接收端按子集算 declared）：
+	 * 否则进度条的百分比会失真（基数是整批、分子是子集，永远到不了 100%），
+	 * 两端报的 TotalBytes 也会对不上。
+	 */
+	sendIdx := make([]int, 0, len(files))
+	var progressTotal int64
+	for i := range files {
+		if picked != nil && !picked[i] {
+			continue
+		}
+		sendIdx = append(sendIdx, i)
+		progressTotal += files[i].Size
+		sent += resumeOffsets[i]
+	}
+
+	var priorBytes int64
+	for _, i := range sendIdx {
+		f := files[i]
 		startAt := resumeOffsets[i]
 
 		stream, err := conn.OpenStreamSync(ctx)
@@ -1689,16 +2053,14 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 		 * 校验才有意义——否则每次续传都会报「内容不一致」。
 		 */
 		/*
-		 * 进度的基数必须是「此前文件已完成的字节」，**不含本文件的续传偏移**。
-		 * done 已经是「本文件累计已发字节」（含 startAt），若基数里再算一次偏移，
-		 * 续传时进度会虚高到接近 100%，用户会以为卡住了。
+		 * 进度的基数是此前已发送文件的完整大小，不含本文件续传偏移。
+		 * done 已经包含本文件偏移，未选文件的偏移也不应进入基数。
 		 */
-		priorBytes := sent - startAt
 		sum, written, err := sendFileFrom(ctx, stream, f.Path, startAt, opts.BytesPerSecond, opts.Gate, func(done int64, verifying bool) {
 			if onProgress != nil {
 				onProgress(Progress{
 					BytesDone:  priorBytes + done,
-					BytesTotal: total,
+					BytesTotal: progressTotal,
 					FileName:   f.Name,
 					Verifying:  verifying,
 				})
@@ -1711,8 +2073,8 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 			return Result{}, fmt.Errorf("「%s」实际大小与声明不符：%d vs %d", f.Name, written, f.Size)
 		}
 		localDigests[i] = sum
-		// sent 已经在 resume 阶段预置了 startAt，这里只加本次新增的
 		sent += written - startAt
+		priorBytes += f.Size
 
 		// 关闭写方向，让对端读到 EOF。
 		// 注意是 Close 而不是 CancelWrite：后者会重置流并丢弃未送达的数据。
@@ -1735,7 +2097,7 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 	digestTimer := time.NewTimer(2 * time.Minute)
 	defer digestTimer.Stop()
 
-	res := Result{FileCount: len(files), TotalBytes: sent, PeerFingerprint: peerFP}
+	res := Result{FileCount: len(sendIdx), TotalBytes: sent, PeerFingerprint: peerFP}
 
 	var gotDigests control
 waitDigest:
@@ -1771,7 +2133,9 @@ waitDigest:
 	res.Duration = time.Since(started)
 	{
 		var mismatches []int
-		for i := range files {
+		// 只比**实际发过的**文件：接收端只收子集时，没发的那几个自然没有摘要，
+		// 拿它们去比会把「对方没要这几个」误报成「内容不一致」。
+		for _, i := range sendIdx {
 			theirs, ok := gotDigests.Digests[i]
 			if !ok || theirs != localDigests[i] {
 				mismatches = append(mismatches, i)
@@ -1951,7 +2315,7 @@ func (r *rateLimiter) wait(n int64) {
 // limiterBufSize 按限速档位选择数据分片大小。
 //
 // 低速档：每片 ~330ms 的数据量，单次睡眠长，定时器粒度误差 ≤ ~3%
-//（旧版 100ms 一片时误差 ~15%）；下限 32 KiB 保证极低速（<96 KB/s）不至于
+// （旧版 100ms 一片时误差 ~15%）；下限 32 KiB 保证极低速（<96 KB/s）不至于
 // 一片塞太久。高速档：8 MiB 一片，减少睡眠次数，配合容忍带让
 // 10240 MB/s 的档位真正跑得起来。
 func limiterBufSize(bps int64) int {
@@ -2187,9 +2551,12 @@ func readControl(r *lineReader) (control, error) {
  * 最后一页 More=false。接收端在回 resume 之前会把所有页读完，
  * 因此发送端发完所有页才进入「等 resume」——时序没有第二种。
  */
-func writeManifest(w io.Writer, files []FileEntry, total int64, from string, auth *authProof) error {
+func writeManifest(w io.Writer, files []FileEntry, total int64, from string, auth *authProof, note string, pickCapable bool) error {
 	if len(files) <= manifestPageFiles {
-		return writeControl(w, control{Type: ctrlManifest, Files: files, Total: total, From: from, Auth: auth})
+		return writeControl(w, control{
+			Type: ctrlManifest, Files: files, Total: total, From: from,
+			Auth: auth, Note: note, PickCapable: pickCapable,
+		})
 	}
 	for start := 0; start < len(files); start += manifestPageFiles {
 		end := start + manifestPageFiles
@@ -2200,7 +2567,10 @@ func writeManifest(w io.Writer, files []FileEntry, total int64, from string, aut
 		more := end < len(files)
 		var err error
 		if start == 0 {
-			err = writeControl(w, control{Type: ctrlManifest, Files: page, Total: total, From: from, Auth: auth, More: more})
+			err = writeControl(w, control{
+				Type: ctrlManifest, Files: page, Total: total, From: from,
+				Auth: auth, Note: note, PickCapable: pickCapable, More: more,
+			})
 		} else {
 			err = writeControl(w, control{Type: ctrlManifestMore, Files: page, More: more})
 		}

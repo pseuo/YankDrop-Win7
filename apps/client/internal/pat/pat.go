@@ -28,6 +28,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/yankdrop/client/internal/config"
 )
 
 // Prefix 是令牌的固定前缀。与服务端 shared 里的 PAT_PREFIX 必须一致。
@@ -55,11 +57,11 @@ type Store struct {
 // 用「用户配置目录」而不是当前目录：当前目录常是代码仓库，
 // 一个 `ydp_` 开头的字符串被 commit 进去，是这类凭据最常见的泄露方式。
 func DefaultStore() (Store, error) {
-	dir, err := os.UserConfigDir()
+	dir, err := config.Dir()
 	if err != nil {
 		return Store{}, fmt.Errorf("找不到用户配置目录：%w", err)
 	}
-	return Store{Path: filepath.Join(dir, "yankdrop", "token")}, nil
+	return Store{Path: filepath.Join(dir, "token")}, nil
 }
 
 // Load 读回令牌。

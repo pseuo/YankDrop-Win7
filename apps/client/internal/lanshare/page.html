@@ -59,6 +59,28 @@
   a.dl{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);
     border:1px solid var(--line);border-radius:12px;padding:12px;font-size:14px;margin-top:8px}
   a.dl svg{width:18px;height:18px;color:var(--brand);flex:0 0 auto}
+  .dlimg{width:44px;height:44px;border-radius:8px;object-fit:cover;flex:0 0 auto;border:1px solid var(--line);background:var(--line)}
+  a.all{justify-content:center;color:var(--brand);font-weight:600}
+  /* LIVE / 动态 徽标：叠在缩略右下角，点开浮层播放 */
+  .thumb-wrap{position:relative;flex:0 0 auto}
+  .badge{position:absolute;right:-4px;bottom:-4px;font-size:9px;font-weight:700;letter-spacing:.04em;
+    background:var(--brand);color:#07161c;border-radius:999px;padding:2px 6px;cursor:pointer;
+    border:none;line-height:1.2;-webkit-user-select:none;user-select:none}
+  .badge.play{background:var(--ink);color:var(--bg);font-size:10px;padding:2px 5px}
+  .nm-badge{font-size:9px;font-weight:700;color:var(--brand);border:1px solid var(--brand);
+    border-radius:999px;padding:1px 6px;margin-left:6px;flex:0 0 auto;cursor:pointer}
+  /* 视频浮层：实况照片 / 动态照片的播放器 */
+  #vidMask{position:fixed;inset:0;background:rgba(4,8,12,.88);display:flex;
+    align-items:center;justify-content:center;flex-direction:column;gap:12px;z-index:99}
+  #vidMask video{max-width:92vw;max-height:78vh;border-radius:12px;background:#000}
+  #vidClose{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.4);
+    border-radius:999px;padding:8px 22px;min-height:0;font-size:14px}
+  .quick{display:flex;gap:8px;margin-top:10px}
+  button.sm{min-height:40px;padding:8px 12px;font-size:13.5px;border-radius:10px;flex:1}
+  .push{display:flex;gap:10px;align-items:flex-start}
+  .push .txt{flex:1;font-size:14px;word-break:break-all;white-space:pre-wrap}
+  .push .act{display:flex;gap:8px;flex:0 0 auto}
+  .push button.sm{min-height:36px;padding:6px 10px}
   .empty{color:var(--muted);font-size:13px;padding:6px 0}
   .toast{position:fixed;left:16px;right:16px;bottom:24px;max-width:520px;margin:0 auto;
     background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;
@@ -73,8 +95,9 @@
   <header>
     <div class="logo"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M14.4 2.6 5.8 13.1a.6.6 0 0 0 .47.99h3.9l-1.2 7.3a.5.5 0 0 0 .88.4l8.4-11.1a.6.6 0 0 0-.47-.98h-3.9l1.3-7.3a.5.5 0 0 0-.88-.41z"/></svg></div>
     <div>
-      <h1 id="t-title">拽一下 · 手机互传</h1>
-      <div class="sub" id="t-sub">正在连接…</div>
+    <h1 id="t-title">拽一下 · 手机互传</h1>
+    <div class="sub" id="t-sub">正在连接…</div>
+    <button class="ghost sm" id="retry" hidden style="margin-top:8px">重新连接</button>
     </div>
   </header>
 
@@ -86,7 +109,25 @@
       <span id="t-pick2">可以多选，也可以把文件拖进来</span>
     </div>
     <input type="file" id="file" multiple hidden>
+    <input type="file" id="fileImg" accept="image/*" multiple hidden>
+    <input type="file" id="fileCam" accept="image/*" capture="environment" hidden>
+    <div class="quick">
+      <button class="ghost sm" id="btnCam">拍照</button>
+      <button class="ghost sm" id="btnAlbum">从相册选</button>
+    </div>
     <div class="list" id="ups"></div>
+  </div>
+
+  <!-- 电脑推来的文字卡：验证码/链接「在电脑看到、在手机用」的唯一通道 -->
+  <div class="card" id="pushCard" hidden>
+    <h2 id="t-push">电脑发来一段文字</h2>
+    <div class="push">
+      <div class="txt" id="pushTxt"></div>
+      <div class="act">
+        <button class="ghost sm" id="pushCopy">复制</button>
+        <button class="ghost sm" id="pushHide">收起</button>
+      </div>
+    </div>
   </div>
 
   <div class="card">
@@ -105,6 +146,11 @@
   <div class="foot" id="t-foot">只在这片局域网内传输 · 不经服务器</div>
 </div>
 <div class="toast" id="toast"></div>
+<!-- 实况/动态照片播放浮层：video 由 JS 动态给 src，CSP 已放行 media-src 'self' -->
+<div id="vidMask" hidden>
+  <video id="vid" controls playsinline autoplay></video>
+  <button id="vidClose">关闭</button>
+</div>
 
 <script>
 (function () {
@@ -116,20 +162,33 @@
     up: ['发文件给他', 'Send files'],
     pick: ['点这里选文件', 'Tap to choose files'],
     pick2: ['可以多选，也可以把文件拖进来', 'You can pick several at once'],
+    cam: ['拍照', 'Camera'],
+    album: ['从相册选', 'Album'],
     text: ['发一段文字', 'Send text'],
     textPh: ['粘一段话或一个链接，他会直接收到剪贴板里', 'Paste a message or link — it lands in their clipboard'],
     send: ['发送', 'Send'],
     down: ['从他这里取文件', 'Download from them'],
     none: ['他还没有开放文件', 'Nothing shared yet'],
+    all: ['全部下载（zip 包）', 'Download all (.zip)'],
     foot: ['只在这片局域网内传输 · 不经服务器', 'LAN only · never leaves the network'],
     uploading: ['上传中', 'Uploading'],
     waiting: ['排队中', 'Waiting'],
     done: ['已送达', 'Delivered'],
     failed: ['失败', 'Failed'],
+    retrying: ['重连中', 'Retrying'],
     sentText: ['已发送', 'Sent'],
     emptyText: ['内容为空', 'Empty'],
     tooBig: ['超过单文件上限', 'Too large'],
-    dropped: ['正在接收…', 'Receiving…']
+    dropped: ['正在接收…', 'Receiving…'],
+    pushT: ['电脑发来一段文字', 'Text from the computer'],
+    copy: ['复制', 'Copy'],
+    copied: ['已复制', 'Copied'],
+    hide: ['收起', 'Hide'],
+    disc: ['连接已断开', 'Disconnected'],
+    reconnect: ['重新连接', 'Reconnect'],
+    live: ['实况', 'Live'],
+    motion: ['动态', 'Motion'],
+    close: ['关闭', 'Close']
   };
   function t(k){ var v = dict[k]; return v ? (zh ? v[0] : v[1]) : k; }
   function $(id){ return document.getElementById(id); }
@@ -152,33 +211,55 @@
   $('t-up').textContent = t('up');
   $('t-pick').textContent = t('pick');
   $('t-pick2').textContent = t('pick2');
+  $('btnCam').textContent = t('cam');
+  $('btnAlbum').textContent = t('album');
   $('t-text').textContent = t('text');
   $('text').placeholder = t('textPh');
   $('sendText').textContent = t('send');
   $('t-down').textContent = t('down');
   $('t-foot').textContent = t('foot');
+  $('t-push').textContent = t('pushT');
+  $('pushCopy').textContent = t('copy');
+  $('pushHide').textContent = t('hide');
+  $('retry').textContent = t('reconnect');
+  $('vidClose').textContent = t('close');
   if (!zh) document.documentElement.lang = 'en';
 
   var maxBytes = 0;
+  var pushHiddenAt = 0;   // 「收起」过的推送时间戳：更旧的推送不再打扰
+
+  function showDisconnect(){
+    $('t-sub').textContent = t('disc');
+    $('retry').hidden = false;
+  }
+  $('retry').addEventListener('click', function(){ location.reload(); });
 
   function loadInfo(){
-    return fetch('api/info').then(function(r){ return r.json(); }).then(function(info){
+    return fetch('api/info').then(function(r){
+      if (!r.ok) throw new Error('http ' + r.status);
+      return r.json();
+    }).then(function(info){
+      $('retry').hidden = true;
       $('t-sub').textContent = t('sub').replace('{n}', info.name || '—');
       maxBytes = info.maxBytes || 0;
+      var p = info.pushed;
+      if (p && p.text && p.at > pushHiddenAt) {
+        window.__pushAt = p.at;
+        $('pushTxt').textContent = p.text;
+        $('pushCard').hidden = false;
+      }
       renderShared(info.files || []);
     });
   }
 
-  loadInfo().catch(function(){
-    $('t-sub').textContent = zh ? '连接已断开，刷新页面试试' : 'Disconnected — try reloading';
-  });
+  loadInfo().catch(showDisconnect);
 
   // 对方在你打开页面之后才开放文件是常态（他那边刚点完「开放待传清单」）。
   // 只加载一次的话，手机上永远停在「他还没有开放文件」，只能刷新页面。
   // 4 秒轮一次、页面不可见时不轮，代价可以忽略。
   setInterval(function(){
     if (document.hidden) return;
-    loadInfo().catch(function(){});
+    loadInfo().catch(function(){ $('t-sub').textContent = t('disc'); });
   }, 4000);
 
   function renderShared(files){
@@ -192,10 +273,51 @@
       var a = document.createElement('a');
       a.className = 'dl';
       a.href = 'd/' + encodeURIComponent(f.id);
-      a.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>';
+      // 缩略策略：
+      //  - HEIC/HEIF：手机浏览器基本没有 HEVC 解码器，用桌面端转好的
+      //    JPEG（?thumb=1）；没装编解码器时 404，onerror 退回图标。
+      //  - 其他位图：浏览器直接吃（?preview=1）。
+      if (f.img) {
+        var wrap = document.createElement('span');
+        wrap.className = 'thumb-wrap';
+        var im = document.createElement('img');
+        im.className = 'dlimg';
+        im.loading = 'lazy';
+        im.alt = '';
+        im.src = 'd/' + encodeURIComponent(f.id) + (f.heic ? '?thumb=1' : '?preview=1');
+        im.onerror = function(){ wrap.remove(); a.insertBefore(icon(), a.firstChild); };
+        wrap.appendChild(im);
+        // 动态照片：▶ 徽标浮在缩略上，点开浮层播放内嵌视频。
+        if (f.motion) {
+          var b = document.createElement('span');
+          b.className = 'badge play';
+          b.textContent = '▶';
+          b.addEventListener('click', function(e){ e.preventDefault(); e.stopPropagation(); openVid('d/' + encodeURIComponent(f.id) + '?motion=1'); });
+          wrap.appendChild(b);
+        }
+        // 实况照片：LIVE 徽标点开配对的 MOV/MP4 半截。
+        if (f.pair) {
+          var lb = document.createElement('span');
+          lb.className = 'badge';
+          lb.textContent = t('live');
+          lb.addEventListener('click', function(e){ e.preventDefault(); e.stopPropagation(); openVid('d/' + encodeURIComponent(f.pair)); });
+          wrap.appendChild(lb);
+        }
+        a.appendChild(wrap);
+      } else {
+        a.appendChild(icon());
+      }
       var nm = document.createElement('span');
       nm.className = 'nm';
       nm.textContent = f.name;
+      // 视频半截那一条：给个 LIVE 徽标提示「这是另一半」，点它也能播放。
+      if (isPairedVideo(files, f)) {
+        var mb = document.createElement('span');
+        mb.className = 'nm-badge';
+        mb.textContent = t('live');
+        mb.addEventListener('click', function(e){ e.preventDefault(); openVid('d/' + encodeURIComponent(f.id)); });
+        nm.appendChild(mb);
+      }
       var sz = document.createElement('span');
       sz.className = 'sz';
       sz.textContent = fmt(f.size);
@@ -203,6 +325,53 @@
       a.appendChild(sz);
       box.appendChild(a);
     });
+    // 两个以上才给「全部下载」：一个就一个，多此一举。
+    if (files.length > 1) {
+      var all = document.createElement('a');
+      all.className = 'dl all';
+      all.href = 'api/zip';
+      all.setAttribute('download', 'yankdrop-files.zip');
+      all.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 8v8M8 12l4 4 4-4"/></svg><span class="nm"></span>';
+      all.querySelector('.nm').textContent = t('all');
+      box.appendChild(all);
+    }
+  }
+
+  /** 视频条目是否被某张图配对：pair 只写在图片上、指向视频 ID，
+   *  所以「有人指向我」就等于「我是那截 MOV/MP4」。 */
+  function isPairedVideo(files, f){
+    for (var i = 0; i < files.length; i++) {
+      if (files[i].pair === f.id) return true;
+    }
+    return false;
+  }
+
+  /** 视频浮层：打开即播，关闭时彻底卸掉 src 停止解码和下载。 */
+  function openVid(src){
+    $('vid').src = src;
+    $('vidMask').hidden = false;
+  }
+  function closeVid(){
+    var v = $('vid');
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+    $('vidMask').hidden = true;
+  }
+  $('vidClose').addEventListener('click', closeVid);
+  $('vidMask').addEventListener('click', function(e){
+    if (e.target === $('vidMask')) closeVid();
+  });
+  function icon(){
+    var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('fill', 'none');
+    s.setAttribute('stroke', 'currentColor');
+    s.setAttribute('stroke-width', '1.8');
+    s.setAttribute('stroke-linecap', 'round');
+    s.setAttribute('stroke-linejoin', 'round');
+    s.innerHTML = '<path d="M12 4v12M7 11l5 5 5-5"/><path d="M4 20h16"/>';
+    return s;
   }
 
   var drop = $('drop'), input = $('file');
@@ -217,16 +386,28 @@
     if (e.dataTransfer && e.dataTransfer.files) upload(e.dataTransfer.files);
   });
   input.addEventListener('change', function(){ upload(input.files); input.value = ''; });
+  // 拍照/相册直传：微信里存的照片不用再翻好几层目录。
+  // capture 只对 accept=image/* 的输入生效，桌面上这两颗按钮也能用。
+  $('btnCam').addEventListener('click', function(){ $('fileCam').click(); });
+  $('btnAlbum').addEventListener('click', function(){ $('fileImg').click(); });
+  $('fileCam').addEventListener('change', function(){ upload($('fileCam').files); $('fileCam').value = ''; });
+  $('fileImg').addEventListener('change', function(){ upload($('fileImg').files); $('fileImg').value = ''; });
 
-  /*
-   * 上传队列：最多 2 条并发。
+  /**
+   * 上传队列：最多 2 条并发 + 分块断点续传。
    *
-   * 服务端用「同时最多 2 个上传」保护磁盘。旧版页面把选中的所有文件一次性
-   * xhr.send()，选 5 个就有 3 个立刻收到 429 并显示「失败」——用户看到的是
-   * 「多选就不行」，而且重试也无从下手。这里改成排队：两条在跑，其余等。
-   * 真撞上 429（比如手机重试）时退避再试，而不是直接判死。
+   * 服务端用「同时最多 2 个上传」保护磁盘。旧版页面把选中的所有文件
+   * 一次性 xhr.send()，选 5 个就有 3 个立刻收到 429 并显示「失败」——
+   * 这里排队：两条在跑，其余等。
+   *
+   * 大文件不再单次 POST（手机 Wi-Fi 抖一下，90% 的 2 GB 就前功尽弃），
+   * 改成分块 POST：手机端自生成 uploadId，每块带 off/total，服务端
+   * 校验 off == 已收字节（409 时以服务端返回的 bytes 为准续传），
+   * 收满 total 服务端自动落盘。断线后先探针问服务端收到哪了，再接着传。
    */
   var MAX_UPLOADS = 2, active = 0, queue = [];
+  var CHUNK = 4 * 1024 * 1024;   // 4 MB 一块：Wi-Fi 上几秒一块，断了只重传一块
+  var MAX_TRIES = 6;             // 单文件累计重试上限，超过就判失败
 
   function upload(files){
     for (var i = 0; i < files.length; i++) {
@@ -248,7 +429,9 @@
       row: row,
       bar: row.querySelector('.bar > i'),
       state: row.querySelector('.state'),
-      tries: 0
+      tries: 0,
+      base: 0,   // 服务端已确认收到的字节（续传起点）
+      uid: Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
     };
     rows.push(item);
     if (maxBytes && file.size > maxBytes) {
@@ -274,41 +457,99 @@
     active++;
     item.state.textContent = t('uploading');
     item.state.className = 'state';
+    item.base = 0;
+    item.tries = 0;
+    // 服务端可能有同 uploadId 的半截会话（页面刷新后不会再撞，防御一下）：
+    // 先探针对齐起点，再开始发块。
+    probe(item, nextChunk);
+  }
 
+  function probe(item, cb){
     var xhr = new XMLHttpRequest();
-    xhr.open('POST', 'api/upload?name=' + encodeURIComponent(item.file.name));
+    xhr.open('GET', 'api/upload?probe=1&id=' + encodeURIComponent(item.uid));
+    xhr.onload = function(){
+      if (xhr.status === 200) {
+        try { item.base = JSON.parse(xhr.responseText).bytes || 0; } catch (e) { item.base = 0; }
+        if (item.base >= item.file.size) {
+          // 服务端已经有完整的半截文件（极端情况）：直接让它收尾——
+          // 发一个 off=size 的空块触发 total 校验不合适，干脆从头确认。
+          item.base = 0;
+        }
+        cb(item);
+      } else cb(item);   // 探针失败不拦路：服务端会以 409 纠偏
+    };
+    xhr.onerror = function(){ cb(item); };
+    xhr.send();
+  }
+
+  function nextChunk(item){
+    var off = item.base;
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', 'api/upload?name=' + encodeURIComponent(item.file.name) +
+      '&id=' + encodeURIComponent(item.uid) +
+      '&off=' + off + '&total=' + item.file.size);
     xhr.upload.onprogress = function(e){
-      if (e.lengthComputable) item.bar.style.width = (e.loaded / e.total * 100).toFixed(1) + '%';
+      if (e.lengthComputable) {
+        var pct = Math.min(100, (item.base + e.loaded) / item.file.size * 100);
+        item.bar.style.width = pct.toFixed(1) + '%';
+      }
     };
     xhr.onload = function(){
-      active--;
       if (xhr.status === 200) {
-        item.done = true;
-        item.bar.style.width = '100%';
-        item.state.textContent = t('done');
-        item.state.className = 'state ok';
-        pump();
+        var res = {};
+        try { res = JSON.parse(xhr.responseText); } catch (e) {}
+        item.tries = 0;
+        item.base = typeof res.bytes === 'number' ? res.bytes : off + CHUNK;
+        item.bar.style.width = Math.min(100, item.base / item.file.size * 100).toFixed(1) + '%';
+        if (res.done) {
+          finishOk(item);
+        } else {
+          nextChunk(item);
+        }
         return;
       }
-      // 429 = 对方正在处理别的上传，退避后重排，不要直接判失败。
-      if (xhr.status === 429 && item.tries < 4) {
-        item.tries++;
-        item.state.textContent = t('waiting');
-        queue.push(item.file);
-        setTimeout(pump, 400 * item.tries);
+      // 429 = 忙（别的块占着闸），退避后重发同一块；
+      // 409 = 断点没对上，服务端把真实字节数带回来了，以它为准续传；
+      // 413 = 超上限，判死；网络断 = 探针对齐后续传。
+      if (xhr.status === 409) {
+        try { item.base = JSON.parse(xhr.responseText).bytes || 0; } catch (e) {}
+        nextChunk(item);
         return;
       }
-      item.state.textContent = t('failed');
-      item.state.className = 'state bad';
-      pump();
+      if (xhr.status === 413 || xhr.status === 400) {
+        fail(item, t('tooBig'));
+        return;
+      }
+      retryOrFail(item, t('waiting'));
     };
-    xhr.onerror = function(){
-      active--;
-      item.state.textContent = t('failed');
-      item.state.className = 'state bad';
-      pump();
-    };
-    xhr.send(item.file);
+    xhr.onerror = function(){ retryOrFail(item, t('retrying')); };
+    xhr.send(item.file.slice(off, Math.min(item.file.size, off + CHUNK)));
+  }
+
+  /** 断线/忙碌退避：先探针对齐服务端字节（可能已收到中途），再接着传。 */
+  function retryOrFail(item, waitingLabel){
+    item.tries++;
+    if (item.tries > MAX_TRIES) { fail(item, t('failed')); return; }
+    item.state.textContent = waitingLabel;
+    probe(item, function(){
+      setTimeout(function(){ nextChunk(item); }, 500 * item.tries);
+    });
+  }
+
+  function finishOk(item){
+    item.done = true;
+    item.bar.style.width = '100%';
+    item.state.textContent = t('done');
+    item.state.className = 'state ok';
+    active--;
+    pump();
+  }
+
+  function fail(item, label){
+    item.state.textContent = label;
+    item.state.className = 'state bad';
+    active--;
+    pump();
   }
 
   $('sendText').addEventListener('click', function(){
@@ -325,6 +566,31 @@
       .catch(function(){ toast(t('failed')); })
       .then(function(){ btn.disabled = false; });
   });
+
+  // 电脑推来的文字：一键复制是唯一存在的目的（验证码/链接）。
+  $('pushCopy').addEventListener('click', function(){
+    var txt = $('pushTxt').textContent || '';
+    if (!txt) return;
+    function ok(){ toast(t('copied')); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(ok, function(){ fallbackCopy(txt); ok(); });
+    } else { fallbackCopy(txt); ok(); }
+  });
+  $('pushHide').addEventListener('click', function(){
+    // 记下这份推送的时间戳：收起后同一份不再弹回来，新的照常显示。
+    var card = $('pushCard');
+    card.hidden = true;
+    if (window.__pushAt) pushHiddenAt = window.__pushAt;
+  });
+  function fallbackCopy(txt){
+    var ta = document.createElement('textarea');
+    ta.value = txt;
+    ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+  }
 })();
 </script>
 </body>

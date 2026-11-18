@@ -34,6 +34,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yankdrop/client/internal/config"
 )
 
 var (
@@ -54,11 +56,11 @@ const (
 )
 
 func configDir() string {
-	base, err := os.UserConfigDir()
-	if err != nil || base == "" {
+	base, err := config.Dir()
+	if err != nil {
 		return ""
 	}
-	return filepath.Join(base, "yankdrop")
+	return base
 }
 
 // selfSignedCert 返回本机长期身份证书（首次调用时读盘或生成并落盘）。
@@ -87,6 +89,56 @@ func PeerFingerprint(state tls.ConnectionState) string {
 		return ""
 	}
 	return FingerprintOfDER(state.PeerCertificates[0].Raw)
+}
+
+/**
+ * ServerTLSConfig / ClientTLSConfig 把「自签证书 + 指纹校验」这对配置导出，
+ * 供聊天等其他局域网协议复用同一张身份证书。
+ *
+ * 为什么抽出来而不是各包自己抄一遍：TLS 配置里最要紧的是那行
+ * VerifyPeerCertificate——抄写时漏掉它，「校验对端指纹」就退化成
+ * 「校验过自签证书存在」，冒充防线静默失效。配置只有一处，防线才只有一处。
+ *
+ * ALPN 由调用方传入：传输与聊天是两个协议，必须在 ALPN 层就分开，
+ * 避免把传输连接拨到聊天端口（或反过来）后帧语义错乱。
+ */
+func ServerTLSConfig(nextProtos []string) *tls.Config {
+	return &tls.Config{
+		// 局域网直连用自签证书：QUIC 强制 TLS，但这里没有 PKI 可用。
+		// 安全边界是「同一片局域网」而不是「公网可验证身份」，
+		// 与 mDNS 的发现范围一致。见 Listen 处的同名说明。
+		Certificates: []tls.Certificate{selfSignedCert()},
+		NextProtos:   nextProtos,
+		MinVersion:   tls.VersionTLS13,
+		// 显式要求客户端出示证书。TLS 1.3 下客户端默认不发证书，
+		// 服务端将拿不到对端指纹；聊天协议以指纹为身份，必须双向出示。
+		ClientAuth: tls.RequireAnyClientCert,
+	}
+}
+
+func ClientTLSConfig(expectedFingerprint string, nextProtos []string) *tls.Config {
+	return &tls.Config{
+		// 自签证书，无法用 PKI 验证；显式跳过系统校验，改为下面的指纹校验。
+		InsecureSkipVerify: true,
+		// 出示本机身份证书：对端据此认出「这条消息是谁发的」。
+		Certificates: []tls.Certificate{selfSignedCert()},
+		NextProtos:   nextProtos,
+		MinVersion:   tls.VersionTLS13,
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			want := strings.TrimSpace(expectedFingerprint)
+			if want == "" {
+				return nil
+			}
+			if len(rawCerts) == 0 {
+				return errors.New("对端没有出示证书")
+			}
+			got := FingerprintOfDER(rawCerts[0])
+			if !strings.EqualFold(got, want) {
+				return fmt.Errorf("对端证书指纹与广播不一致（可能是冒充）：广播 %s，实际 %s", want, got)
+			}
+			return nil
+		},
+	}
 }
 
 func loadOrCreateCert() {

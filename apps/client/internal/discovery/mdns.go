@@ -20,6 +20,8 @@
 //	                 对端操作系统，供界面显示正确的设备类型图标。
 //	                 以前靠设备名正则猜（名字里带 Mac 就是笔记本），
 //	                 改个名就猜错，而且中文名一律落到「显示器」
+//	chat=<端口>       聊天监听端口；0 / 缺失 = 该客户端不支持聊天。
+//	                 后加字段，老客户端不认识会忽略，不破坏互通。
 //
 // appv 与 fp 都是后加的：老客户端不认识这两个 key 会忽略，因此加字段不破坏互通。
 // 老客户端也不广播 fp，此时发送端只能退化为「不校验指纹」——这与 0.4 的行为一致。
@@ -84,6 +86,9 @@ type Peer struct {
 	Fingerprint string
 	// OS 是对方的操作系统（来自 TXT os）。空表示老客户端没广播。
 	OS string
+	// ChatPort 是对方的聊天监听端口（来自 TXT chat）。0 = 老客户端没广播
+	// 或不支持聊天，界面上聊天入口应显示「对方版本不支持」。
+	ChatPort int
 	// Instance 是 mDNS 服务实例名，用于区分同一台机器上的多个实例
 	Instance string
 	// LastSeen 是最后一次收到该设备广播的时间，用于过期淘汰。
@@ -125,6 +130,31 @@ func Advertise(instanceName, displayName string, port int, fingerprint ...string
 		}
 	}
 
+	server, err := zeroconf.Register(instanceName, ServiceType, "local.", port, txt, nil)
+	if err != nil {
+		return nil, fmt.Errorf("注册 mDNS 服务失败：%w", err)
+	}
+	return &Advertiser{server: server, name: instanceName}, nil
+}
+
+// AdvertiseChat 开始广播，并在 TXT 里带上聊天端口。
+//
+// GUI 走这里；CLI 走 Advertise（无聊天）。端口 0 = 本机聊天服务未就绪，
+// 广播里就不写 chat 字段——对端看到「不支持」比看到「连不上」诚实。
+func AdvertiseChat(instanceName, displayName string, port, chatPort int, fingerprint string) (*Advertiser, error) {
+	txt := []string{
+		"ver=" + ProtocolVersion,
+		"appv=" + AppVersion,
+		"name=" + sanitizeTXT(displayName),
+		fmt.Sprintf("port=%d", port),
+		"os=" + runtime.GOOS,
+	}
+	if fp := strings.TrimSpace(fingerprint); fp != "" {
+		txt = append(txt, "fp="+fp)
+	}
+	if chatPort > 0 {
+		txt = append(txt, fmt.Sprintf("chat=%d", chatPort))
+	}
 	server, err := zeroconf.Register(instanceName, ServiceType, "local.", port, txt, nil)
 	if err != nil {
 		return nil, fmt.Errorf("注册 mDNS 服务失败：%w", err)
@@ -298,6 +328,11 @@ func peerFromEntry(entry *zeroconf.ServiceEntry) (Peer, bool) {
 			peer.Fingerprint = strings.ToLower(value)
 		case "os":
 			peer.OS = strings.ToLower(strings.TrimSpace(value))
+		case "chat":
+			var p int
+			if _, err := fmt.Sscanf(value, "%d", &p); err == nil && p > 0 {
+				peer.ChatPort = p
+			}
 		case "port":
 			// TXT 里的 port 与 SRV 的应当一致；以 SRV 为准，
 			// 这里只在 SRV 缺失时兜底（少数解析器不给 SRV）
