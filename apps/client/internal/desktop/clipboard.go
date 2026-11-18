@@ -30,9 +30,7 @@ func (s *Service) PullClipboardFrom(addr, fingerprint string) error {
 		return errCode(ErrCodeNotReady)
 	}
 
-	s.mu.Lock()
 	peer := s.peerDisplayName(addr)
-	s.mu.Unlock()
 
 	crash.Guard("pull-clipboard", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

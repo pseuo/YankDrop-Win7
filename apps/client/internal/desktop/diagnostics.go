@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yankdrop/client/internal/config"
 	"github.com/yankdrop/client/internal/transfer"
 )
 
@@ -73,11 +74,11 @@ func (s *Service) ExportDiagnostics() (string, error) {
 		len(hist), okCount, failCount, time.Unix(lastTS, 0).Format(time.RFC3339))
 
 	// 落盘到用户配置目录，文件名带时间戳避免覆盖。
-	base, err := os.UserConfigDir()
+	base, err := config.Dir()
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(base, "yankdrop", "diagnostics")
+	dir := filepath.Join(base, "diagnostics")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}

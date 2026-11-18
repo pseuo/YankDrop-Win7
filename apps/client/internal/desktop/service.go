@@ -17,6 +17,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/yankdrop/client/internal/chat"
 	"github.com/yankdrop/client/internal/crash"
 	"github.com/yankdrop/client/internal/discovery"
 	"github.com/yankdrop/client/internal/logging"
@@ -32,7 +33,8 @@ type pendingIncoming struct {
 	id       string
 	peerName string
 	peerFP   string
-	ch       chan bool
+	// ch 传的是完整的决策：接不接、接哪几个。
+	ch chan transfer.Decision
 }
 
 // transferHandle 是一笔可取消传输的句柄，兼作 map 的键。
@@ -92,6 +94,20 @@ type Service struct {
 	// 靠 SetSettings 里 sleep 120ms 兜着，快速连点必现。
 	recvDone chan struct{}
 
+	// 客户端公告：内存缓存 + 上次响应的 ETag。
+	// 缓存的意义是「断网时也能显示上一次拿到的公告」，不是省请求——
+	// 省请求靠 ETag 的 304，服务端那边已经做过。
+	noticeMu   sync.Mutex
+	noticeFeed ClientNoticeFeedDTO
+	noticeETag string
+	// noticeOnce 保证两条后台循环只起一次（SetSettings 会重复走到启动逻辑）
+	noticeOnce sync.Once
+	// noticeSeen 记录「已经弹过系统通知的公告」，键是 id@updatedAt。
+	// 不落这一份，每次启动都会把还挂着的公告重新弹一遍通知。
+	noticeSeenMu     sync.Mutex
+	noticeSeen       map[string]int64
+	noticeSeenLoaded bool
+
 	// taskSeq 生成传输任务号，仅用于让前端把进度/完成事件关联到同一笔。
 	taskSeq atomic.Uint64
 
@@ -122,6 +138,24 @@ type Service struct {
 	// 判断、预留、释放都在同一把锁下。
 	quotaMu       sync.Mutex
 	quotaReserved map[string]int64
+
+	// 聊天（一期 · 仅局域网 · 1 对 1）：常驻监听与实际端口。
+	// 生命周期见 chat.go：ServiceStartup 启动，退出时关闭；
+	// 端口通过 mDNS TXT 的 chat= 字段广播给对端。
+	chatSrv  *chat.Server
+	chatPort int
+
+	// autoDrop 是本次运行中显式启用的目录自动投递任务。
+	autoDropMu     sync.Mutex
+	autoDropCancel context.CancelFunc
+	autoDropDone   chan struct{}
+	autoDropState  AutoDropDTO
+
+	// selfFPOverride 仅测试用：同进程的多个 Service 共享同一张证书
+	//（同一个指纹），群聊的「主机 / 成员」角色没法靠真连接区分；
+	// 集成测试用它把某个 Service 的「自我认知」指到别处，
+	// 覆盖成员侧分支。生产路径永远是空串。
+	selfFPOverride string
 }
 
 // reserveQuota 记一笔「正在接收、尚未落账」的预留；返回释放函数。
@@ -222,6 +256,8 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 		<-ctx.Done()
 		s.StopDiscovery()
 		s.StopReceive()
+		s.StopAutoDrop()
+		s.stopChatServer()
 	})
 
 	// 系统主题变化 → 推送给前端（供「跟随系统」主题）
@@ -231,6 +267,10 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 
 	// 对接托盘 / 通知 / 自启 / 关窗拦截。app 已就绪，可安全访问 UI 对象。
 	s.SetupDesktop()
+
+	// 聊天监听常驻（端口进 mDNS TXT 的 chat= 字段）。
+	// 必须在 StartReceive 之前：广播要用到这里的实际端口。
+	s.startChatServer()
 
 	// AirDrop 式常驻的核心：启动即自动开启接收，用户无需再手动点一次。
 	// 失败只提示不致命：收件页/托盘仍可手动开启。
@@ -258,6 +298,10 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 
 	// 更新检查：配置的「服务地址」为空时 CheckUpdate 会在内部直接跳过。
 	s.CheckUpdateAsync()
+
+	// 客户端公告：定时拉取 + 紧急通道。同样在 ServerURL 为空时自动空转，
+	// 因此纯局域网模式下一个请求都不会发出去。
+	s.startNoticeLoops()
 	return nil
 }
 
@@ -387,8 +431,9 @@ func (s *Service) peerDTO(p discovery.Peer) PeerDTO {
 		Version: p.Version, AppVersion: p.AppVersion, Compatible: p.Compatible(),
 		Fingerprint: p.Fingerprint, LastSeen: last,
 		Trusted: isTrusted(p.Fingerprint),
-		Alias: alias, DisplayName: display,
+		Alias:   alias, DisplayName: display,
 		Activity: activity, LastTransfer: lastTransfer, TransferCount: count,
+		ChatPort: p.ChatPort,
 	}
 }
 
@@ -426,6 +471,9 @@ func (s *Service) syncPeers(list []discovery.Peer) {
 
 	if changed {
 		s.emit(EventDevicesFound, snapshot)
+		// 设备表变化是聊天侧两个自动化动作的触发器（都异步，不阻塞这里）：
+		// 好友备注跟随设备改名；主机给离线成员补发群邀请。
+		s.onPeersChanged()
 	}
 }
 
@@ -616,13 +664,13 @@ func (s *Service) warnSkipped(skipped []skippedFile) {
 //
 // fingerprint 来自对端 mDNS 广播；非空时会在 TLS 握手阶段校验对端身份，
 // 空值（手动输入 IP:端口）表示不做校验。
-func (s *Service) SendFiles(addr string, files []FileDTO, fingerprint string) error {
-	return s.sendTo([]string{addr}, files, map[string]string{addr: fingerprint})
+func (s *Service) SendFiles(addr string, files []FileDTO, fingerprint string, note string) error {
+	return s.sendTo([]string{addr}, files, map[string]string{addr: fingerprint}, note)
 }
 
 // SendFilesMany 把同一批文件依次发给多台设备（一次选多台）。
 // 指纹从当前已知设备里查：只要广播过 fp，群发也一样会校验对端身份。
-func (s *Service) SendFilesMany(addrs []string, files []FileDTO) error {
+func (s *Service) SendFilesMany(addrs []string, files []FileDTO, note string) error {
 	s.mu.Lock()
 	fps := make(map[string]string, len(addrs))
 	for _, a := range addrs {
@@ -631,7 +679,7 @@ func (s *Service) SendFilesMany(addrs []string, files []FileDTO) error {
 		}
 	}
 	s.mu.Unlock()
-	return s.sendTo(addrs, files, fps)
+	return s.sendTo(addrs, files, fps, note)
 }
 
 // sendTo 是发送的唯一实现：单台、多台、安装包都走这里。
@@ -644,7 +692,14 @@ func (s *Service) SendFilesMany(addrs []string, files []FileDTO) error {
 //     前端按 id 维护任务行；旧版只有一张卡，群发时会在「已完成」和
 //     「正在传」之间来回跳。
 //  3. **忙碌门禁**：批次进行中再点一次发送会直接返回 busy，而不是悄悄起第二笔。
-func (s *Service) sendTo(addrs []string, files []FileDTO, fingerprints map[string]string) error {
+func (s *Service) sendTo(addrs []string, files []FileDTO, fingerprints map[string]string, note string) error {
+	return s.sendToContext(s.ensureCtx(), addrs, files, fingerprints, note)
+}
+
+func (s *Service) sendToContext(parent context.Context, addrs []string, files []FileDTO, fingerprints map[string]string, note string) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	clean := make([]string, 0, len(addrs))
 	for _, a := range addrs {
 		if a = strings.TrimSpace(a); a != "" {
@@ -669,7 +724,7 @@ func (s *Service) sendTo(addrs []string, files []FileDTO, fingerprints map[strin
 	name := s.settings.DeviceName
 	speedMB := s.settings.SpeedLimitMBps
 	passphrase := s.settings.TransferPassphrase
-	base := s.ensureCtx()
+	base := parent
 	s.mu.Unlock()
 
 	if !s.beginSend() {
@@ -725,6 +780,8 @@ func (s *Service) sendTo(addrs []string, files []FileDTO, fingerprints map[strin
 					BytesPerSecond:      int64(speedMB) * 1024 * 1024,
 					Gate:                gate,
 					Passphrase:          passphrase,
+					// 留言：对方在接收弹层与记录里都能看到。
+					Note: note,
 				}, s.progressEmitter(taskID, "send", peer, len(files)))
 
 				// 手动直连成功后把对端指纹记下来（TOFU）：下次连不上真身就握手失败。
@@ -837,6 +894,8 @@ func (s *Service) nextTaskID() string {
 }
 
 // peerDisplayName 把地址翻成设备名；手动直连的地址没有名字就原样返回。
+// 内部自带加锁：调用方绝不能在持有 s.mu 时调用——Mutex 不可重入，
+// 再 Lock 会当场死锁且外层 Unlock 永远执行不到（clipboard.go 踩过）。
 func (s *Service) peerDisplayName(addr string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -989,7 +1048,76 @@ func (s *Service) SendInstaller(addr string) error {
 	// 旧版这里自己复制了一遍节流逻辑，结果是进度卡片不出现、速率显示 NaN。
 	return s.sendTo([]string{addr}, []FileDTO{{
 		Name: installer.Name, Path: installer.Path, Size: installer.Size,
-	}}, nil)
+	}}, nil, "")
+}
+
+/**
+ * SendInstallerToAll 把安装包直传给所有版本落后的设备。
+ *
+ * 「发他新版」本来是**逐台**触发的：设备卡上点一下，推给那一台。
+ * 但版本碎片治理的真实场景是「这一层楼里有十几台都在旧版本」——
+ * 逐台点十几次没人愿意做，于是这项治理实际上没落地。
+ *
+ * 谁该被推：协议不兼容的（Compatible=false）一定要推；协议兼容但
+ * app 版本落后的也推——老版本可能缺少某些能力（比如不支持选择性接收）。
+ *
+ * 返回成功入队的台数；实际传输结果通过 transfer:start/progress/done 事件推送。
+ */
+func (s *Service) SendInstallerToAll() (InstallerBatchDTO, error) {
+	installer, err := s.FindInstaller()
+	if err != nil {
+		return InstallerBatchDTO{}, err
+	}
+	self := CurrentVersion
+
+	s.mu.Lock()
+	peers := make([]PeerDTO, 0, len(s.peers))
+	for _, p := range s.peers {
+		peers = append(peers, p)
+	}
+	s.mu.Unlock()
+
+	targets := installerTargets(peers, self)
+	if len(targets) == 0 {
+		return InstallerBatchDTO{}, errCode(ErrCodeNothing)
+	}
+
+	files := []FileDTO{{Name: installer.Name, Path: installer.Path, Size: installer.Size}}
+	addrs := make([]string, 0, len(targets))
+	fps := make(map[string]string, len(targets))
+	for _, p := range targets {
+		addrs = append(addrs, p.Addr)
+		if p.Fingerprint != "" {
+			fps[p.Addr] = p.Fingerprint
+		}
+	}
+	if err := s.sendTo(addrs, files, fps, ""); err != nil {
+		return InstallerBatchDTO{}, err
+	}
+	return InstallerBatchDTO{Queued: len(addrs)}, nil
+}
+
+func installerTargets(peers []PeerDTO, self string) []PeerDTO {
+	targets := make([]PeerDTO, 0, len(peers))
+	seen := make(map[string]struct{}, len(peers))
+	for _, p := range peers {
+		addr := strings.TrimSpace(p.Addr)
+		if addr == "" {
+			addr = strings.TrimSpace(p.ID)
+		}
+		if addr == "" {
+			continue
+		}
+		if _, ok := seen[addr]; ok {
+			continue
+		}
+		seen[addr] = struct{}{}
+		p.Addr = addr
+		if !p.Compatible || (p.AppVersion != "" && compareVersion(p.AppVersion, self) < 0) {
+			targets = append(targets, p)
+		}
+	}
+	return targets
 }
 
 /**
@@ -1074,7 +1202,12 @@ func (s *Service) StartReceive() error {
 
 		actualPort := portFromAddr(server.Addr())
 		instance := fmt.Sprintf("%s-%d", sanitizeInstance(name), actualPort)
-		adv, err := discovery.Advertise(instance, name, actualPort, transfer.CertificateFingerprint())
+		// 广播时带上聊天端口（chat.go 里的常驻监听）：
+		// 对端据此知道「这台设备支持聊天」以及往哪个端口发消息。
+		s.mu.Lock()
+		chatPort := s.chatPort
+		s.mu.Unlock()
+		adv, err := discovery.AdvertiseChat(instance, name, actualPort, chatPort, transfer.CertificateFingerprint())
 		if err != nil {
 			_ = server.Close()
 			slog.Error("mDNS 广播失败", "port", actualPort, "err", err)
@@ -1360,6 +1493,13 @@ func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn,
 }
 
 // receiveOptions 按当前设置组装一次接收的配置（每笔都读，改设置立刻生效）。
+// receiveDest 返回当前配置的收件目录（供空间检查等只读用途）。
+func (s *Service) receiveDest() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settings.DestDir
+}
+
 func (s *Service) receiveOptions(dest string) transfer.ReceiveOptions {
 	s.mu.Lock()
 	policy := s.settings.ConflictPolicy
@@ -1370,6 +1510,7 @@ func (s *Service) receiveOptions(dest string) transfer.ReceiveOptions {
 	perDeviceDir := s.settings.PerDeviceDir
 	dedup := s.settings.DedupOnReceive
 	passphrase := s.settings.TransferPassphrase
+	rules := s.settings.AutoRules
 	lang := normalizeLanguage(s.settings.Language)
 	s.mu.Unlock()
 
@@ -1437,19 +1578,31 @@ func (s *Service) receiveOptions(dest string) transfer.ReceiveOptions {
 
 	// 只在真的需要判断时才挂 Decide：挂上就意味着 resume 帧带 await=ask，
 	// 发送端要多等一个来回。不需要确认时不该付这笔延迟。
-	if requireConfirm || trustedOnly {
-		opts.Decide = func(dctx context.Context, offer transfer.Offer) bool {
+	//
+	// 规则（autoRules）也算「需要判断」：哪怕不弹窗，也要先算一遍
+	// 「该不该自动接受」。挂上 DecideFiles 后，规则命中就立刻回，
+	// 发送端只多等一个来回（毫秒级），换来的是「该问的才问」。
+	rulesOn := rules.Enabled && (rules.TrustedAutoAccept || rules.BlockText ||
+		strings.TrimSpace(rules.AutoAcceptExts) != "" || strings.TrimSpace(rules.AutoRejectExts) != "")
+	if requireConfirm || trustedOnly || rulesOn {
+		opts.DecideFiles = func(dctx context.Context, offer transfer.Offer) transfer.Decision {
 			trusted := isTrusted(offer.PeerFingerprint)
 			if trustedOnly && !trusted {
 				s.emit(EventToast, fmt.Sprintf(msg(lang,
 					"只接受已信任设备，已拒收来自「%s」的投递",
 					"Only trusted devices are accepted — declined a drop from \"%s\""), offerName(offer)))
-				return false
+				return transfer.Decision{Accept: false}
 			}
-		if !requireConfirm || trusted {
-			return true
-		}
-		return s.askIncoming(dctx, offer)
+			// 规则判定：命中就自动决定，不弹窗。
+			if rulesOn {
+				if d, decided := evaluateAutoRules(rules, offer, trusted); decided {
+					return d
+				}
+			}
+			if !requireConfirm || trusted {
+				return transfer.Decision{Accept: true}
+			}
+			return s.askIncoming(dctx, offer)
 		}
 	}
 
@@ -1506,10 +1659,24 @@ func offerName(offer transfer.Offer) string {
 	return transfer.ShortFingerprint(offer.PeerFingerprint)
 }
 
+func incomingFileDTOs(offer transfer.Offer) []IncomingFileDTO {
+	entries := make([]IncomingFileDTO, 0, len(offer.Entries))
+	for _, e := range offer.Entries {
+		entries = append(entries, IncomingFileDTO{
+			Index: e.Index, Name: e.Name, Size: e.Size,
+			Text: offer.HasText && len(offer.Entries) == 1,
+		})
+	}
+	return entries
+}
+
 // askIncoming 弹出「接不接」的确认，阻塞到用户决定或超时。
-func (s *Service) askIncoming(ctx context.Context, offer transfer.Offer) bool {
+//
+// 返回完整的决策：除了接不接，还带上「接哪几个」。
+// 「我只要那个 PDF」是很常见的意图，凑不齐完整清单就做不到。
+func (s *Service) askIncoming(ctx context.Context, offer transfer.Offer) transfer.Decision {
 	id := newRecordID()
-	ch := make(chan bool, 1)
+	ch := make(chan transfer.Decision, 1)
 
 	s.mu.Lock()
 	if s.pending != nil {
@@ -1525,7 +1692,7 @@ func (s *Service) askIncoming(ctx context.Context, offer transfer.Offer) bool {
 		s.emit(EventToast, msg(s.currentLang(),
 			"已拒收来自「"+offerName(offer)+"」的投递：另一个投递请求正在等你确认",
 			"Declined a drop from \""+offerName(offer)+"\": another request is waiting for your answer"))
-		return false
+		return transfer.Decision{Accept: false}
 	}
 	s.pending = &pendingIncoming{id: id, peerName: offer.PeerName, peerFP: offer.PeerFingerprint, ch: ch}
 	base := s.ensureCtx() // ctx 由 ctxMu 保护，持 s.mu 时读它必须走这里
@@ -1543,40 +1710,37 @@ func (s *Service) askIncoming(ctx context.Context, offer transfer.Offer) bool {
 	if name == "" {
 		name = "一台设备"
 	}
+	entries := incomingFileDTOs(offer)
 	s.emit(EventIncoming, IncomingDTO{
 		ID: id, PeerName: name, PeerFingerprint: offer.PeerFingerprint,
 		ShortCode: transfer.ShortFingerprint(offer.PeerFingerprint),
 		FileCount: offer.FileCount, TotalBytes: offer.TotalBytes,
 		Files: offer.Files, HasText: offer.HasText,
 		ExpiresIn: int(incomingTimeout / time.Second),
+		Entries:   entries,
+		Note:      offer.Note,
+		// 空间余量给界面：装不下时该在这里就说清楚，
+		// 而不是等传到 90% 才在对方那边磁盘满。
+		FreeBytes:   freeSpace(s.receiveDest()),
+		PickCapable: offer.PickCapable,
 	})
 
 	timer := time.NewTimer(incomingTimeout)
 	defer timer.Stop()
 
-	quit := make(chan struct{})
-	crash.Guard("incoming-watcher", func() {
-		var done <-chan struct{}
-		if base != nil {
-			done = base.Done()
-		}
-		select {
-		case <-done:
-		case <-ctx.Done():
-		}
-		close(quit)
-	})
-
 	select {
-	case ok := <-ch:
-		return ok
+	case d := <-ch:
+		return d
 	case <-timer.C:
 		s.emit(EventIncomingCanceled, id)
 		s.emit(EventToast, msg(s.currentLang(), "投递请求超时，已自动拒收", "The send request timed out and was declined"))
-		return false
-	case <-quit:
+		return transfer.Decision{Accept: false}
+	case <-base.Done():
 		s.emit(EventIncomingCanceled, id)
-		return false
+		return transfer.Decision{Accept: false}
+	case <-ctx.Done():
+		s.emit(EventIncomingCanceled, id)
+		return transfer.Decision{Accept: false}
 	}
 }
 
@@ -1584,8 +1748,11 @@ func (s *Service) askIncoming(ctx context.Context, offer transfer.Offer) bool {
  * RespondIncoming 是前端的「接受 / 拒绝」按钮。
  *
  * remember 为 true 且接受时，把对端指纹写进白名单，之后同一台设备不再询问。
+ *
+ * picked 是用户勾选的文件序号（空 = 全要）。只在对方声明支持选择性接收时
+ * 才有意义；对方是老版本时这一段会被忽略（协议层负责退回全收）。
  */
-func (s *Service) RespondIncoming(id string, accept bool, remember bool) error {
+func (s *Service) RespondIncoming(id string, accept bool, remember bool, picked []int) error {
 	s.mu.Lock()
 	p := s.pending
 	if p == nil || (id != "" && p.id != id) {
@@ -1596,7 +1763,7 @@ func (s *Service) RespondIncoming(id string, accept bool, remember bool) error {
 	s.mu.Unlock()
 
 	select {
-	case p.ch <- accept:
+	case p.ch <- transfer.Decision{Accept: accept, Picked: picked}:
 	default:
 		return errCodeDetail(ErrCodeBusy, "incoming already handled")
 	}

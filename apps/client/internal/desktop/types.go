@@ -37,6 +37,9 @@ type PeerDTO struct {
 	LastTransfer int64 `json:"lastTransfer,omitempty"`
 	// TransferCount 是本机与这台设备累计成功传输的次数。
 	TransferCount int `json:"transferCount,omitempty"`
+	// ChatPort 是对端聊天监听端口（mDNS TXT chat=）。0 = 对端不支持聊天
+	//（老版本客户端）或聊天服务未就绪。
+	ChatPort int `json:"chatPort,omitempty"`
 }
 
 // StartDTO 是一笔传输开始时的快照，通过 "transfer:start" 事件推送。
@@ -252,6 +255,50 @@ type SettingsDTO struct {
 	// 不用 omitempty：false 也是有效信息（「还没走引导」），省略掉就会被
 	// 读取端当成「老配置里没这个键」，反而判成已完成。
 	OnboardingDone bool `json:"onboardingDone"`
+	/**
+	 * AutoRules 是「自动接收规则」。
+	 *
+	 * 默认全关：开了规则就意味着「有些投递不问你了」，
+	 * 这必须由用户显式打开，不能默认生效。
+	 */
+	AutoRules AutoRulesDTO `json:"autoRules,omitempty"`
+}
+
+// AutoRulesDTO 是「自动接收规则」。
+//
+// 为什么需要它：现有的四个开关（TrustedOnly / RequireConfirm /
+// MaxReceiveMB / DailyQuotaMB）都是**整体**的——要么全问，要么全收，
+// 没法表达「这个来源可以自动收」「这类文件别收」。
+// 而这两种诉求在共享办公区很常见：同事的机器要自动收，
+// 别人发来的 exe 要挡住。
+type AutoRulesDTO struct {
+	// Enabled 打开规则。关掉时行为与从前完全一样（不额外判断）。
+	Enabled bool `json:"enabled"`
+	// TrustedAutoAccept 为真时，白名单里的设备自动接受，不再逐次弹窗。
+	TrustedAutoAccept bool `json:"trustedAutoAccept"`
+	// AutoAcceptExts 是「这些扩展名自动接受」，逗号分隔（忽略大小写）。
+	// 空 = 不按扩展名自动接受。
+	AutoAcceptExts string `json:"autoAcceptExts,omitempty"`
+	// AutoRejectExts 是「这些扩展名自动拒绝」，逗号分隔（忽略大小写）。
+	// 命中的优先级高于自动接受：拒绝一条比接受一条更安全。
+	AutoRejectExts string `json:"autoRejectExts,omitempty"`
+	// BlockText 为真时拒绝纯文本/剪贴板条目。
+	//
+	// 理由：文本条目会直接进本机剪贴板。不认识的人发一个「文本」过来，
+	// 就等于往剪贴板里塞东西——用户下一次粘贴就会把它带出去。
+	BlockText bool `json:"blockText,omitempty"`
+}
+
+// IncomingFileDTO 是投递清单里的一个文件，供接收端勾选。
+type IncomingFileDTO struct {
+	// Index 是这个文件在传输清单里的序号（勾选结果按它回传）。
+	Index int `json:"index"`
+	// Name 是清洗后的文件名。
+	Name string `json:"name"`
+	// Size 是字节数。
+	Size int64 `json:"size"`
+	// Text 为 true 表示这是文本/剪贴板条目（不落盘，进剪贴板）。
+	Text bool `json:"text,omitempty"`
 }
 
 // IncomingDTO 是「有人要给你发东西」的待决请求，通过 transfer:incoming 事件推送。
@@ -266,6 +313,29 @@ type IncomingDTO struct {
 	HasText         bool     `json:"hasText"`
 	// ExpiresIn 是剩余等待秒数，前端可据此显示倒计时。
 	ExpiresIn int `json:"expiresIn"`
+	/**
+	 * Entries 是完整清单（可勾选）。
+	 *
+	 * Files 只给前 8 个名字，够显示但不够让人挑——「我只要那个 PDF」
+	 * 是很常见的意图，凑不齐清单就做不到。
+	 */
+	Entries []IncomingFileDTO `json:"entries"`
+	// Note 是发送方留下的一句话（可为空）。
+	Note string `json:"note,omitempty"`
+	/**
+	 * FreeBytes 是本机收件目录所在磁盘的可用字节数（0 = 不知道）。
+	 *
+	 * 有了它，界面才能在接收前就说清「只剩 2 GB，这批 20 GB 装不下」，
+	 * 而不是等传到 90% 才在对方那边磁盘满。
+	 */
+	FreeBytes int64 `json:"freeBytes,omitempty"`
+	/**
+	 * PickCapable 为真时，界面可以让用户只勾选其中几个。
+	 *
+	 * 为假（对端是老版本）时不能挑：老发送端会把全部文件都发过来，
+	 * 接收端若按子集跳过就会与对端的文件流序号错位。
+	 */
+	PickCapable bool `json:"pickCapable,omitempty"`
 }
 
 // TrustedPeerDTO 是设备白名单的一项。
@@ -357,6 +427,11 @@ type InstallerDTO struct {
 	Size int64  `json:"size"`
 }
 
+// InstallerBatchDTO 是批量安装包发送的受理结果；实际传输结果通过 transfer 事件推送。
+type InstallerBatchDTO struct {
+	Queued int `json:"queued"`
+}
+
 // ProbeDTO 是「测试连接」的结果。
 type ProbeDTO struct {
 	// OK 表示连上了（哪怕对方正忙，连接本身是通的）。
@@ -403,7 +478,7 @@ type LanShareStateDTO struct {
 	Shared int    `json:"shared"`
 	Error  string `json:"error,omitempty"`
 	// ExpiresAt 是令牌过期时间（Unix 秒），0 表示未知。前端可据此提示续期。
-	ExpiresAt int64  `json:"expiresAt,omitempty"`
+	ExpiresAt int64 `json:"expiresAt,omitempty"`
 }
 
 // 事件名常量：前端监听名必须与此完全一致。
@@ -433,6 +508,12 @@ const (
 	EventOpenFolder = "app:open-folder"
 	// EventUpdateFound 在启动检查发现新版本时推送，载荷是 UpdateDTO。
 	EventUpdateFound = "app:update-found"
+	// EventNotice 在客户端公告有变化时推送，载荷是 ClientNoticeFeedDTO。
+	// 首次拉取、定时拉取发现变化、以及紧急通道收到信号后重新拉取都会推它。
+	EventNotice = "app:notice"
+	// EventNoticeOpen 在用户点击「公告系统通知」时推送，载荷是公告 id。
+	// 前端据此无视本地已读状态，把这条公告重新展示出来。
+	EventNoticeOpen = "app:notice-open"
 	// EventIncoming 在有设备要投递、且本机要求确认时推送，载荷是 IncomingDTO。
 	// 前端弹出「接受 / 拒绝」后调 RespondIncoming。
 	EventIncoming = "transfer:incoming"

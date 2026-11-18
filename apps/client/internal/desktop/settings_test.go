@@ -32,6 +32,10 @@ func TestSettingsRoundTrip(t *testing.T) {
 		LanSharePort:    47891,
 		HotkeyEnabled:   true,
 		AutoUpdate:      true,
+		AutoRules: AutoRulesDTO{
+			Enabled: true, TrustedAutoAccept: true,
+			AutoAcceptExts: ".pdf, .txt", AutoRejectExts: ".exe", BlockText: true,
+		},
 	}
 	if err := persistSettings(want); err != nil {
 		t.Fatalf("persistSettings: %v", err)

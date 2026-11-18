@@ -13,16 +13,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/yankdrop/client/internal/config"
 )
 
 const settingsFileName = "settings.json"
 
 func settingsPath() (string, error) {
-	base, err := os.UserConfigDir()
+	base, err := config.Dir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "yankdrop", settingsFileName), nil
+	return filepath.Join(base, settingsFileName), nil
 }
 
 // defaultSettings 给出无配置文件 / 配置文件损坏时的兜底值。
@@ -94,6 +96,7 @@ func loadSettings() SettingsDTO {
 	_, hasOpenFolderOnReceive := keys["openFolderOnReceive"]
 	_, hasMaxConcurrentRecv := keys["maxConcurrentRecv"]
 	_, hasTransferPassphrase := keys["transferPassphrase"]
+	_, hasAutoRules := keys["autoRules"]
 
 	if strings.TrimSpace(disk.DeviceName) != "" {
 		s.DeviceName = disk.DeviceName
@@ -191,6 +194,9 @@ func loadSettings() SettingsDTO {
 	}
 	if hasTransferPassphrase {
 		s.TransferPassphrase = disk.TransferPassphrase
+	}
+	if hasAutoRules && validAutoRules(disk.AutoRules) {
+		s.AutoRules = disk.AutoRules
 	}
 	return s
 }

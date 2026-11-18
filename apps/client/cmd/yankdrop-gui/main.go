@@ -5,9 +5,12 @@
 //
 // 跨平台玻璃策略见 apps/client/design/Go客户端-设计方案.md：
 //   - Windows 11/10：WebView2 + CSS backdrop-filter（窗口材质实验性开启）
-//   - Windows 7：WebView2 109 固定版 + 静态玻璃降级
 //   - macOS 26+：原生 Liquid Glass / vibrancy 材质
 //   - Linux：GTK4 合成器模糊，无合成器时静态降级
+//
+// Win7 不在这个入口的覆盖范围里，也覆盖不了：Wails v3 要求 Go 1.26，
+// 而 Go 1.21 起 PE 子系统版本就是 10.0，Win7 加载器直接拒绝启动。
+// Win7 用户走 build-win7.sh 那条 Go 1.20 的 CLI 构建线。
 package main
 
 import (
@@ -168,7 +171,7 @@ func main() {
 
 		// 窗口材质：Win11 走 Mica/Acrylic 与前端 CSS 玻璃叠加；Win10 纯色
 		//（半透明会让 DWM 画坏原生标题栏；现在 Win10 也走无边框，但材质策略保留，
-		// 见 bgtype_windows.go）；Win7 无材质，前端检测后走静态玻璃降级。
+		// 见 bgtype_windows.go）。更早的系统跑不了这个二进制，不必再分档。
 		BackgroundType: windowBackgroundType(),
 		Windows: application.WindowsWindow{
 			BackdropType: application.Auto,

@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/yankdrop/client/internal/config"
 )
 
 const aliasFileName = "aliases.json"
@@ -26,11 +28,11 @@ type aliasStore struct {
 }
 
 func aliasPath() (string, error) {
-	base, err := os.UserConfigDir()
+	base, err := config.Dir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "yankdrop", aliasFileName), nil
+	return filepath.Join(base, aliasFileName), nil
 }
 
 func loadAliases() map[string]string {

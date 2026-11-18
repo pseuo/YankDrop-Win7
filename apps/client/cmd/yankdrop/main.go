@@ -16,12 +16,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -29,6 +32,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yankdrop/client/internal/crash"
+	"github.com/yankdrop/client/internal/diskfree"
 	"github.com/yankdrop/client/internal/discovery"
 	"github.com/yankdrop/client/internal/transfer"
 	"github.com/yankdrop/client/internal/version"
@@ -96,6 +100,8 @@ func run() error {
 		return cmdRecv(os.Args[2:])
 	case "list":
 		return cmdList(os.Args[2:])
+	case "pull":
+		return cmdPull(os.Args[2:])
 	case "login":
 		return cmdLogin(os.Args[2:])
 	case "logout":
@@ -125,6 +131,8 @@ func usage() {
     yankdrop send <文件...>      把文件拽给同一片局域网里的另一台设备
     yankdrop recv [目录]         等着接收（默认存到当前目录）
     yankdrop list                看看局域网里有哪些设备在等
+    yankdrop pull <设备|地址> <远端路径...>
+                                 主动从对方那里取文件（对方需开着 recv --share <目录>）
 
   跨网中转（走服务器，需要访问令牌）：
     yankdrop login               保存访问令牌（在网页版「设置 → 访问令牌」建）
@@ -134,6 +142,14 @@ func usage() {
     yankdrop logout              清除本机保存的令牌
 
   yankdrop version             版本号
+
+常见参数：
+  send --to <地址>            直接连 ip:端口（绕过 mDNS 自动发现）
+  send --limit <MB/s>         发送限速（共享 Wi-Fi 时别把链路占满）
+  send --note <一句话>        给对方留一句话（对方在接收弹层里能看到）
+  recv --conflict <策略>      同名文件：rename（默认，改名保底）/ overwrite / skip
+  recv --share <目录>         允许别人用 pull 从这个目录里取文件
+  list --json                 输出机器可读的 JSON（给脚本用）
 
 两条通道的区别：
   send 只在同一片局域网内工作，文件一个字节都不过服务器；
@@ -156,11 +172,19 @@ func cmdRecv(args []string) error {
 	name := fs.String("name", defaultDeviceName(), "局域网里显示的设备名")
 	dest := fs.String("dest", ".", "文件保存目录")
 	quiet := fs.Bool("quiet", false, "不打印进度")
+	conflict := fs.String("conflict", "rename",
+		"同名文件的处理策略：rename（改名保底，默认）/ overwrite（覆盖）/ skip（跳过）")
+	share := fs.String("share", "", "允许别人用 pull 从这个目录里取文件（留空 = 不开放）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		*dest = fs.Arg(0)
+	}
+
+	policy, err := parseConflictPolicy(*conflict)
+	if err != nil {
+		return err
 	}
 
 	absDest, err := filepath.Abs(*dest)
@@ -169,6 +193,17 @@ func cmdRecv(args []string) error {
 	}
 	if err := os.MkdirAll(absDest, 0o755); err != nil {
 		return fmt.Errorf("创建目标目录失败：%w", err)
+	}
+
+	shareRoot := ""
+	if strings.TrimSpace(*share) != "" {
+		shareRoot, err = filepath.Abs(*share)
+		if err != nil {
+			return fmt.Errorf("解析共享目录失败：%w", err)
+		}
+		if err := os.MkdirAll(shareRoot, 0o755); err != nil {
+			return fmt.Errorf("创建共享目录失败：%w", err)
+		}
 	}
 
 	server, err := transfer.Listen(fmt.Sprintf(":%d", *port))
@@ -190,6 +225,10 @@ func cmdRecv(args []string) error {
 
 	fmt.Printf("\x1b[36m等着拽过来\x1b[0m  %s\n", *name)
 	fmt.Printf("  保存在  %s\n", absDest)
+	fmt.Printf("  同名处理  %s\n", conflictLabel(policy))
+	if shareRoot != "" {
+		fmt.Printf("  开放取件  %s\n", shareRoot)
+	}
 	fmt.Printf("  已广播  %s:%d（局域网内其他设备能看见你）\n", discovery.ServiceType, actualPort)
 	fmt.Printf("  身份码  %s\n", transfer.ShortFingerprint(transfer.CertificateFingerprint()))
 	fmt.Print("  按 Ctrl+C 退出\n\n")
@@ -197,8 +236,15 @@ func cmdRecv(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	opts := transfer.ReceiveOptions{
+		ConflictPolicy: policy,
+		// 收之前先看盘：写满之后用户拿到的是一堆 .ydpart 和一句「磁盘已满」。
+		FreeSpace: func() int64 { return diskfree.Free(absDest) },
+		ShareRoot: shareRoot,
+	}
+
 	for {
-		res, err := server.Receive(ctx, absDest, progressPrinter(*quiet))
+		res, err := server.ReceiveWithOptions(ctx, absDest, opts, progressPrinter(*quiet))
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				fmt.Print("\n已停止等待\n")
@@ -237,9 +283,11 @@ func cmdRecv(args []string) error {
 
 func cmdSend(args []string) error {
 	fs := flag.NewFlagSet("send", flag.ExitOnError)
-	to := fs.String("to", "", "目标设备名（留空则自动选第一个发现的）")
+	to := fs.String("to", "", "目标设备名，或直接写 ip:端口（绕过 mDNS 自动发现）")
 	wait := fs.Duration("wait", 30*time.Second, "等待对端出现的最长时间")
 	quiet := fs.Bool("quiet", false, "不打印进度")
+	limit := fs.Float64("limit", 0, "发送限速（MB/s，0 = 不限）")
+	note := fs.String("note", "", "给对方留一句话（对方在接收弹层里能看到）")
 	// flag 包在第一个非 flag 参数处停止，所以用它解析完再拿文件列表
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -260,37 +308,72 @@ func cmdSend(args []string) error {
 		total += e.Size
 	}
 
+	// 限速换算成字节/秒。0.5 MB/s 以下按字节算，避免整数截断成 0（= 不限速）。
+	bytesPerSecond := int64(0)
+	if *limit > 0 {
+		bytesPerSecond = int64(*limit * 1024 * 1024)
+		if bytesPerSecond < 1 {
+			bytesPerSecond = 1
+		}
+	}
+
 	fmt.Printf("准备拽 %d 个文件 · %s\n", len(entries), humanBytes(total))
+	if *note != "" {
+		fmt.Printf("留言：%s\n", *note)
+	}
+	if bytesPerSecond > 0 {
+		fmt.Printf("限速：%.1f MB/s\n", *limit)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	browser, err := discovery.Browse(ctx)
-	if err != nil {
-		return fmt.Errorf("无法搜索局域网：%w\n（检查防火墙是否放行 mDNS/5353）", err)
-	}
-	defer browser.Close()
+	/**
+	 * 手动地址：--to 里写的是 ip:端口 时直接连，不走 mDNS。
+	 *
+	 * 为什么需要它：组播被禁（有些企业网与安全软件会拦）、跨网段、
+	 * 或者对方不在广播范围内时，自动发现永远找不到人；而用户手上
+	 * 通常就有对方「复制连接信息」里的那串地址。
+	 */
+	addr := ""
+	fingerprint := ""
+	peerName := ""
+	if manual := parseAddr(*to); manual != "" {
+		addr = manual
+		peerName = manual
+		fmt.Printf("手动直连 %s（没有指纹可校验）\n\n", manual)
+	} else {
+		browser, err := discovery.Browse(ctx)
+		if err != nil {
+			return fmt.Errorf("无法搜索局域网：%w\n（检查防火墙是否放行 mDNS/5353）", err)
+		}
+		defer browser.Close()
 
-	fmt.Printf("正在局域网里找设备（最多等 %s）……\n", *wait)
-	peer, err := findPeer(ctx, browser, *to, *wait)
-	if err != nil {
-		return err
+		fmt.Printf("正在局域网里找设备（最多等 %s）……\n", *wait)
+		peer, err := findPeer(ctx, browser, *to, *wait)
+		if err != nil {
+			return err
+		}
+		if peer == nil {
+			return discovery.ErrNoPeer
+		}
+		if !peer.Compatible() {
+			return fmt.Errorf("对方「%s」协议版本是 %q，本机是 %q，无法互通", peer.Name, peer.Version, discovery.ProtocolVersion)
+		}
+		addr = peer.Addr()
+		fingerprint = peer.Fingerprint
+		peerName = peer.Name
+		fmt.Printf("找到 \x1b[36m%s\x1b[0m  %s\n\n", peer.Name, peer.Addr())
 	}
-	if peer == nil {
-		return discovery.ErrNoPeer
-	}
-	if !peer.Compatible() {
-		return fmt.Errorf("对方「%s」协议版本是 %q，本机是 %q，无法互通", peer.Name, peer.Version, discovery.ProtocolVersion)
-	}
-
-	fmt.Printf("找到 \x1b[36m%s\x1b[0m  %s\n\n", peer.Name, peer.Addr())
 
 	// 带上 mDNS 广播的指纹：对端如果不是「刚才广播的那台」，握手就会失败。
 	// 老客户端不广播 fp，此时为空串，行为退化为不校验（与 0.4 一致）。
 	from, _ := os.Hostname()
-	res, err := transfer.SendWithOptions(ctx, peer.Addr(), entries, transfer.SendOptions{
-		ExpectedFingerprint: peer.Fingerprint,
+	res, err := transfer.SendWithOptions(ctx, addr, entries, transfer.SendOptions{
+		ExpectedFingerprint: fingerprint,
 		FromName:            from,
+		BytesPerSecond:      bytesPerSecond,
+		Note:                *note,
 	}, progressPrinter(*quiet))
 	if err != nil {
 		return err
@@ -313,6 +396,7 @@ func cmdSend(args []string) error {
 	} else {
 		fmt.Println("  \x1b[33m本次未完成校验\x1b[0m（对方没回摘要）")
 	}
+	_ = peerName
 	return nil
 }
 
@@ -348,6 +432,7 @@ func findPeer(ctx context.Context, b *discovery.Browser, want string, timeout ti
 func cmdList(args []string) error {
 	fs := flag.NewFlagSet("list", flag.ExitOnError)
 	wait := fs.Duration("wait", 3*time.Second, "扫描时长")
+	asJSON := fs.Bool("json", false, "输出 JSON（给脚本用）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -361,10 +446,51 @@ func cmdList(args []string) error {
 	}
 	defer browser.Close()
 
-	fmt.Printf("扫描局域网 %s ……\n", *wait)
+	if !*asJSON {
+		fmt.Printf("扫描局域网 %s ……\n", *wait)
+	}
 	time.Sleep(*wait)
 
 	peers := browser.Set()
+
+	/**
+	 * JSON 输出：给脚本用（"这台设备在不在"是运维最常问的问题）。
+	 *
+	 * 字段与 GUI 的 PeerDTO 对齐的子集：名字、地址、协议版本、app 版本、
+	 * 指纹短码、是否兼容。管道出去直接 jq 就能用。
+	 */
+	if *asJSON {
+		type peerJSON struct {
+			Name       string `json:"name"`
+			Addr       string `json:"addr"`
+			Version    string `json:"version"`
+			AppVersion string `json:"appVersion,omitempty"`
+			Fingerprint string `json:"fingerprint,omitempty"`
+			Compatible bool   `json:"compatible"`
+		}
+		out := struct {
+			Count int        `json:"count"`
+			Peers []peerJSON `json:"peers"`
+		}{Peers: []peerJSON{}}
+		for _, p := range peers {
+			out.Peers = append(out.Peers, peerJSON{
+				Name:        p.Name,
+				Addr:        p.Addr(),
+				Version:     p.Version,
+				AppVersion:  p.AppVersion,
+				Fingerprint: p.Fingerprint,
+				Compatible:  p.Compatible(),
+			})
+		}
+		out.Count = len(out.Peers)
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(out); err != nil {
+			return err
+		}
+		return nil
+	}
+
 	if len(peers) == 0 {
 		fmt.Println("没发现其他设备。")
 		fmt.Println("  确认对方已运行 yankdrop recv，且两台设备在同一片局域网里。")
@@ -382,7 +508,289 @@ func cmdList(args []string) error {
 	return nil
 }
 
+/* ─────────────── pull ─────────────── */
+
+/**
+ * cmdPull 主动从对方那里取文件。
+ *
+ * 与 send 方向相反：常规传输永远是「我推给你」，但真实场景里有一类请求
+ * 是反过来的——「我需要你机器上那个文件」。没有 pull 时唯一的办法是让对方
+ * 打开客户端、找到文件、拖给你。
+ *
+ * 对方需要开着 `yankdrop recv --share <目录>`（或 GUI 的取件目录）才开放。
+ */
+func cmdPull(args []string) error {
+	fs := flag.NewFlagSet("pull", flag.ExitOnError)
+	to := fs.String("to", "", "目标设备名，或直接写 ip:端口")
+	wait := fs.Duration("wait", 30*time.Second, "等待对端出现的最长时间")
+	dest := fs.String("dest", ".", "文件保存目录")
+	quiet := fs.Bool("quiet", false, "不打印进度")
+	limit := fs.Float64("limit", 0, "取件限速（MB/s，0 = 不限）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	if fs.NArg() < 1 {
+		return errors.New("要取什么得说清楚：yankdrop pull --to <设备|地址> <远端路径...>")
+	}
+	remotePaths := fs.Args()
+	if *to == "" {
+		return errors.New("得指定从哪台设备取：--to <设备名|ip:端口>")
+	}
+
+	absDest, err := filepath.Abs(*dest)
+	if err != nil {
+		return fmt.Errorf("解析目标目录失败：%w", err)
+	}
+	if err := os.MkdirAll(absDest, 0o755); err != nil {
+		return fmt.Errorf("创建目标目录失败：%w", err)
+	}
+
+	bytesPerSecond := int64(0)
+	if *limit > 0 {
+		bytesPerSecond = int64(*limit * 1024 * 1024)
+		if bytesPerSecond < 1 {
+			bytesPerSecond = 1
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	addr := ""
+	fingerprint := ""
+	if manual := parseAddr(*to); manual != "" {
+		addr = manual
+		fmt.Printf("手动直连 %s（没有指纹可校验）\n", manual)
+	} else {
+		browser, err := discovery.Browse(ctx)
+		if err != nil {
+			return fmt.Errorf("无法搜索局域网：%w\n（检查防火墙是否放行 mDNS/5353）", err)
+		}
+		defer browser.Close()
+
+		fmt.Printf("正在局域网里找设备（最多等 %s）……\n", *wait)
+		peer, err := findPeer(ctx, browser, *to, *wait)
+		if err != nil {
+			return err
+		}
+		if peer == nil {
+			return discovery.ErrNoPeer
+		}
+		if !peer.Compatible() {
+			return fmt.Errorf("对方「%s」协议版本是 %q，本机是 %q，无法互通", peer.Name, peer.Version, discovery.ProtocolVersion)
+		}
+		addr = peer.Addr()
+		fingerprint = peer.Fingerprint
+		fmt.Printf("找到 \x1b[36m%s\x1b[0m  %s\n", peer.Name, peer.Addr())
+	}
+
+	fmt.Printf("准备取 %d 项 · 存到 %s\n", len(remotePaths), absDest)
+	from, _ := os.Hostname()
+	res, err := transfer.Pull(ctx, addr, remotePaths, transfer.PullOptions{
+		ExpectedFingerprint: fingerprint,
+		FromName:            from,
+		DestDir:             absDest,
+		BytesPerSecond:      bytesPerSecond,
+		OnProgress:          progressPrinter(*quiet),
+	})
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("\n\x1b[32m取回来了\x1b[0m  %d 个文件 · %s · %s\n",
+		res.FileCount, humanBytes(res.TotalBytes), res.Duration.Round(time.Millisecond))
+	if res.Verified {
+		fmt.Println("  sha256 已与对方核对一致")
+	} else {
+		fmt.Println("  \x1b[33m本次未完成校验\x1b[0m（对方没回摘要）")
+	}
+	for _, p := range res.SavedPaths {
+		fmt.Printf("  %s\n", p)
+	}
+	return nil
+}
+
 /* ─────────────── 辅助 ─────────────── */
+
+/**
+ * parseConflictPolicy 解析同名文件策略。
+ *
+ * 认不出来就报错，不静默退回默认值：用户明确写了「overwrite」却被当成
+ * 「rename」，那是**安全语义**被悄悄改掉——比命令直接失败危险得多。
+ */
+func parseConflictPolicy(s string) (transfer.ConflictPolicy, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "rename":
+		return transfer.ConflictRename, nil
+	case "overwrite":
+		return transfer.ConflictOverwrite, nil
+	case "skip":
+		return transfer.ConflictSkip, nil
+	default:
+		return "", fmt.Errorf("同名文件策略「%s」看不懂，只能是 rename / overwrite / skip", s)
+	}
+}
+
+// conflictLabel 把策略翻成人话（启动横幅用）。
+func conflictLabel(p transfer.ConflictPolicy) string {
+	switch p {
+	case transfer.ConflictOverwrite:
+		return "overwrite（同名直接覆盖）"
+	case transfer.ConflictSkip:
+		return "skip（同名跳过不保存）"
+	default:
+		return "rename（同名自动改名，不覆盖）"
+	}
+}
+
+/**
+ * parseAddr 从任意文本里捞出第一个合法的 host:port；认不出返回空串。
+ *
+ * 用户几乎不会只粘「172.16.16.95:49657」——对方点「复制连接信息」拿到的是三行，
+ * 整段粘进来后按整串校验必然判「格式不对」。所以这里是「提取」而不是「校验」。
+ * 规则与前端的 util.js parseAddr 对齐。
+ */
+func parseAddr(raw string) string {
+	s := normalizeRaw(raw)
+	if s == "" {
+		return ""
+	}
+	// 从右往左找：IPv6 的地址里自带冒号（[fe80::1]:9000），
+	// 从左往找会先撞上地址内部的冒号，把 "fe80::1" 拆成 "fe80:" + 端口 1。
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] != ':' {
+			continue
+		}
+		// 端口：冒号后允许有空格，然后 1~5 位数字
+		j := i + 1
+		for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+			j++
+		}
+		k := j
+		for k < len(s) && s[k] >= '0' && s[k] <= '9' {
+			k++
+		}
+		if k == j || k-j > 5 {
+			continue
+		}
+		// 端口后面不能紧跟数字（那说明这个端口还没写完）
+		if k < len(s) && s[k] >= '0' && s[k] <= '9' {
+			continue
+		}
+		port, err := strconv.Atoi(s[j:k])
+		if err != nil || port < 1 || port > 65535 {
+			continue
+		}
+		// host：先跳过冒号前的空格，再往前吃非分隔符
+		h := i
+		for h > 0 && (s[h-1] == ' ' || s[h-1] == '\t') {
+			h--
+		}
+		var host string
+		if h > 0 && s[h-1] == ']' {
+			// 括号形式 [IPv6]:port —— 取方括号里的内容
+			b := strings.LastIndexByte(s[:h-1], '[')
+			if b < 0 {
+				continue
+			}
+			host = s[b+1 : h-1]
+			h = b
+		} else {
+			for h > 0 && !isAddrSeparator(s[h-1]) {
+				h--
+			}
+			host = strings.TrimSpace(s[h:i])
+		}
+		if host == "" || !isValidHost(host) {
+			continue
+		}
+		return net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	return ""
+}
+
+// normalizeRaw 把全角标点规整成半角，顺手去掉零宽字符。
+//
+// 用户从微信/记事本复制地址时，经常带上全角冒号；不规整就永远解析不出来。
+func normalizeRaw(raw string) string {
+	s := strings.Map(func(r rune) rune {
+		switch {
+		case r == '：' || r == '﹕':
+			return ':'
+		case r == '．' || r == '。':
+			return '.'
+		case r == '［' || r == '【' || r == '〔':
+			return '['
+		case r == '］' || r == '】' || r == '〕':
+			return ']'
+		case r == 0x200B || r == 0x200C || r == 0x200D || r == 0xFEFF:
+			return -1
+		}
+		return r
+	}, raw)
+	return strings.TrimSpace(s)
+}
+
+// isAddrSeparator 判断字符能否作为 host 与地址其余部分的分界。
+func isAddrSeparator(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', ',', ';', '(', ')', '[', ']', '<', '>', '"', '\'':
+		return true
+	}
+	return false
+}
+
+// isValidHost 判断主机部分是否像样：IPv4 或域名。
+func isValidHost(h string) bool {
+	if strings.Contains(h, ":") {
+		// IPv6：只要求是十六进制与冒号的组合
+		for _, r := range h {
+			if !strings.ContainsRune("0123456789abcdefABCDEF:", r) {
+				return false
+			}
+		}
+		return true
+	}
+	// 全是数字与点的，当作 IPv4：必须是四段、每段 ≤255。
+	// 不做这个区分的话 "1.2.3" 会被当成域名放过去——
+	// 那是笔误，不是合法地址。
+	if looksNumeric(h) {
+		if strings.Count(h, ".") != 3 {
+			return false
+		}
+		for _, seg := range strings.Split(h, ".") {
+			if seg == "" || len(seg) > 3 {
+				return false
+			}
+			n, err := strconv.Atoi(seg)
+			if err != nil || n < 0 || n > 255 {
+				return false
+			}
+		}
+		return true
+	}
+	// 域名：字母数字与点、横线
+	for _, r := range h {
+		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-", r) {
+			return false
+		}
+	}
+	return h != ""
+}
+
+// looksNumeric 判断字符串是否只由数字与点组成。
+func looksNumeric(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !strings.ContainsRune("0123456789.", r) {
+			return false
+		}
+	}
+	return true
+}
 
 // collectFiles 展开路径（支持目录递归）并校验可读性。
 func collectFiles(paths []string) ([]transfer.FileEntry, error) {

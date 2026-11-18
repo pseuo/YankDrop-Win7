@@ -131,6 +131,22 @@ func (s *Service) SetupDesktop() {
 			if p, ok := result.Response.UserInfo["path"].(string); ok && p != "" {
 				openInFileManager(p)
 			}
+			/**
+			 * 公告通知：把窗口拉到前台，并让前端把这条公告重新展示出来。
+			 *
+			 * 为什么不能只靠「显示窗口」：公告可能已经被用户关掉（本地已读），
+			 * 点通知的意图是「我要看这条」——所以额外发一个带着 id 的事件，
+			 * 前端据此无视已读状态把它再摆出来。
+			 */
+			if noticeID, ok := result.Response.UserInfo["noticeId"].(string); ok && noticeID != "" {
+				r.mu.Lock()
+				w := r.window
+				r.mu.Unlock()
+				if w != nil {
+					w.Show().Focus()
+				}
+				s.emit(EventNoticeOpen, noticeID)
+			}
 			if result.Response.ActionIdentifier == openFolderAction ||
 				result.Response.ActionIdentifier == notifications.DefaultActionIdentifier {
 				r.mu.Lock()

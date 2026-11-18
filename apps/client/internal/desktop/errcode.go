@@ -44,6 +44,12 @@ const (
 	ErrCodeUntrusted    = "untrusted"
 	ErrCodeNothing      = "nothing-running"
 	ErrCodePeerBusy     = "peer-busy"
+	// 聊天（一期）的校验类错误码。detail 带具体原因，前端有翻译时优先用翻译。
+	ErrCodeChatInvalid  = "chat-invalid"
+	ErrCodeChatNotReady = "chat-not-ready"
+	// 抓屏、落盘这类「功能内部失败」：不是聊天参数不对，
+	// 报成参数错误会让人以为是自己填错了。
+	ErrCodeCaptureFailed = "capture-failed"
 )
 
 // codedError 是带错误码的 error。

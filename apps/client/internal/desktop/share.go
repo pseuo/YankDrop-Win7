@@ -7,10 +7,14 @@ package desktop
 // 开放给手机下载」这个反向动作。
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,6 +105,10 @@ func (s *Service) StartLanShare() (LanShareStateDTO, error) {
 			}
 			s.emit(EventToast, msg(lang, "手机发来一段文本，已放进剪贴板", "Got a text from the phone — copied to your clipboard"))
 		},
+		// HEIC 缩略走 Windows 系统编解码器（WIC）：不引第三方库、
+		// 不破坏 CGO_ENABLED=0 的纯 Go 构建。没装 HEIF 扩展时转换失败，
+		// 手机端自动退回图标——体验降级但不出错。
+		HeicToJpeg: heicToJpeg,
 	})
 
 	actual, err := srv.Start(addr)
@@ -217,6 +225,80 @@ func (s *Service) SharePathsToPhone(paths []string) (int, error) {
 		return 0, errCode(ErrCodeNoFiles)
 	}
 	return len(items), nil
+}
+
+// ShareSendText 把一段文字推到手机页面（电脑→手机方向）。
+//
+// 手机端顶部出现文字卡，一键复制——验证码、链接这类「在电脑上看到、
+// 要在手机上用」的内容，以前只能微信文件传输助手绕一圈，这个方向把
+// 互传闭环补全。手机页在下一轮 /api/info 轮询里取走显示。
+func (s *Service) ShareSendText(text string) error {
+	s.mu.Lock()
+	sh := s.share
+	s.mu.Unlock()
+	if sh == nil || sh.srv == nil {
+		return errCode(ErrCodeShareOff)
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return errCode(ErrCodeTextEmpty)
+	}
+	if len(text) > 1<<20 {
+		return errCode(ErrCodeTextTooLong)
+	}
+	sh.srv.PushText(text)
+	return nil
+}
+
+/**
+ * heicToJpeg 用 Windows 系统编解码器（WIC，经 WPF 的 BitmapDecoder）
+ * 把一张 HEIC/HEIF 转成 JPEG 字节。
+ *
+ * 为什么这么绕：
+ *  - 手机浏览器（除 iOS Safari）都没有 HEVC 解码器，HEIC 必须服务端转；
+ *  - Go 生态的 HEIC 解码全是 CGO（libheif），而这个项目刻意保持
+ *    CGO_ENABLED=0 的纯 Go 构建——引 CGO 等于把整个发布流程拖下水；
+ *  - Windows 10/11 带了 HEIF/HEVC 编解码器（或商店免费装一次），
+ *    WIC 会自动用上。没装时启动解码进程会失败，调用方按「无缩略」
+ *    优雅降级，绝不把错误冒泡到手机页面上。
+ *
+ * 每张图起一次 PowerShell（秒级），上游 lanshare 有内存缓存兜着，
+ * 只有首次滚动列表会付这个代价。
+ */
+func heicToJpeg(path string) ([]byte, error) {
+	// 非 Windows 无 WIC，直接报「无缩略」，上游按降级处理。
+	if !strings.EqualFold(filepath.Ext(path), ".heic") &&
+		!strings.EqualFold(filepath.Ext(path), ".heif") {
+		return nil, fmt.Errorf("不是 HEIC/HEIF 文件：%s", path)
+	}
+	out := filepath.Join(os.TempDir(), fmt.Sprintf("yd-thumb-%d.jpg", time.Now().UnixNano()))
+	defer func() { _ = os.Remove(out) }()
+
+	// 单引号里再包一层：PS 字符串用单引号，路径里的单引号翻倍转义。
+	psPath := strings.ReplaceAll(path, "'", "''")
+	psOut := strings.ReplaceAll(out, "'", "''")
+	script := "Add-Type -AssemblyName PresentationCore; " +
+		"$d=[Windows.Media.Imaging.BitmapDecoder]::Create([Uri]::New('" + psPath + "')); " +
+		"$f=$d.Frames[0]; " +
+		"$e=New-Object Windows.Media.Imaging.JpegBitmapEncoder; " +
+		"$e.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($f)); " +
+		"$m=New-Object System.IO.MemoryStream; $e.Save($m); " +
+		"[System.IO.File]::WriteAllBytes('" + psOut + "', $m.ToArray())"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("HEIC 解码失败（可能未安装 HEIF 编解码器）：%w：%s", err, strings.TrimSpace(string(output)))
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		return nil, fmt.Errorf("读取转换结果失败：%w", err)
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("转换结果为空")
+	}
+	return data, nil
 }
 
 // onPhoneUpload 在手机传完一个文件后调用：写历史、弹通知。

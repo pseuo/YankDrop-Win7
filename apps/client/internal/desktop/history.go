@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/yankdrop/client/internal/config"
 )
 
 const historyFileName = "history.jsonl"
@@ -42,11 +44,11 @@ const maxHistoryLines = 2000
 var historyMu sync.Mutex
 
 func historyPath() (string, error) {
-	base, err := os.UserConfigDir()
+	base, err := config.Dir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "yankdrop", historyFileName), nil
+	return filepath.Join(base, historyFileName), nil
 }
 
 func newRecordID() string {

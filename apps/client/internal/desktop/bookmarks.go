@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yankdrop/client/internal/config"
 	"github.com/yankdrop/client/internal/transfer"
 )
 
@@ -41,11 +42,11 @@ type bookmarkStore struct {
 }
 
 func bookmarkPath() (string, error) {
-	base, err := os.UserConfigDir()
+	base, err := config.Dir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "yankdrop", bookmarkFileName), nil
+	return filepath.Join(base, bookmarkFileName), nil
 }
 
 func loadBookmarks() []bookmarkStore {
