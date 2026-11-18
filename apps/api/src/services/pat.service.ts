@@ -10,10 +10,11 @@
  *    任何「让我再看一眼」的需求，答案都是「重新建一把」。
  *    与刷新令牌同一套思路：库泄露时攻击者得到一堆 sha256，而不是一堆可用的钥匙。
  *
- * 2. **独立 audience（`yankdrop-api`）**。令牌域隔离是加密层硬边界。
- *    一条能调 `/api/v1` 的令牌若能拿去调 `/api/auth/me`，
- *    那「给 CI 一把受限令牌」这件事从未成立过——
- *    CI 机器被攻破等于整站账号被接管。
+ * 2. **独立令牌域**。PAT 是不透明随机串（`ydp_` 前缀，sha256 哈希查找），
+ *    不是 JWT、没有 aud 声明——隔离靠校验入口互不重叠：PAT 表只被
+ *    /api/v1 的守卫查询，前台会话守卫从不碰它。一条能调 `/api/v1` 的
+ *    令牌拿去调 `/api/auth/me` 只会得到 401。
+ *    （曾有一个 PAT_AUDIENCE 常量把这说成 audience 隔离，全仓零引用，已删。）
  *
  * 3. **作用域粗粒度、三个值**。细粒度权限位最终会变成
  *    「这个 scope 到底包不包括那个接口」的反复解释，
@@ -29,7 +30,6 @@ import {
   PAT_DEFAULT_TTL_DAYS,
   PAT_MAX_TTL_DAYS,
   PAT_PREFIX,
-  PAT_AUDIENCE,
 } from '@yankdrop/shared';
 import { Errors } from '../lib/errors.js';
 import { nowIso, randomToken } from '../lib/id.js';
@@ -228,5 +228,3 @@ export function toPatDto(row: PatRecord): PersonalAccessToken {
 
 /** 默认有效期，供路由层在用户没指定时使用（与 shared 常量同源，不各写一份） */
 export const PAT_DEFAULT_TTL = PAT_DEFAULT_TTL_DAYS;
-/** audience 由 token 校验处统一引用，避免两处写不同的字符串 */
-export { PAT_AUDIENCE };
