@@ -11,8 +11,16 @@ export const DialogContent = React.forwardRef<
   React.ComponentRef<typeof DialogPrimitive.Popup>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Popup> & {
     size?: 'sm' | 'md' | 'lg';
+    /**
+     * 关闭按钮的样式覆盖。
+     *
+     * 默认是「浅底深字」的界面配色，但灯箱那种**内容铺满整块**的弹窗里，
+     * 右上角压着的往往是一张亮照片——灰字直接看不见了。
+     * 这时候调用方需要把它改成深底白字一类的高对比样式。
+     */
+    closeClassName?: string;
   }
->(({ className, children, size = 'md', ...props }, ref) => (
+>(({ className, children, size = 'md', closeClassName, ...props }, ref) => (
   <DialogPrimitive.Portal>
     <DialogPrimitive.Backdrop
       className={cn('dialog-backdrop fixed inset-0 z-40 bg-black/70 backdrop-blur-sm')}
@@ -37,6 +45,7 @@ export const DialogContent = React.forwardRef<
           className={cn(
             'absolute right-4 top-4 grid h-8 w-8 place-items-center rounded-sm',
             'text-ink-muted transition-colors hover:bg-wash-strong hover:text-ink',
+            closeClassName,
           )}
           aria-label="关闭"
         >

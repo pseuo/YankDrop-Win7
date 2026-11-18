@@ -18,7 +18,8 @@ import {
 import { cn } from '@/lib/cn';
 import { useAuth } from '@/hooks/use-auth';
 import { useMyOrgs } from '@/hooks/use-orgs';
-import { useCapabilities, useRecentRecipients } from '@/hooks/use-transfers';
+import { useCapabilities, useRecentRecipients, useTransferStream } from '@/hooks/use-transfers';
+import { makeEncMeta } from '@/lib/e2ee';
 import { useSiteBanners } from '@/hooks/use-site-banners';
 import { useTransferOrchestrator } from '@/hooks/use-transfer-flow';
 import { probeRouteCapability, type RouteCapability } from '@/lib/route-probe';
@@ -69,6 +70,13 @@ export function SendPage() {
   const [result, setResult] = useState<Transfer | null>(null);
   /** U6：提取码与下载次数上限。默认都关着——内部同事互传不该被加一道门 */
   const [pin, setPin] = useState('');
+  /**
+   * 端到端加密：字节在离开浏览器前就加密，服务器存的是密文。
+   *
+   * 开启后提取码**同时**是解密口令——不另设第二个秘密，
+   * 用户要记的东西还是一样多，但服务器连内容都看不到。
+   */
+  const [e2ee, setE2ee] = useState(false);
   const [maxDownloads, setMaxDownloads] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
   /**
@@ -126,6 +134,13 @@ export function SendPage() {
   const orgs = useMyOrgs();
   const bus = flow.view;
   const busy = !['idle', 'done', 'error'].includes(bus.stage);
+
+  /**
+   * 实时订阅这条传输：对方取走了，弹窗里立刻显示，不用刷新页面。
+   *
+   * 只在弹窗开着的时候订阅——关掉就没必要占着一条长连接了。
+   */
+  const stream = useTransferStream(result?.id, Boolean(result));
   /**
    * 后台还在传，但手上已经没有待发文件了（上一批）。
    *
@@ -234,9 +249,23 @@ export function SendPage() {
         }
       : { mode: 'relay', rttMs: null, reason: '网络探测失败', basis: 'none', publicIp: null };
 
+    /**
+     * 端到端加密：每个文件一份盐与 nonce 前缀。
+     *
+     * 必须在**建单之前**生成：清单是建单时写进数据库的，
+     * 密文长度与盐都得那时就定下来，否则服务端的分片账目对不上。
+     */
+    const encMetas = e2ee ? files.map((f) => makeEncMeta(f.file.size)) : undefined;
+    if (e2ee && !pin.trim()) {
+      toast.error(t('send.e2eeNeedPin'));
+      return;
+    }
+
     try {
       const transfer = await flow.start({
         files,
+        encMetas,
+        passphrase: e2ee ? pin.trim() : undefined,
         probe,
         preferDirect: Boolean(cap?.webrtc),
         localIps: cap?.localIps,
@@ -606,6 +635,8 @@ export function SendPage() {
               onToggle={() => setAdvancedOpen((v) => !v)}
               pin={pin}
               onPinChange={setPin}
+              e2ee={e2ee}
+              onE2eeChange={setE2ee}
               maxDownloads={maxDownloads}
               onMaxDownloadsChange={setMaxDownloads}
             />
@@ -726,12 +757,15 @@ export function SendPage() {
         result={result ? (flow.transfer ?? result) : null}
         /* 弹窗要跟着后台的真实进展走：链接已经给出去了，用户就在这儿等字节落地 */
         progress={bus}
+        /* 对方取件了：SSE 推来的实时状态，让「发出去了」和「对方收到了」分开显示 */
+        pickedUp={stream.pickedUp}
         onCancel={flow.cancel}
         onClose={() => setResult(null)}
         /* 公网模式：主动提醒「谁拿到都能取」，并给出带锁重发的入口 */
         showPublicLockPrompt={isPublicMode}
         canLockedResend={Boolean(resendStash)}
         onLockedResend={startLockedResend}
+        onDirectRetry={flow.retryDirect}
       />
 
       {/*

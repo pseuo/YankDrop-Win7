@@ -10,6 +10,14 @@ import {
   type ReceiveProgress,
   type ReceiveResult,
 } from './receiver';
+import { resumeStoreFor } from './resume-store';
+
+export {
+  ResumeStore,
+  resumeStoreFor,
+  dropResumeStore,
+  type ResumeEntry,
+} from './resume-store';
 
 /** 默认 STUN：只用来发现公网反射地址，不参与中转（不配 TURN 就没有中转成本） */
 export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
@@ -194,6 +202,15 @@ export async function receiveDirect(
       channel: negotiated.channel,
       onProgress: opts.onProgress,
       verify: opts.verify,
+      /**
+       * 续传存储：按接收码取（`resumeStoreFor`）。
+       *
+       * 为什么是「按码取」而不是每次新建：断点续传的前提是**断开之后重新连**，
+       * 而重新连通常发生在同一个页面里（用户再点一次「下载全部」）。
+       * 字节存在页面内存里，续传状态也得跟着活过这一次调用——
+       * 所以状态由模块级的容器保管；页面一刷新，它和字节一起消失（退回全量重传）。
+       */
+      resumeStore: resumeStoreFor(opts.code),
     });
 
     return { ...result, mode: 'lan' };

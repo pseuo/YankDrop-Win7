@@ -13,7 +13,20 @@ import { Button } from '@/components/ui/button';
 import { useI18n } from '@/lib/i18n';
 import { toast } from 'sonner';
 
-export function LockedGate({ transfer }: { transfer: Transfer }) {
+export function LockedGate({
+  transfer,
+  onUnlock,
+}: {
+  transfer: Transfer;
+  /**
+   * 解锁成功后把提取码交回给页面。
+   *
+   * 为什么需要回传：端到端加密的链接，提取码**同时是解密口令**——
+   * 解密必须发生在浏览器里（服务器没有明文），所以页面得留着这串字。
+   * 它只在页面内存里，不落盘、不进 URL。
+   */
+  onUnlock?: (pin: string) => void;
+}) {
   const { t } = useI18n();
   const [pin, setPin] = useState('');
   const unlock = useUnlockTransfer(transfer.code);
@@ -53,6 +66,7 @@ export function LockedGate({ transfer }: { transfer: Transfer }) {
               return;
             }
             unlock.mutate(clean);
+            onUnlock?.(clean);
           }}
           className="mt-5 space-y-3"
         >

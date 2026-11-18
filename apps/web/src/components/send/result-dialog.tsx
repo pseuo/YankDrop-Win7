@@ -1,7 +1,7 @@
 /** Send 页的「发送结果」弹窗（接收码 / 二维码 / 上传进度 / 公网模式的带锁重发提示）。 */
 
 import { useState } from 'react';
-import { Check, Copy, KeyRound, Lock, Share2, ShieldCheck, X } from 'lucide-react';
+import { Check, Copy, KeyRound, Lock, RotateCw, Share2, ShieldCheck, X } from 'lucide-react';
 import { formatBytes, formatRemaining, type Transfer } from '@yankdrop/shared';
 import { useI18n } from '@/lib/i18n';
 import type { TransferProgressView } from '@/hooks/use-transfer-flow';
@@ -29,15 +29,25 @@ import { QrCode } from '@/components/qr-code';
 export function SendResultDialog({
   result,
   progress,
+  pickedUp,
   onCancel,
   onClose,
   showPublicLockPrompt = false,
   canLockedResend = false,
   onLockedResend,
+  onDirectRetry,
 }: {
   result: Transfer | null;
   /** 后台传输的真实进展：链接先给出去，字节还在路上 */
   progress?: TransferProgressView;
+  /**
+   * 对方已取件（SSE 实时推来）。
+   *
+   * 为什么单独传：它是**对端**的动作，不是本端的进展。
+   * 「发出去了」和「对方收到了」是两件事，混进同一张徽标里说，
+   * 会让用户以为文件已经躺在对方桌面上——那正是「你倒是快点啊」的由来。
+   */
+  pickedUp?: { recipientLabel: string; at: string } | null;
   onCancel?: () => void;
   onClose: () => void;
   /** 公网模式：主动提示「谁拿到都能取」并给出加锁入口 */
@@ -45,6 +55,7 @@ export function SendResultDialog({
   /** 是否还能重发（只在公网 + 未设提取码 + 文件还在手上时为 true） */
   canLockedResend?: boolean;
   onLockedResend?: () => void;
+  onDirectRetry?: () => void;
 }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
@@ -150,6 +161,20 @@ export function SendResultDialog({
                       ? ` · ${formatRemaining(result.expiresAt)}`
                       : '')}
               </DialogDescription>
+
+              {/*
+                对方已取件：与上面那张「发送完成」徽标分开。
+                发送完成只说明字节到了服务器（或对方设备），不说明对方拿到了；
+                这一行才是「对方真的取走了」的确证（SSE 实时推来的）。
+              */}
+              {pickedUp && (
+                <p className="mt-2 flex items-center gap-1.5 text-[12.5px] font-medium text-ok">
+                  <Check className="h-3.5 w-3.5" strokeWidth={3} />
+                  {pickedUp.recipientLabel
+                    ? t('send.pickedUpBy', { name: pickedUp.recipientLabel })
+                    : t('send.pickedUp')}
+                </p>
+              )}
             </DialogHeader>
 
             {/* 接收码：等宽大字，一眼能念出来 */}
@@ -215,9 +240,19 @@ export function SendResultDialog({
                   </div>
                 )}
                 {failed && (
-                  <p className="mt-1.5 text-[10.5px] leading-relaxed text-ink-faint">
-                    {t('send.failedRetryHint')}
-                  </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    <p className="text-[10.5px] leading-relaxed text-ink-faint">
+                      {result.mode === 'lan'
+                        ? t('send.directRetryHint')
+                        : t('send.failedRetryHint')}
+                    </p>
+                    {result.mode === 'lan' && onDirectRetry && (
+                      <Button variant="secondary" size="sm" onClick={onDirectRetry}>
+                        <RotateCw className="h-3 w-3" />
+                        {t('send.directRetry')}
+                      </Button>
+                    )}
+                  </div>
                 )}
               </div>
             )}

@@ -12,6 +12,7 @@ import {
   HIGH_WATER_MARK,
   LOW_WATER_MARK,
   FrameType,
+  RESUME_WAIT_MS,
   decodeFrame,
   decodeJson,
   encodeControl,
@@ -19,12 +20,13 @@ import {
   sha256OfBlob,
   type DigestBody,
   type ManifestBody,
+  type ResumeStateBody,
   type VerifyResultBody,
 } from './protocol';
 import { waitForDrain } from './peer';
 
 export interface SendProgress {
-  /** 已确认发出的字节数（按「写进通道」计，不是对端已收） */
+  /** 已发出的字节数（按「写进通道」计，不是对端已收） */
   sentBytes: number;
   totalBytes: number;
   filesDone: number;
@@ -35,6 +37,14 @@ export interface SendProgress {
   bytesPerSecond: number;
   /** 正在等对端算摘要 / 自己比对（不是传输阶段） */
   verifying?: boolean;
+  /**
+   * 其中有多少字节属于「对端已经有了、本轮没重传」的文件。
+   *
+   * 这部分**计入了 sentBytes**：进度条要能走到 100%，否则一次成功的
+   * 续传在界面上停在 50%，用户会以为没传完。单独拆出来是为了让界面
+   * 能如实说「接着上次继续」，而不是假装全量重收了一遍。
+   */
+  resumedBytes?: number;
 }
 
 export interface SendOptions {
@@ -49,6 +59,14 @@ export interface SendOptions {
    * 关掉它只是省掉算摘要的时间，但用户就失去了「内容确实一致」的保证。
    */
   verify?: boolean;
+  /**
+   * 等对端回「我已有哪些文件」的最长时间（毫秒）。
+   *
+   * 这是**向下兼容的成本**：老版本接收方永远不回这一帧，发送方只能等到
+   * 超时后按「对方什么都没有」处理。默认 1.2 秒（见 RESUME_WAIT_MS），
+   * 局域网内一个来回是毫秒级，够用；再长就变成每次传输都白等。
+   */
+  resumeWaitMs?: number;
 }
 
 export interface SendResult {
@@ -67,6 +85,13 @@ export interface SendResult {
    * 校验没做成时是空对象——**不能**填假值，那会让界面把「没做」显示成「做了」。
    */
   digests?: Record<number, string>;
+  /**
+   * 本轮跳过了哪些文件（对端已经完整收到、不用重传）。
+   * 空数组 = 这次是全量传的。
+   */
+  resumedFiles?: number[];
+  /** 跳过的文件的总字节数 */
+  resumedBytes?: number;
 }
 
 export class DirectSendError extends Error {
@@ -205,6 +230,176 @@ function createAckWaiter(
   return { result };
 }
 
+/**
+ * 续传协商的等待器：等对端回答「你手上已经有哪些文件了」。
+ *
+ * **必须在发清单之前把监听挂上**——和下面 Ack 的竞态是同一个坑：
+ * DataChannel 的 message 事件一旦没有监听器就是**丢弃**，不会排队重放。
+ * 对端的 ResumeState 紧跟在清单之后到达，晚挂一步就永远收不到，
+ * 只能白等到超时（表现为「这次没能续传」，功能静默失效）。
+ *
+ * 超时按「对端什么都没有」处理（全量重传），这是与老版本对端的兼容路径：
+ * 老版本接收方不认识续传，永远不会回这一帧。
+ */
+function createResumeWaiter(
+  channel: RTCDataChannel,
+  opts: { signal?: AbortSignal; timeoutMs: number },
+) {
+  let settle: (v: ResumeStateBody | null) => void = () => {};
+  let failWith: (e: Error) => void = () => {};
+  let settled = false;
+
+  const result = new Promise<ResumeStateBody | null>((resolve, reject) => {
+    settle = (v) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(v);
+    };
+    failWith = (e) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(e);
+    };
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      channel.removeEventListener('message', onMessage);
+      channel.removeEventListener('close', onClose);
+      opts.signal?.removeEventListener('abort', onAbort);
+    };
+
+    const timer = setTimeout(() => settle(null), opts.timeoutMs);
+
+    const onMessage = (ev: MessageEvent) => {
+      if (!(ev.data instanceof ArrayBuffer)) return;
+      const frame = decodeFrame(ev.data);
+      if (!frame) return;
+
+      if (frame.type === FrameType.ResumeState) {
+        settle(decodeJson<ResumeStateBody>(frame.payload));
+        return;
+      }
+      if (frame.type === FrameType.Abort) {
+        const body = decodeJson<{ reason?: string }>(frame.payload);
+        failWith(new DirectSendError(body?.reason ?? '对端中止了接收', 'aborted'));
+      }
+    };
+
+    // 通道断了：按「没有续传状态」往下走，后面的发送会自己报「通道状态异常」
+    const onClose = () => settle(null);
+    const onAbort = () => failWith(new DirectSendError('发送已取消', 'aborted'));
+
+    channel.addEventListener('message', onMessage);
+    channel.addEventListener('close', onClose);
+    opts.signal?.addEventListener('abort', onAbort);
+  });
+
+  // 同 createAckWaiter：先挂空 catch，免得调用方还没 await 就被 reject 掉整个进程
+  result.catch(() => undefined);
+
+  return { result };
+}
+
+/** 续传协商的结果 */
+interface ResumePlan {
+  /** 可以跳过不传的文件序号 */
+  skip: Set<number>;
+  /** 跳过的文件的**本地**摘要（末尾校验直接复用，不用再算一遍） */
+  digests: Record<number, string>;
+  /** 没续上的原因（排查用；对用户不可见） */
+  reason: string;
+}
+
+/**
+ * 拿对端的 ResumeState 与自己的清单逐条核对，决定哪些文件可以跳过。
+ *
+ * ## 铁律：宁可多传，绝不跳过一个对不上的文件
+ *
+ * 对端说「我已经有 0 号文件」，这句话的可信度完全依赖我们的核对：
+ * - 序号越界 / 重复 → 协议错乱，整单退回全量重传；
+ * - 大小或名字与清单不符 → **对端那份不是这个文件**，跳过就是交付错内容，
+ *   整单退回全量重传；
+ * - 摘要对不上 → 对端那份内容不同，**只重传这一个文件**（其余文件仍然可信）。
+ *
+ * 最后一条为什么可以只重传一个：摘要是**逐文件**的证据，它只否定它自己
+ * 那个文件，不牵连别人。而序号/大小这类结构性问题说明双方对「这是哪一单」
+ * 的理解已经错位了，这时任何一条记录都不可信，只能整单重来。
+ */
+async function planResume(opts: {
+  files: File[];
+  state: ResumeStateBody | null;
+  verify: boolean;
+  onDigest?: (fileName: string) => void;
+}): Promise<ResumePlan> {
+  const none = (reason: string): ResumePlan => ({
+    skip: new Set<number>(),
+    digests: {},
+    reason,
+  });
+
+  const state = opts.state;
+  if (!state) return none('对端没有回续传状态');
+  if (!Array.isArray(state.completed)) return none('续传状态格式异常');
+  if (state.completed.length > opts.files.length) {
+    return none('对端报告的文件数超过清单');
+  }
+
+  const skip = new Set<number>();
+  const digests: Record<number, string> = {};
+  const seen = new Set<number>();
+
+  for (const item of state.completed) {
+    const index = item?.index;
+    if (
+      typeof index !== 'number' ||
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= opts.files.length
+    ) {
+      return none('对端报告的文件序号越界');
+    }
+    if (seen.has(index)) return none('对端报告里有重复的文件序号');
+    seen.add(index);
+
+    const file = opts.files[index]!;
+    if (item.size !== file.size) return none('对端报告的文件大小与清单不符');
+    if (item.name !== file.name) return none('对端报告的文件名与清单不符');
+
+    if (opts.verify) {
+      /**
+       * 校验开着时，光靠「大小和名字一样」不足以跳过：
+       * 同名同大小但内容不同的文件会被当成「已收」，交付出去就是错的。
+       *
+       * 对端没给摘要 → 不敢跳（宁可多传一次）。
+       * 对端给了摘要 → 本地算一遍对比：
+       *   - 一致 → 确认是同一份内容，可以放心跳过；
+       *   - 不一致 → 只重传这一个文件。
+       *
+       * 本地算摘要的成本（读一遍文件）远低于重传（走一遍网络），
+       * 而它换来的是「跳过的一定是对的」。
+       */
+      if (!item.digest) continue;
+      let mine = digests[index];
+      if (!mine) {
+        opts.onDigest?.(file.name);
+        mine = await sha256OfBlob(file);
+        digests[index] = mine;
+      }
+      if (mine !== item.digest) continue;
+    }
+
+    skip.add(index);
+  }
+
+  return {
+    skip,
+    digests,
+    reason: skip.size > 0 ? `跳过 ${skip.size} 个已收文件` : '对端没有已收文件',
+  };
+}
+
 export async function sendFilesDirect(opts: SendOptions): Promise<SendResult> {
   const { channel, files, signal } = opts;
   const totalBytes = files.reduce((s, f) => s + f.size, 0);
@@ -212,6 +407,7 @@ export async function sendFilesDirect(opts: SendOptions): Promise<SendResult> {
 
   let sentBytes = 0;
   let filesDone = 0;
+  let resumedBytes = 0;
   let lastTick = startedAt;
   let lastBytes = 0;
   let bytesPerSecond = 0;
@@ -238,6 +434,7 @@ export async function sendFilesDirect(opts: SendOptions): Promise<SendResult> {
       fileProgress,
       currentFileName: fileName,
       bytesPerSecond,
+      resumedBytes,
     });
   };
 
@@ -255,7 +452,12 @@ export async function sendFilesDirect(opts: SendOptions): Promise<SendResult> {
   try {
     assertOpen(channel);
 
-    // ① 清单帧：接收方据此提前知道要收几个文件、多大
+    /**
+     * ① 清单帧：接收方据此提前知道要收几个文件、多大。
+     *
+     * resumable 标记告诉接收方「本单支持续传」——老版本接收方解析 JSON 时
+     * 会忽略这个未知字段，行为一点不变（照收全部），所以这里加字段是安全的。
+     */
     const manifest: ManifestBody = {
       files: files.map((f) => ({
         name: f.name,
@@ -263,14 +465,76 @@ export async function sendFilesDirect(opts: SendOptions): Promise<SendResult> {
         mime: f.type || 'application/octet-stream',
       })),
       totalBytes,
+      resumable: true,
     };
+
+    /**
+     * 续传监听器**先挂上**，再发清单。
+     *
+     * 顺序反了的话，对端回 ResumeState 时发送端还没人监听，
+     * 这一帧会被 DataChannel 直接丢弃（不排队、不重放），
+     * 续传就静默失效了——还查不出原因，因为传输本身是成功的。
+     */
+    const resumeWaiter = createResumeWaiter(channel, {
+      signal,
+      timeoutMs: opts.resumeWaitMs ?? RESUME_WAIT_MS,
+    });
+
     channel.send(encodeControl(FrameType.Manifest, 0, 0, manifest));
+    /**
+     * 显式问一句「你手上有哪些文件了」。
+     *
+     * 清单里已经带 resumable 标记了，为什么还要多问一句：
+     * 标记只说明「我支持续传」，问句才是「现在告诉我你有什么」——
+     * 后者让接收方在**开始收之前**就能把状态说出来，
+     * 而不是让发送方靠猜。
+     */
+    channel.send(encodeControl(FrameType.Resume, 0, 0, { fileCount: files.length }));
     emit(files[0]?.name ?? '', 0, true);
 
-    // ② 逐文件、逐片
+    /**
+     * 等对端的答复。超时按「什么都没有」处理：全量重传，结果依然正确，
+     * 只是没有续传收益（老版本对端就是这样）。
+     */
+    const resumeState = await resumeWaiter.result;
+
+    const plan = await planResume({
+      files,
+      state: resumeState,
+      verify: opts.verify !== false,
+      onDigest: (name) => {
+        opts.onProgress?.({
+          sentBytes,
+          totalBytes,
+          filesDone,
+          totalFiles: files.length,
+          fileProgress: 0,
+          currentFileName: name,
+          bytesPerSecond: 0,
+          verifying: true,
+        });
+      },
+    });
+
+    // ② 逐文件、逐片（已收完整的文件直接跳过）
     for (let fileIndex = 0; fileIndex < files.length; fileIndex += 1) {
       throwIfAborted();
       const file = files[fileIndex]!;
+
+      /**
+       * 对端已经完整收到的文件：不重传。
+       *
+       * 注意这里**不发 FileBegin/FileEnd**：接收方那边这份文件已经在了，
+       * 重发一遍纯属浪费带宽（而省带宽正是续传存在的意义）。
+       */
+      if (plan.skip.has(fileIndex)) {
+        resumedBytes += file.size;
+        // 计入 sentBytes：进度条要能走到 100%，否则一次成功的续传停在半路
+        sentBytes += file.size;
+        filesDone += 1;
+        emit(file.name, 1, true);
+        continue;
+      }
 
       channel.send(
         encodeControl(FrameType.FileBegin, fileIndex, 0, {
@@ -334,6 +598,13 @@ export async function sendFilesDirect(opts: SendOptions): Promise<SendResult> {
     /**
      * ④ 算自己的摘要。这一步放在发完之后：传输期间 CPU 要留给分片与编码，
      * 提前算会和发送抢资源，反而拖慢整体。
+     *
+     * **跳过的文件也要算**——这是续传最容易漏的一处：
+     * 被跳过的文件没有字节流，但如果不给出它的摘要，
+     * 末尾的逐文件比对就会因为「对端有摘要、我没有」而跳过这个文件，
+     * 等于给续传开了一条绕过校验的暗道。
+     * 好在协商阶段为了确认「对端那份确实是这份内容」已经算过一遍了，
+     * 这里直接复用，不用重算。
      */
     let localDigests: Record<number, string> = {};
     if (wantVerify) {
@@ -349,7 +620,8 @@ export async function sendFilesDirect(opts: SendOptions): Promise<SendResult> {
       });
       try {
         for (let i = 0; i < files.length; i += 1) {
-          localDigests[i] = await sha256OfBlob(files[i]!);
+          const cached = plan.digests[i];
+          localDigests[i] = cached ?? (await sha256OfBlob(files[i]!));
         }
       } catch {
         // 算不出摘要不算失败：字节已经发出去了，只是校验这一步做不成
@@ -407,6 +679,10 @@ export async function sendFilesDirect(opts: SendOptions): Promise<SendResult> {
       ...(mismatches ? { mismatches } : {}),
       // A4：把本地摘要带回去，让上层能落库并在记录页展示
       ...(Object.keys(localDigests).length > 0 ? { digests: localDigests } : {}),
+      // 续传痕迹：本次跳过了哪些文件、折合多少字节
+      ...(plan.skip.size > 0
+        ? { resumedFiles: [...plan.skip].sort((a, b) => a - b), resumedBytes }
+        : {}),
     };
   } catch (err) {
     if (err instanceof DirectSendError) throw err;

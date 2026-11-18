@@ -17,7 +17,7 @@
  * 关键：降级对用户透明。只在界面上中性提示一句，不弹错误、不让用户选。
  */
 import { useCallback, useRef, useState } from 'react';
-import type { RouteProbeResult, Transfer } from '@yankdrop/shared';
+import type { FileEncMeta, RouteProbeResult, Transfer } from '@yankdrop/shared';
 import { formatRemaining } from '@yankdrop/shared';
 import { sendDirect } from '@/lib/direct';
 import type { SendProgress } from '@/lib/direct/sender';
@@ -27,6 +27,7 @@ import {
   type RelayUploadProgress,
 } from '@/lib/relay-uploader';
 import { api, endpoints, getAccessToken } from '@/lib/api';
+import { cipherSizeOf } from '@/lib/e2ee';
 import type { CollectedFile } from '@/lib/folder-drop';
 import { useCreateTransfer, useAdvanceTransfer, useDegradeTransfer } from './use-transfers';
 
@@ -94,6 +95,15 @@ export interface StartTransferArgs {
   label?: string;
   /** 提取码（U6）：非空时接收方需要它才能取件 */
   pin?: string;
+  /**
+   * 端到端加密元数据（每个文件一份，顺序与 files 一致）。
+   *
+   * 传了就意味着「这份传输走中转、字节在离开浏览器前就被加密」：
+   * 服务器存的是密文，运维看不到文件内容。提取码同时就是解密口令。
+   */
+  encMetas?: FileEncMeta[];
+  /** 端到端加密口令（就是提取码） */
+  passphrase?: string;
   /** 下载次数上限（U6）：留空表示不限 */
   maxDownloads?: number;
   /** 保留档（小时）：留空 = 服务端默认档（见 capabilities.defaultRetentionHours） */
@@ -114,6 +124,7 @@ export function useTransferOrchestrator() {
   const [view, setView] = useState<TransferProgressView>(INITIAL);
   const [transfer, setTransfer] = useState<Transfer | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const directRetryRef = useRef<{ transfer: Transfer; args: StartTransferArgs } | null>(null);
   /**
    * 当前这次传输的服务端 id。
    *
@@ -156,6 +167,7 @@ export function useTransferOrchestrator() {
     setView(INITIAL);
     setTransfer(null);
     currentIdRef.current = null;
+    directRetryRef.current = null;
   }, []);
 
   /**
@@ -189,16 +201,31 @@ export function useTransferOrchestrator() {
         created = await createTransfer.mutateAsync({
           files: isText
             ? []
-            : args.files.map((f) => ({
-                name: f.file.name,
-                size: f.file.size,
-                mime: f.file.type || 'application/octet-stream',
-                // 目录结构：非目录拖拽时是空串，与 FileMeta.path 的默认值语义一致
-                path: f.path,
-              })),
+            : args.files.map((f, i) => {
+                const enc = args.encMetas?.[i];
+                return {
+                  name: f.file.name,
+                  /**
+                   * 加密时清单里的 size 是**密文长度**，不是原文件长度——
+                   * 服务端按这个值算分片总数与存储字节数，填错了整个上传就对不上。
+                   * 原文件长度记在 enc.plainSize 里（界面显示它）。
+                   */
+                  size: enc ? cipherSizeOf(f.file.size) : f.file.size,
+                  mime: f.file.type || 'application/octet-stream',
+                  // 目录结构：非目录拖拽时是空串，与 FileMeta.path 的默认值语义一致
+                  path: f.path,
+                  ...(enc ? { enc } : {}),
+                };
+              }),
           ...(isText ? { text: args.text } : {}),
           // 文本一律走中转（服务端也会强制），前端这里跟随，避免出现「选了直传但没打洞」
-          preferDirect: isText ? false : args.preferDirect,
+          /**
+           * 端到端加密**必须**走中转这条路：
+           * 局域网直传的字节压根不经过服务器（天生端到端），
+           * 而加密后的字节要按中转的分片尺寸切——两条路分片尺寸不同，
+           * 一条传输不能中途换尺寸。所以加密传输直接排除直传。
+           */
+          preferDirect: isText || args.encMetas ? false : args.preferDirect,
           probe: isText ? null : args.probe,
           pin: args.pin,
           maxDownloads: args.maxDownloads,
@@ -219,6 +246,7 @@ export function useTransferOrchestrator() {
 
       setTransfer(created);
       currentIdRef.current = created.id;
+      directRetryRef.current = created.mode === 'lan' ? { transfer: created, args } : null;
 
       /**
        * 阶段二从这里开始，**不再 await**。
@@ -264,7 +292,12 @@ export function useTransferOrchestrator() {
 
   /** 中转分片上传 + 收尾。返回最终记录，供调用方（后台流程）落状态。 */
   const runRelay = useCallback(
-    async (created: Transfer, collected: CollectedFile[], signal: AbortSignal): Promise<Transfer> => {
+    async (
+      created: Transfer,
+      collected: CollectedFile[],
+      signal: AbortSignal,
+      enc?: { encMetas?: FileEncMeta[]; passphrase?: string },
+    ): Promise<Transfer> => {
       // 分片上传只按字节切片，不需要 path（目录结构已随建单的 FileMeta 上报）
       const files = collected.map((f) => f.file);
       setView((v) => ({
@@ -277,6 +310,9 @@ export function useTransferOrchestrator() {
         code: created.code,
         files,
         signal,
+        // 端到端加密：分片在离开浏览器前就加密，服务器存的是密文
+        encMetas: enc?.encMetas,
+        passphrase: enc?.passphrase,
         onProgress: (p: RelayUploadProgress) => {
           setView((v) => ({
             ...v,
@@ -342,16 +378,19 @@ export function useTransferOrchestrator() {
 
         // ② 直传（对方可能真的扫码进来了）
         if (created.mode === 'lan') {
+          // 重试继承传输中状态；是否已有字节进展单独跟踪，不能用它决定状态迁移。
+          let advanced = created.status === 'transferring';
+          let directStarted = false;
           try {
             setView((v) => ({ ...v, stage: 'signaling', message: '链接已给出，同时正在等对方打开……' }));
             /** 对端是否已经进了房间：决定 connecting 阶段该说「等对方」还是「在打洞」 */
             let peerJoined = false;
 
             // 状态机要求 pending → transferring → completed，不能一步跳到 completed
-            let advanced = false;
             const markTransferring = () => {
               if (advanced) return;
               advanced = true;
+              directRetryRef.current = { transfer: { ...created, status: 'transferring' }, args };
               void advance
                 .mutateAsync({ id: created.id, status: 'transferring', transferredBytes: 0 })
                 .catch(() => {
@@ -369,7 +408,6 @@ export function useTransferOrchestrator() {
               label: args.label,
               signal: controller.signal,
               onStage: (stage) => {
-                if (stage === 'transferring') markTransferring();
                 setView((v) => ({
                   ...v,
                   stage,
@@ -401,6 +439,7 @@ export function useTransferOrchestrator() {
                 setView((v) => ({ ...v, message: '对方已就位，正在打通点对点通道……' }));
               },
               onProgress: (p: SendProgress) => {
+                directStarted = true;
                 markTransferring();
                 setView((v) => ({
                   ...v,
@@ -464,6 +503,9 @@ export function useTransferOrchestrator() {
               return;
             }
 
+            // 一旦开始传字节，保留原房间供接收方重连接续传；只有建连失败才自动降级。
+            if (created.status === 'transferring' || directStarted) throw err;
+
             // ③ 静默降级：改写为 relay，继续走中转（code 不变，链接仍可用）
             const reason = err instanceof Error ? err.message : '直连失败';
             const degraded = await degrade.mutateAsync({
@@ -480,13 +522,13 @@ export function useTransferOrchestrator() {
               message: '对方没连上，已自动改走中转',
             }));
 
-            await runRelay(degraded, args.files, controller.signal);
+            await runRelay(degraded, args.files, controller.signal, args);
             return;
           }
         }
 
         // ④ 一开始就是中转
-        await runRelay(created, args.files, controller.signal);
+        await runRelay(created, args.files, controller.signal, args);
       } catch (err) {
         if (controller.signal.aborted) {
           setView((v) => ({ ...v, stage: 'idle', message: '已取消' }));
@@ -501,7 +543,23 @@ export function useTransferOrchestrator() {
     [advance, degrade, runRelay],
   );
 
-  return { view, transfer, start, cancel, reset };
+  const retryDirect = useCallback(() => {
+    const retry = directRetryRef.current;
+    if (!retry || abortRef.current) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    currentIdRef.current = retry.transfer.id;
+    setView({
+      ...INITIAL,
+      stage: 'signaling',
+      totalBytes: retry.args.files.reduce((sum, file) => sum + file.file.size, 0),
+      currentFileName: retry.args.files[0]?.file.name ?? '',
+      message: '正在原房间重连并协商续传……',
+    });
+    void transferInBackground(retry.transfer, retry.args, controller);
+  }, [transferInBackground]);
+
+  return { view, transfer, start, cancel, reset, retryDirect };
 }
 
 /** 续传：只对 relay 且未完成的传输有意义 */

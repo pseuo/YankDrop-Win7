@@ -1,6 +1,6 @@
 /** Send 页投放区卡片内的「链接保护」面板（U6：提取码 / 下载次数上限，默认收起）。 */
 
-import { Lock } from 'lucide-react';
+import { Lock, ShieldCheck } from 'lucide-react';
 import { useI18n } from '@/lib/i18n';
 import { Input, Label } from '@/components/ui/input';
 
@@ -10,6 +10,8 @@ export function ShareGuard({
   onToggle,
   pin,
   onPinChange,
+  e2ee,
+  onE2eeChange,
   maxDownloads,
   onMaxDownloadsChange,
 }: {
@@ -17,6 +19,9 @@ export function ShareGuard({
   onToggle: () => void;
   pin: string;
   onPinChange: (v: string) => void;
+  /** 端到端加密：提取码同时就是解密口令 */
+  e2ee: boolean;
+  onE2eeChange: (v: boolean) => void;
   maxDownloads: string;
   onMaxDownloadsChange: (v: string) => void;
 }) {
@@ -58,6 +63,43 @@ export function ShareGuard({
             <p className="text-[11px] leading-relaxed text-ink-faint">
               {t('send.pinHint')}
             </p>
+          </div>
+
+          {/*
+            端到端加密开关。
+
+            为什么它要挂在「链接保护」里而不是单独一栏：
+            开启它就意味着**必须**有提取码（没有口令就没法加密），
+            两者是同一件事的两面，分开放会让用户配出「加密但没口令」的矛盾状态。
+          */}
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={e2ee}
+              onClick={() => onE2eeChange(!e2ee)}
+              className="flex w-full items-center justify-between gap-3 rounded-md border border-line bg-canvas-raised/40 px-3 py-2 text-left transition-colors hover:border-line-strong"
+            >
+              <span className="flex items-center gap-1.5 text-[12.5px] text-ink">
+                <ShieldCheck className="h-3 w-3" />
+                {t('send.e2eeLabel')}
+              </span>
+              <span
+                className={`relative h-4 w-7 shrink-0 rounded-full transition-colors ${
+                  e2ee ? 'bg-pah-500' : 'bg-line-strong'
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-transform ${
+                    e2ee ? 'translate-x-3.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
+            </button>
+            <p className="text-[11px] leading-relaxed text-ink-faint">{t('send.e2eeHint')}</p>
+            {e2ee && !pin.trim() && (
+              <p className="text-[11px] leading-relaxed text-warn">{t('send.e2eeNeedPin')}</p>
+            )}
           </div>
 
           <div className="space-y-1.5">

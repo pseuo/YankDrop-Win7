@@ -21,7 +21,7 @@ export function detectSavePlatform(ua: string, maxTouchPoints = 0): SavePlatform
   return 'desktop';
 }
 
-const IMAGE_EXT = /\.(jpe?g|png|gif|webp|heic|heif|bmp|svg)$/i;
+const IMAGE_EXT = /\.(jpe?g|png|apng|gif|webp|heic|heif|bmp|svg)$/i;
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
 
 /** 是否含图片/视频：按扩展名或 MIME 判，两者任一命中即可 */

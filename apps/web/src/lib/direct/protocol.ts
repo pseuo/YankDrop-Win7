@@ -49,6 +49,25 @@ export enum FrameType {
    * 接收方据此决定是提示「已完整校验」还是「内容不一致，请重传」。
    */
   VerifyResult = 9,
+  /**
+   * 发送方 → 接收方：续传问询（JSON {fileCount}）。
+   *
+   * 紧跟在 Manifest 之后发，作用是**明确地问一句**「你手上已经有哪些文件了」。
+   * 接收方答 ResumeState，发送方据此跳过已经完整送达的文件。
+   *
+   * 为什么 Manifest 之外还要单独一帧：Manifest 是「我要发这些」，Resume 是
+   * 「你那边呢」。两者混在一帧里，接收方就没法在「老版本对端」与「新版本对端
+   * 但手上是空的」之间做出区分——而这两种情况在续传里的处理完全不同。
+   */
+  Resume = 10,
+  /**
+   * 接收方 → 发送方：续传状态（JSON {completed}）。
+   *
+   * completed 里列的是**已完整收到**的文件（index = 清单序号），
+   * 外加各自的 sha256（没算过为 null）。发送方拿它和自己的清单逐条核对，
+   * 对不上就退回全量重传——宁可多传，也不能跳过一个对不上的文件。
+   */
+  ResumeState = 11,
 }
 
 export interface Frame {
@@ -127,6 +146,45 @@ export function decodeJson<T>(payload: Uint8Array): T | null {
 export interface ManifestBody {
   files: Array<{ name: string; size: number; mime: string }>;
   totalBytes: number;
+  /**
+   * 本单支持断点续传（可选字段，老版本对端会直接忽略）。
+   *
+   * 为什么要单独挂个标记而不是「发 Resume 就等于支持」：
+   * 接收方要在**开始收之前**就知道该不该回 ResumeState，而它先看到的是
+   * Manifest。把能力声明放在 Manifest 里，接收方一眼就能决定回不回；
+   * 老接收方解析 JSON 时会忽略未知字段，行为完全不变（照收全部）。
+   */
+  resumable?: boolean;
+}
+
+/**
+ * Resume 帧的载荷：发送方问「你有哪些文件了」。
+ *
+ * 只有一个文件数，看着多余——接收方从 Manifest 里已经知道了。
+ * 留着它是为了**防御协议错位**：帧类型是按序号分配的，一旦将来有人在
+ * 中间插了新帧，这条帧就可能被当成另一种帧解析，fileCount 是最先能发现
+ * 「这份清单不是我以为的那份」的信号。
+ */
+export interface ResumeBody {
+  /** 本单的文件数 */
+  fileCount: number;
+}
+
+/**
+ * ResumeState 帧的载荷：接收方答「我已完整收到这些」。
+ *
+ * 用**清单序号**而不是文件名做键：同名不同目录的文件在清单里序号不同，
+ * 用名字会互相覆盖（与 DigestBody 同一个理由）。
+ */
+export interface ResumeStateBody {
+  /** 已完整收到的文件 */
+  completed: Array<{
+    index: number;
+    name: string;
+    size: number;
+    /** 本地算出的 sha256；没算过为 null（发送方据此决定敢不敢跳过） */
+    digest: string | null;
+  }>;
 }
 
 export interface AbortBody {
@@ -167,6 +225,18 @@ export const HIGH_WATER_MARK = 8 * 1024 * 1024;
 export const LOW_WATER_MARK = 2 * 1024 * 1024;
 
 /**
+ * 发送方发出 Manifest 后，等 ResumeState 的最长时间。
+ *
+ * 为什么必须有上限：老版本接收方根本不认识续传，永远不会回这一帧。
+ * 发送方不能无限等——那会让「和新版本对端」之外的每一次传输都卡死在这里。
+ *
+ * 取 1.2 秒的依据：局域网内一个来回是毫秒级，接收方回 ResumeState 只是
+ * 读一个内存里的 Map，1.2 秒足够宽松；而老版本对端的白等成本被压到最小。
+ * 超时后按「对方手上什么都没有」处理——全量重传，结果依然正确。
+ */
+export const RESUME_WAIT_MS = 1200;
+
+/**
  * 计算一段字节的 sha256，返回十六进制串（WebCrypto 原生实现）。
  * 仅用于小片段；大文件请用 sha256OfBlob，它走增量计算，内存恒定。
  */
@@ -181,6 +251,37 @@ function bytesToHex(bytes: Uint8Array): string {
     out += bytes[i]!.toString(16).padStart(2, '0');
   }
   return out;
+}
+
+/**
+ * 增量 sha256：分片喂入，最后取十六进制摘要。
+ *
+ * 为什么要「边收边算」而不是收完再算：
+ * 断点续传要求**文件一收完，摘要就立刻在手**——因为连接可能下一秒就断，
+ * 而续传时发送方正是靠这个摘要判断「对端手上那份和我这份是同一份内容」。
+ * 如果摘要只在整单结束时才算，中途断线的文件就没有摘要，
+ * 发送方不敢跳过它，续传能力直接失效（每次都退化成全量重传）。
+ *
+ * 顺带的好处：末尾的校验阶段不用再把文件读一遍，
+ * 收的时候就顺便算完了。
+ */
+export interface Sha256Stream {
+  /** 喂入一段字节（必须是文件的真实顺序） */
+  update(chunk: Uint8Array): void;
+  /** 取最终摘要（只能调一次） */
+  hex(): string;
+}
+
+export function createSha256Stream(): Sha256Stream {
+  const hash = sha256.create();
+  return {
+    update(chunk: Uint8Array) {
+      hash.update(chunk);
+    },
+    hex() {
+      return bytesToHex(hash.digest());
+    },
+  };
 }
 
 /**

@@ -93,6 +93,20 @@ function buildUrl(path: string) {
   return `${BASE_URL}${path}`;
 }
 
+/**
+ * SSE 订阅地址。
+ *
+ * EventSource 带不了自定义 Authorization 头，只能把令牌放进 query
+ * （服务端 realtime/sse.routes.ts 本来就支持 ?token=）。
+ * 代价与取件通行证一样：令牌会进浏览器历史与反代日志。
+ * SSE 的订阅对象是「传输记录」不是「文件内容」，风险面比取件通行证小一档，
+ * 但仍然是明文，所以只用于有身份的场景——没登录就不订阅。
+ */
+export function sseUrl(path: string, token: string): string {
+  const sep = path.includes('?') ? '&' : '?';
+  return `${buildUrl(path)}${sep}token=${encodeURIComponent(token)}`;
+}
+
 async function parseError(res: Response): Promise<ApiError> {
   let code = 'INTERNAL';
   let message = `请求失败 (${res.status})`;
@@ -257,6 +271,8 @@ export const endpoints = {
   transferRecipients: '/api/transfers/recipients',
   transfer: (id: string) => `/api/transfers/${id}`,
   transferStatus: (id: string) => `/api/transfers/${id}`,
+  /** SSE 订阅：状态变化实时推给发送方页面（令牌走 query，见 sseUrl） */
+  transferStream: (id: string) => `/api/transfers/${id}/stream`,
   degrade: (id: string) => `/api/transfers/${id}/degrade`,
   receive: (code: string) => `/api/receive/${code}`,
   /** 定向链接的准入探针（A1）：只回两个布尔，不含任何内容信息 */

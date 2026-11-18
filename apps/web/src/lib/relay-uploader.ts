@@ -5,8 +5,17 @@
  * 所以刷新页面、关浏览器、换网络之后重新进来，都能从断点继续，
  * 不需要任何本地持久化的进度记录（服务端存储就是真相）。
  */
-import { RELAY_CHUNK_SIZE, type RelayStatus } from '@yankdrop/shared';
+import { RELAY_CHUNK_SIZE, type FileEncMeta, type RelayStatus } from '@yankdrop/shared';
 import { api, ApiError, getAccessToken } from './api';
+import {
+  cipherSizeOf,
+  DECRYPT_FAILED_MESSAGE,
+  decryptChunk,
+  deriveFileKey,
+  ENC_CHUNK_SIZE,
+  encryptChunk,
+  plainChunkSize,
+} from './e2ee';
 
 export interface RelayUploadProgress {
   uploadedBytes: number;
@@ -29,6 +38,17 @@ export interface RelayUploadOptions {
   concurrency?: number;
   signal?: AbortSignal;
   onProgress?: (p: RelayUploadProgress) => void;
+  /**
+   * 端到端加密：每个文件的加密元数据（与建单时的清单**顺序一致**）。
+   *
+   * 没有它就是明文上传。有它时：字节在离开浏览器之前就被加密，
+   * 服务器存的是密文。传的是**明文分片**，密文分片由上传器现算——
+   * 明文分片必须正好比服务端的中转分片小 28 字节（nonce + 认证标签），
+   * 否则密文分片会超过服务端拒收的上限。
+   */
+  encMetas?: FileEncMeta[];
+  /** 端到端加密口令（就是提取码）。传了 encMetas 就必须传它。 */
+  passphrase?: string;
 }
 
 export interface RelayUploadResult {
@@ -75,9 +95,12 @@ async function putPart(
   code: string,
   fileIndex: number,
   part: number,
-  body: Blob,
+  body: Blob | Uint8Array,
 ): Promise<void> {
-  const buffer = await body.arrayBuffer();
+  const buffer: BodyInit =
+    body instanceof Uint8Array
+      ? (body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer)
+      : await body.arrayBuffer();
   const token = getAccessToken();
 
   const res = await fetch(`/api/relay/${code}/files/${fileIndex}/parts/${part}`, {
@@ -124,27 +147,40 @@ export async function uploadRelayFiles(
     part: number;
     blob: Blob;
     size: number;
+    /** 加密时的明文分片序号（从 0 起）；不加密时为 -1 */
+    encIndex: number;
   }
   const tasks: Task[] = [];
   let partsTotal = 0;
 
+  // 加密时每个文件的密钥各自派生（盐是每文件一个的），这里缓存起来复用
+  const keyCache = new Map<number, CryptoKey>();
+  const encMetas = opts.encMetas;
+
   for (let fileIndex = 0; fileIndex < files.length; fileIndex += 1) {
     const file = files[fileIndex]!;
+    const enc = encMetas?.[fileIndex];
     const state = initial.files.find((f) => f.index === fileIndex);
     const done = new Set(state?.receivedParts ?? []);
-    const totalChunks = Math.ceil(file.size / RELAY_CHUNK_SIZE);
+    /**
+     * 加密时明文分片要小 28 字节（nonce 12 + GCM 标签 16）：
+     * 密文分片正好等于服务端的中转分片上限，超一点点就会被服务端拒收。
+     */
+    const plainChunk = enc ? ENC_CHUNK_SIZE : RELAY_CHUNK_SIZE;
+    const totalChunks = Math.ceil(file.size / plainChunk);
     partsTotal += totalChunks;
 
     for (let part = 1; part <= totalChunks; part += 1) {
-      const start = (part - 1) * RELAY_CHUNK_SIZE;
-      const end = Math.min(start + RELAY_CHUNK_SIZE, file.size);
+      const start = (part - 1) * plainChunk;
+      const end = Math.min(start + plainChunk, file.size);
       const size = end - start;
 
       if (done.has(part)) {
-        resumedBytes += size;
+        // 续传时已收到的分片是**密文**，字节数按密文算
+        resumedBytes += enc ? cipherSizeOf(file.size) - (totalChunks - 1) * ENC_CHUNK_SIZE : size;
         continue;
       }
-      tasks.push({ fileIndex, part, blob: file.slice(start, end), size });
+      tasks.push({ fileIndex, part, blob: file.slice(start, end), size, encIndex: part - 1 });
     }
   }
 
@@ -198,7 +234,24 @@ export async function uploadRelayFiles(
       const file = files[task.fileIndex]!;
 
       try {
-        await withRetry(() => putPart(code, task.fileIndex, task.part, task.blob));
+        /**
+         * 加密在**发出去之前**做：明文永远不进网络，也就不进服务器。
+         * 每个分片单独加密（nonce 由文件前缀 + 分片序号构成），
+         * 内存里只留一个分片。
+         */
+        let body: Blob | Uint8Array = task.blob;
+        if (encMetas?.[task.fileIndex]) {
+          const enc = encMetas[task.fileIndex]!;
+          let key = keyCache.get(task.fileIndex);
+          if (!key) {
+            if (!opts.passphrase) throw new Error('缺少端到端加密口令');
+            key = await deriveFileKey(opts.passphrase, enc);
+            keyCache.set(task.fileIndex, key);
+          }
+          const plain = new Uint8Array(await task.blob.arrayBuffer());
+          body = await encryptChunk(key, enc, task.encIndex, plain);
+        }
+        await withRetry(() => putPart(code, task.fileIndex, task.part, body));
         uploadedBytes += task.size;
         partsDone += 1;
         emit(file.name);
@@ -290,4 +343,116 @@ export function triggerRelayDownload(code: string, fileIndex: number, filename: 
 /** 剩余未传字节数：用于 UI 展示「还需上传多少」 */
 export function pendingBytes(status: RelayStatus): number {
   return status.files.reduce((sum, f) => sum + (f.size - f.storedBytes), 0);
+}
+
+/**
+ * 端到端加密文件的下载：拉密文 → 逐分片解密 → 交给浏览器保存。
+ *
+ * 为什么不能像明文那样「把 URL 丢给浏览器下载」：
+ * 那样浏览器拿到的是**密文**，用户保存下来的是一堆乱码。
+ * 解密必须在 JS 里做，而 JS 拿不到浏览器的下载管线，
+ * 所以只能自己 fetch、自己拼、自己用 Blob 触发保存。
+ *
+ * 代价说清楚：
+ *  - 内存里要放整个文件（Blob 可以被浏览器落盘，但解密过程仍要逐片读）；
+ *  - 没有浏览器的原生下载进度条与「另存为」对话框，
+ *    所以进度得自己报（onProgress）。
+ *
+ * 这些代价只在**加密链接**上成立；明文链接仍然走原生下载。
+ */
+export async function downloadRelayFileDecrypted(opts: {
+  code: string;
+  fileIndex: number;
+  filename: string;
+  enc: FileEncMeta;
+  /** 端到端加密口令（提取码） */
+  passphrase: string;
+  /** 取件通行证（定向链接需要） */
+  pass?: string;
+  signal?: AbortSignal;
+  onProgress?: (p: { received: number; total: number }) => void;
+}): Promise<void> {
+  const { code, fileIndex, filename, enc, passphrase, pass, signal, onProgress } = opts;
+
+  const key = await deriveFileKey(passphrase, enc);
+  const url = relayDownloadUrl(code, fileIndex, pass);
+  const res = await fetch(url, { signal, credentials: 'include' });
+  if (!res.ok || !res.body) {
+    throw new Error(`下载失败 (${res.status})`);
+  }
+
+  /**
+   * 密文流按「固定步长」切分。
+   *
+   * 步长随分片序号变化（最后一个分片短一些），但每个分片的长度是**算得出来**的：
+   * 12（nonce）+ 明文分片长度 + 16（标签）。
+   * 所以读流时可以边读边切，不需要把整个文件先攒进内存。
+   */
+  const reader = res.body.getReader();
+  const plainParts: Uint8Array[] = [];
+  let pending = new Uint8Array(0);
+  let index = 0;
+  let received = 0;
+  const total = enc.plainSize;
+
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (value) {
+      received += value.byteLength;
+      onProgress?.({ received, total });
+      // 把新到的字节接到未处理的尾巴后面
+      const merged = new Uint8Array(pending.length + value.byteLength);
+      merged.set(pending, 0);
+      merged.set(value, pending.length);
+      pending = merged;
+    }
+
+    // 能切出一个完整分片就切
+    for (;;) {
+      const plainLen = plainChunkSize(total, enc.chunkSize, index);
+      if (plainLen <= 0) break;
+      const chunkLen = 12 + plainLen + 16;
+      if (pending.length < chunkLen) break;
+      const cipher = pending.slice(0, chunkLen);
+      pending = pending.slice(chunkLen);
+      try {
+        plainParts.push(await decryptChunk(key, cipher));
+      } catch {
+        throw new Error(DECRYPT_FAILED_MESSAGE);
+      }
+      index += 1;
+    }
+  }
+
+  if (index === 0 || pending.length > 0) {
+    // 还有没切完的尾巴：要么是最后一个短分片，要么是内容被截断了
+    const plainLen = plainChunkSize(total, enc.chunkSize, index);
+    if (plainLen > 0 && pending.length >= 12 + plainLen + 16) {
+      try {
+        plainParts.push(await decryptChunk(key, pending.slice(0, 12 + plainLen + 16)));
+      } catch {
+        throw new Error(DECRYPT_FAILED_MESSAGE);
+      }
+    } else {
+      throw new Error(DECRYPT_FAILED_MESSAGE);
+    }
+  }
+
+  const blob = new Blob(plainParts as BlobPart[], {
+    type: 'application/octet-stream',
+  });
+  const href = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = filename;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    // 立刻 revoke 会让部分浏览器来不及取数据，挪到下一帧
+    setTimeout(() => URL.revokeObjectURL(href), 30_000);
+  }
 }

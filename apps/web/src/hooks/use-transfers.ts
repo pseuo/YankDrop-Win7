@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import type {
   ChannelCapabilities,
   CreateTransferInput,
@@ -14,7 +15,7 @@ import type {
   User,
 } from '@yankdrop/shared';
 import { formatRemaining, REPORT_KIND_LABEL } from '@yankdrop/shared';
-import { api, endpoints, friendlyMessage, getAccessToken } from '@/lib/api';
+import { api, endpoints, friendlyMessage, getAccessToken, sseUrl } from '@/lib/api';
 import { mockApi } from '@/lib/mock';
 import { toast } from 'sonner';
 
@@ -255,8 +256,92 @@ export function useIssueReceivePass(code: string) {
   });
 }
 
-/* ── 设备会话 ── */
-export interface SessionInfo {
+/**
+ * 收件页「确认取件」（A1 配套）。
+ *
+ * 登录用户打开收件链接时调它：把这条传输绑定到自己的账号，
+ * 接收记录因此可追溯（谁取的、什么时候取的）。
+ * 未登录的人不调——那是「零安装接收」的一部分，不能为了审计要求注册。
+ */
+export function useAcceptReceive(code: string | undefined) {
+  return useMutation({
+    mutationFn: async (): Promise<Transfer> => {
+      if (USE_MOCK) return mockApi.receive(code!);
+      return api.post<Transfer>(endpoints.acceptReceive(code!));
+    },
+    retry: false,
+  });
+}
+
+/**
+ * 订阅一条传输的状态（SSE）。
+ *
+ * 服务端这条通道早就铺好了（realtime/sse.routes.ts 有路由、app 上有广播装饰器），
+ * 但一直没有生产者也没有消费者——这里补上消费端：发送方页面不用刷新
+ * 就能看到「对方已接收」。
+ *
+ * 三件事值得说明：
+ *  1. 令牌走 query：EventSource 带不了自定义头（见 lib/api.ts 的 sseUrl）。
+ *  2. 没登录就不订阅：SSE 需要身份，而这条通道本来是给「我发的东西」看的。
+ *  3. 自动重连交给 EventSource 自己；连接彻底失败（readyState === CLOSED，
+ *     比如 401）就不再重试——反复重连一个必然失败的接口只是刷日志。
+ */
+export function useTransferStream(transferId: string | undefined, enabled = true) {
+  const [remote, setRemote] = useState<Transfer | null>(null);
+  const [pickedUp, setPickedUp] = useState<{ recipientLabel: string; at: string } | null>(null);
+  const [live, setLive] = useState(false);
+
+  useEffect(() => {
+    if (!transferId || !enabled) return;
+    const token = getAccessToken();
+    if (!token) return;
+
+    const source = new EventSource(sseUrl(endpoints.transferStream(transferId), token));
+
+    const onSnapshot = (ev: MessageEvent) => {
+      try {
+        setRemote(JSON.parse(ev.data) as Transfer);
+        setLive(true);
+      } catch {
+        /* 坏数据不致命：还有后续事件 */
+      }
+    };
+    const onStatus = (ev: MessageEvent) => {
+      try {
+        setRemote(JSON.parse(ev.data) as Transfer);
+        setLive(true);
+      } catch {
+        /* 同上 */
+      }
+    };
+    const onPickedUp = (ev: MessageEvent) => {
+      try {
+        setPickedUp(JSON.parse(ev.data) as { recipientLabel: string; at: string });
+      } catch {
+        /* 同上 */
+      }
+    };
+
+    source.addEventListener('snapshot', onSnapshot as EventListener);
+    source.addEventListener('status', onStatus as EventListener);
+    source.addEventListener('picked-up', onPickedUp as EventListener);
+    source.onerror = () => {
+      // readyState 为 CLOSED 说明这条连接不会再自动重连（多半是鉴权失败）
+      if (source.readyState === EventSource.CLOSED) {
+        setLive(false);
+        source.close();
+      }
+    };
+
+    return () => {
+      source.close();
+    };
+  }, [transferId, enabled]);
+
+  return { remote, pickedUp, live };
+}
+
+/* ── 设备会话 ── */export interface SessionInfo {
   id: string;
   userAgent: string | null;
   ip: string | null;

@@ -127,11 +127,36 @@ export type User = z.infer<typeof UserSchema>;
  * 真正的落盘发生在浏览器（下载后由用户选目录），越界段在客户端就被清掉了。
  * 但打包下载时会用它做 zip 条目名，所以仍然要在入口处剪掉 `..` 与绝对路径。
  */
+/**
+ * 端到端加密元数据（E2E）。
+ *
+ * 只出现在「中转 + 设了提取码」的链接上：字节在**离开浏览器之前**就加密了，
+ * 服务器存的是密文，运维看不到文件名以外的内容。
+ *
+ * salt 与 noncePrefix 是**公开**的（服务器当然看得到）——它们不是秘密：
+ * 密钥由「提取码 + salt」派生，服务器没有提取码就算不出密钥。
+ * noncePrefix 与分片序号拼成 12 字节 nonce，保证同一密钥下 nonce 不重复。
+ */
+export const FileEncMetaSchema = z.object({
+  alg: z.literal('aes-gcm'),
+  /** base64：PBKDF2 的盐（每文件一个） */
+  salt: z.string(),
+  /** base64：8 字节随机前缀（每文件一个） */
+  noncePrefix: z.string(),
+  /** 明文分片大小；密文分片 = 12（nonce）+ 本值 + 16（GCM 认证标签） */
+  chunkSize: z.number().int().positive(),
+  /** 原文件大小（明文）——界面显示的是它，不是密文大小 */
+  plainSize: z.number().int().nonnegative(),
+});
+export type FileEncMeta = z.infer<typeof FileEncMetaSchema>;
+
 export const FileMetaSchema = z.object({
   name: z.string(),
   size: z.number().int().nonnegative(),
   mime: z.string(),
   path: z.string().max(1024).default(''),
+  /** 端到端加密元数据；没有它就是明文文件 */
+  enc: FileEncMetaSchema.optional(),
 });
 export type FileMeta = z.infer<typeof FileMetaSchema>;
 
@@ -672,6 +697,96 @@ export type RelayStatus = z.infer<typeof RelayStatus>;
 export const RELAY_CHUNK_SIZE = 8 * 1024 * 1024;
 /** 直传 DataChannel 单帧字节数：64 KiB 在全部浏览器上都安全 */
 export const DIRECT_CHUNK_SIZE = 64 * 1024;
+
+/* ------------------------------------------------------------------ *
+ * 媒体类型与在线预览
+ * ------------------------------------------------------------------ */
+
+/**
+ * 预览支持的类型 → MIME。**前端与 API 共用这一张表**。
+ *
+ * 为什么要共用而不是各写一份：前端按它决定「要不要显示预览按钮」，
+ * API 按它决定「要不要下发字节 / 用哪个 Content-Type」。
+ * 两边一旦不一致，用户会看到按钮点了是 415，或者 Safari 拿到一个
+ * 标着 application/octet-stream 的 HEIC 而拒绝渲染——两种都很难自查。
+ *
+ * 为什么以扩展名为准而不是信客户端的 `File.type`：
+ * Chrome 根本不认识 .heic，`File.type` 是空串，落库后 mime 为空，
+ * 于是「iPhone 拍的照片」恰好是最容易漏掉预览的那一类。扩展名反而是稳的。
+ *
+ * 刻意**不含 SVG**：SVG 可内联脚本，而本站是「别人发文件给你」的场景，
+ * 以 inline 方式渲染对方的 SVG 等于在自己域名下执行对方的脚本。
+ * 也刻意不含 PDF / 文档：那些支持预览就等于绕开「预览不计下载次数」的口径。
+ */
+export const MEDIA_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  // APNG 是 PNG 的动画扩展，通用 MIME 就是 image/png：浏览器按 PNG 解码器
+  // 自然播放动画。写成 image/apng 反而会让部分老浏览器不认而退回下载。
+  apng: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  mov: 'video/quicktime',
+  mp4: 'video/mp4',
+  m4v: 'video/x-m4v',
+  webm: 'video/webm',
+};
+
+export type MediaKind = 'image' | 'video';
+
+/** 取小写扩展名（不含点）；无扩展名返回空串。只看路径最后一段 */
+export function mediaExtOf(name: string): string {
+  const base = name.split(/[\\/]/).pop() ?? name;
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) return '';
+  return base.slice(dot + 1).toLowerCase();
+}
+
+/** 推断 MIME：扩展名优先，其次客户端给的 mime，最后 octet-stream */
+export function inferMediaMime(name: string, mime?: string | null): string {
+  const byExt = MEDIA_MIME_BY_EXT[mediaExtOf(name)];
+  if (byExt) return byExt;
+  const trimmed = mime?.trim() ?? '';
+  return trimmed !== '' ? trimmed : 'application/octet-stream';
+}
+
+/** 这个文件能否预览；能则返回按图片还是视频处理 */
+export function mediaKindOf(name: string, mime?: string | null): MediaKind | null {
+  const byExt = MEDIA_MIME_BY_EXT[mediaExtOf(name)];
+  if (byExt) return byExt.startsWith('video/') ? 'video' : 'image';
+  // 扩展名不在表里才看 mime；svg 明确排除，理由见 MEDIA_MIME_BY_EXT 的注释
+  const t = mime?.toLowerCase() ?? '';
+  if (t.startsWith('video/')) return 'video';
+  if (t.startsWith('image/') && !t.includes('svg')) return 'image';
+  return null;
+}
+
+/** HEIC / HEIF：浏览器基本都解不了，前端要拉 WASM 解码器 */
+export function isHeifMedia(name: string, mime?: string | null): boolean {
+  const ext = mediaExtOf(name);
+  if (ext === 'heic' || ext === 'heif') return true;
+  if (ext !== '') return false;
+  const t = mime?.toLowerCase() ?? '';
+  return t === 'image/heic' || t === 'image/heif' || t === 'image/heic-sequence';
+}
+
+/** 仅 JPEG 才有「尾部塞一段 MP4」的动态照片形态 */
+export function isJpegMedia(name: string, mime?: string | null): boolean {
+  const ext = mediaExtOf(name);
+  if (ext === 'jpg' || ext === 'jpeg') return true;
+  if (ext !== '') return false;
+  return (mime?.toLowerCase() ?? '') === 'image/jpeg';
+}
+
+/** 服务端准入：能否为这个文件下发预览字节 */
+export function isPreviewableMedia(name: string, mime?: string | null): boolean {
+  return mediaKindOf(name, mime) !== null;
+}
 /** 兼容旧名：默认保留档（6 小时），实际档位见 RETENTION_OPTION_HOURS */
 export const RELAY_TTL_HOURS = DEFAULT_RETENTION_HOURS;
 
@@ -2160,6 +2275,153 @@ export type UploadBannerImageResult = z.infer<typeof UploadBannerImageResult>;
 /** 图片上传的体积上限与允许的类型，前后端共用一套，避免两边说法不一致 */
 export const BANNER_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 export const BANNER_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
+
+
+/* ─────────────── 桌面客户端公告（后台 → 客户端）─────────────── */
+
+/**
+ * 公告级别。级别决定**打扰强度**，不是决定颜色：
+ * - info     顶部一条，可关，关掉不再提
+ * - warning  顶部一条，语气更重，同样可关
+ * - critical 允许用模态弹窗；只在真的会让人白忙一场时使用
+ *
+ * 为什么把「强度」做成一档枚举而不是让运营自己勾「是否弹窗」：
+ * 弹窗的代价不是视觉噪音，是**抢走焦点**（用户可能在等一次传输完成）。
+ * 把它绑定到级别上，运营每次想弹窗都得先回答「这事够不够 critical」。
+ */
+export const ClientNoticeLevel = z.enum(['info', 'warning', 'critical']);
+export type ClientNoticeLevel = z.infer<typeof ClientNoticeLevel>;
+
+export const CLIENT_NOTICE_LEVEL_LABEL: Record<ClientNoticeLevel, string> = {
+  info: '常规',
+  warning: '注意',
+  critical: '紧急',
+};
+
+export const CLIENT_NOTICE_LEVEL_DESCRIPTION: Record<ClientNoticeLevel, string> = {
+  info: '顶部公告条，用户可关闭。适合版本说明、功能上线。',
+  warning: '顶部公告条，语气更重。适合服务调整、短期故障提示。',
+  critical: '允许弹窗，用于停服、安全通告等「不知道就会白忙」的事。必须设置结束时间。',
+};
+
+/**
+ * 展示形态。
+ *
+ * 只保留两种：顶部公告条与模态。不做「独立公告中心」是因为
+ * 桌面端没有「首页」这种天然落地页——多一个入口就多一个用户永远不点的地方。
+ * 历史公告会按已读状态留在本地，用户想看时从公告条展开即可。
+ */
+export const ClientNoticeDisplay = z.enum(['bar', 'modal']);
+export type ClientNoticeDisplay = z.infer<typeof ClientNoticeDisplay>;
+
+export const CLIENT_NOTICE_DISPLAY_LABEL: Record<ClientNoticeDisplay, string> = {
+  bar: '顶部公告条',
+  modal: '弹出窗口',
+};
+
+/** 正文长度上限。纯文本，不做富文本——见下方 body 的注释 */
+export const CLIENT_NOTICE_TITLE_MAX = 80;
+export const CLIENT_NOTICE_BODY_MAX = 2000;
+
+/**
+ * 客户端多久拉一次。
+ *
+ * 30 分钟是「运营改完能感知到」与「一天不超过 48 次请求」之间的折中；
+ * 紧急公告不走这个周期，走 SSE 长连接（见 /api/client/notices/stream）。
+ * 这个值也下发给客户端，避免两端各写一个数字后悄悄漂移。
+ */
+export const CLIENT_NOTICE_POLL_SECONDS = 1800;
+
+/** 一条客户端公告（下发给客户端的形态）。 */
+export const ClientNotice = z.object({
+  id: z.string(),
+  level: ClientNoticeLevel,
+  display: ClientNoticeDisplay,
+  title: z.string(),
+  /**
+   * 正文，**纯文本**，换行用 \n 保留。
+   *
+   * 这里刻意不提供富文本：客户端是 WebView2，页面里能用 window.go.*
+   * 直接调发文件、读剪贴板、截图这些原生能力。一次 XSS 等于把本机交出去，
+   * 而公告正文是唯一由运营远程写入页面内容的地方——不能让它成为注入面。
+   * 服务端在写入时也会把所有 HTML 标签剥掉（双保险）。
+   */
+  body: z.string(),
+  /** 行动按钮文案；与 actionUrl 同时有值时才渲染 */
+  actionLabel: z.string().nullable(),
+  /** 行动地址，只会用系统浏览器打开（WebView2 里的 window.open 常被拦） */
+  actionUrl: z.string().nullable(),
+  /** 生效时刻（ISO）。已过滤掉未生效的条目，这里仅用于排序展示 */
+  publishedAt: z.string(),
+  /** 结束时刻；null = 长期有效。模态公告必须非空 */
+  expiresAt: z.string().nullable(),
+  /**
+   * 版本戳。客户端用它做「这条我看过了」的键：同一条公告被编辑后
+   * updatedAt 变了，等于一条新内容，会重新提示一次。
+   */
+  updatedAt: z.string(),
+});
+export type ClientNotice = z.infer<typeof ClientNotice>;
+
+export const ClientNoticeFeed = z.object({
+  notices: z.array(ClientNotice),
+  /** 服务端裁定时刻。客户端不拿本地时钟判断排期，只用它显示「刚刚更新」 */
+  issuedAt: z.string(),
+  /** 建议下次拉取间隔（秒），由服务端下发 */
+  pollSeconds: z.number().int().positive(),
+});
+export type ClientNoticeFeed = z.infer<typeof ClientNoticeFeed>;
+
+/** 后台看到的一条记录：多出定向、排期与审计字段 */
+export const AdminClientNotice = z.object({
+  id: z.string(),
+  level: ClientNoticeLevel,
+  display: ClientNoticeDisplay,
+  title: z.string(),
+  body: z.string(),
+  actionLabel: z.string().nullable(),
+  actionUrl: z.string().nullable(),
+  /** 版本区间（含端点）。null = 不限 */
+  minVersion: z.string().nullable(),
+  maxVersion: z.string().nullable(),
+  enabled: z.boolean(),
+  sortOrder: z.number().int(),
+  startsAt: z.string().nullable(),
+  endsAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  createdBy: z.string().nullable(),
+  /** 服务端算好的展示状态，口径与站点公告一致 */
+  state: z.enum(['live', 'scheduled', 'ended', 'disabled']),
+});
+export type AdminClientNotice = z.infer<typeof AdminClientNotice>;
+
+export const AdminClientNoticeList = z.array(AdminClientNotice);
+export type AdminClientNoticeList = z.infer<typeof AdminClientNoticeList>;
+
+export const CLIENT_NOTICE_STATE_LABEL: Record<AdminClientNotice['state'], string> = {
+  live: '展示中',
+  scheduled: '待开始',
+  ended: '已结束',
+  disabled: '已停用',
+};
+
+/** 新建 / 编辑入参（PATCH 语义，服务端按合并后的完整对象校验） */
+export const UpsertClientNoticeInput = z.object({
+  level: ClientNoticeLevel.optional(),
+  display: ClientNoticeDisplay.optional(),
+  title: z.string().max(CLIENT_NOTICE_TITLE_MAX, `标题最多 ${CLIENT_NOTICE_TITLE_MAX} 字`).optional(),
+  body: z.string().max(CLIENT_NOTICE_BODY_MAX, `正文最多 ${CLIENT_NOTICE_BODY_MAX} 字`).optional(),
+  actionLabel: z.string().max(24, '按钮文案最多 24 字').nullable().optional(),
+  actionUrl: z.string().max(2048).nullable().optional(),
+  minVersion: z.string().max(32).nullable().optional(),
+  maxVersion: z.string().max(32).nullable().optional(),
+  enabled: z.boolean().optional(),
+  sortOrder: z.number().int().min(-9999).max(9999).optional(),
+  startsAt: z.string().nullable().optional(),
+  endsAt: z.string().nullable().optional(),
+});
+export type UpsertClientNoticeInput = z.infer<typeof UpsertClientNoticeInput>;
 
 
 /* ─────────────── 同网设备在场（B 组：网页版设备列表）─────────────── */

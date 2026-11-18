@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Download,
+  Eye,
   Flag,
   HardDriveDownload,
   Globe2,
@@ -27,21 +28,37 @@ import {
   type Transfer,
 } from '@yankdrop/shared';
 import { cn } from '@/lib/cn';
-import { useCapabilities, useIssueReceivePass, useReceiveGate, useReceiveInfo, useReportDownload, useReportVerify, transferKeys } from '@/hooks/use-transfers';
+import {
+  useAcceptReceive,
+  useCapabilities,
+  useIssueReceivePass,
+  useReceiveGate,
+  useReceiveInfo,
+  useReportDownload,
+  useReportVerify,
+  transferKeys,
+} from '@/hooks/use-transfers';
 import { useAuth } from '@/hooks/use-auth';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/separator';
-import { FileGlyph } from '@/components/dropzone';
 import { LockedGate } from '@/components/receive/locked-gate';
+import { FileThumb } from '@/components/receive/file-thumb';
+import { MediaPreview } from '@/components/receive/media-preview';
 import { TicketDialog } from '@/components/receive/ticket-dialog';
 import { SaveToDeviceHint } from '@/components/save-to-device-hint';
 import { useI18n } from '@/lib/i18n';
+import { isHeifMedia, mediaKindOf } from '@/lib/media';
 import { receiveDirect } from '@/lib/direct';
 import { saveReceivedFiles, type ReceiveProgress } from '@/lib/direct/receiver';
-import { fetchRelayStatus, triggerRelayDownload, triggerRelayArchiveDownload } from '@/lib/relay-uploader';
+import {
+  downloadRelayFileDecrypted,
+  fetchRelayStatus,
+  triggerRelayDownload,
+  triggerRelayArchiveDownload,
+} from '@/lib/relay-uploader';
 import { api, endpoints, getAccessToken } from '@/lib/api';
 import { toast } from 'sonner';
 
@@ -57,6 +74,35 @@ export function ReceivePage() {
   const [input, setInput] = useState('');
 
   const { data, isLoading, error } = useReceiveInfo(code);
+
+  /**
+   * 解锁后拿到的提取码（只在内存里）。
+   *
+   * 端到端加密的链接用它解密文件——服务器只有密文，
+   * 解密必须发生在这台机器上。它不进 URL、不落盘。
+   */
+  const [unlockPin, setUnlockPin] = useState('');
+
+  /**
+   * 确认取件：登录用户打开链接就把这条传输绑定到自己的账号。
+   *
+   * 为什么自动做而不是给个按钮：绑定本身对用户没有任何可见收益，
+   * 它的价值全在事后——「这条文件是谁取的」在记录里查得到。
+   * 让用户为了一件自己看不见的好处点一次按钮，是把后台成本转嫁给用户。
+   *
+   * 未登录的人不绑：「零安装接收」是这条产品线的前提，
+   * 为了可追溯而要求对方注册，等于把核心场景挡在门外。
+   */
+  const accept = useAcceptReceive(code);
+  useEffect(() => {
+    if (status !== 'authenticated') return;
+    if (!code || !data || error) return;
+    if (accept.isPending || accept.isSuccess) return;
+    accept.mutate();
+    // 只在「拿到记录之后」跑一次；accept 自身失败也不重试——
+    // 绑定失败不影响收件本身，不该在这里反复重试。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, code, data, error]);
 
   /**
    * 定向链接（A1）：只有拿到 404 时才去问「是不是我该先登录」。
@@ -195,10 +241,16 @@ export function ReceivePage() {
    * 那提取码只是「晚一步拿到文件」，而不是「看不到内容」。
    */
   if (data.locked) {
-    return <LockedGate transfer={data} />;
+    return <LockedGate transfer={data} onUnlock={setUnlockPin} />;
   }
 
-  return <ReceiveDetail transfer={data} isLoggedIn={status === 'authenticated'} />;
+  return (
+    <ReceiveDetail
+      transfer={data}
+      isLoggedIn={status === 'authenticated'}
+      unlockPin={unlockPin}
+    />
+  );
 }
 
 type DownloadStage =
@@ -230,7 +282,16 @@ const IDLE_VIEW: DownloadView = {
   message: '',
 };
 
-function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedIn: boolean }) {
+function ReceiveDetail({
+  transfer,
+  isLoggedIn,
+  unlockPin,
+}: {
+  transfer: Transfer;
+  isLoggedIn: boolean;
+  /** 解锁时输入的提取码：端到端加密链接用它解密 */
+  unlockPin: string;
+}) {
   const { t } = useI18n();
   /**
    * 传输模式是**可变的**，不能从 props 一次性算死。
@@ -314,6 +375,15 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
   };
 
   /**
+   * 预览的打开状态。
+   *
+   * 通行证在这里就换好、随预览一起带下去，而不是让灯箱自己再换一次：
+   * 定向链接的取件人要连着翻好几张照片，每翻一张换一次 pass 既慢又容易漏，
+   * 一旦漏了就变成「这张能看、下一张 404」——最难解释的一类 bug。
+   */
+  const [preview, setPreview] = useState<{ index: number; pass?: string } | null>(null);
+
+  /**
    * 取定向链接的通行证（A1）。
    *
    * 只在**需要把它放进 URL** 时才换：中转下载走浏览器原生下载，
@@ -340,9 +410,44 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
     [transfer.recipientOnly, issuePass],
   );
 
+  /**
+   * 缩略图共用的通行证：定向链接下换一次就够，几十张图不能换几十次。
+   * 用 ref 缓存 Promise（不是缓存结果）——并发挂载多个缩略图时也只触发一次换证。
+   * 换证失败不缓存失败态：下次挂载还能重试，而不是让整页缩略图永久退回图标。
+   */
+  const thumbPassRef = useRef<Promise<string | undefined> | null>(null);
+  const getThumbPass = useCallback((): Promise<string | undefined> => {
+    if (!thumbPassRef.current) {
+      thumbPassRef.current = obtainPass(true).catch((err: unknown) => {
+        thumbPassRef.current = null;
+        throw err;
+      });
+    }
+    return thumbPassRef.current;
+  }, [obtainPass]);
+
   const setStage = useCallback((patch: Partial<DownloadView>) => {
     setView((v) => ({ ...v, ...patch }));
   }, []);
+
+  /**
+   * 打开预览。
+   *
+   * 换通行证失败时**不要静默打开**：那会让灯箱里所有的图都加载失败，
+   * 看起来像「这些照片坏了」。明确报错，用户才知道是链接权限的问题。
+   */
+  const openPreview = useCallback(
+    (index: number) => {
+      void obtainPass(true)
+        .then((pass) => setPreview({ index, pass }))
+        .catch((err: unknown) =>
+          toast.error(t('receive.receiveFailed'), {
+            description: err instanceof Error ? err.message : t('receive.passFailed'),
+          }),
+        );
+    },
+    [obtainPass, t],
+  );
 
   /**
    * 中转下载：确认齐片 → 换通行证 → 交给浏览器原生下载。
@@ -351,6 +456,35 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
    * 把记录从 lan 改成了 relay（两阶段下这很正常），接收方要能立刻
    * 顺着这条路把文件拿走，而不是卡在「对方没连上」。
    */
+  /**
+   * 下载一个文件（端到端加密与明文走同一条入口）。
+   *
+   * 加密文件必须走 JS 解密：服务器存的是密文，
+   * 把它当普通文件丢给浏览器下载，用户拿到的就是一堆乱码。
+   */
+  const downloadOne = useCallback(
+    async (index: number, pass?: string) => {
+      const meta = transfer.files[index];
+      if (!meta) return;
+      if (!meta.enc) {
+        triggerRelayDownload(transfer.code, index, meta.name, pass);
+        return;
+      }
+      if (!unlockPin) {
+        throw new Error(t('receive.e2eeNeedPin'));
+      }
+      await downloadRelayFileDecrypted({
+        code: transfer.code,
+        fileIndex: index,
+        filename: meta.name,
+        enc: meta.enc,
+        passphrase: unlockPin,
+        pass,
+      });
+    },
+    [transfer.code, transfer.files, unlockPin, t],
+  );
+
   const downloadViaRelay = useCallback(async () => {
     const status = await fetchRelayStatus(transfer.code);
     if (!status.ready) {
@@ -384,7 +518,7 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
     if (selected.length === 1 && transfer.files.length > 1) {
       // 单个文件时不必打 zip：多一层解压是纯负担
       const only = selected[0]!;
-      triggerRelayDownload(transfer.code, only, transfer.files[only]!.name, pass);
+      await downloadOne(only, pass);
       setView({
         ...IDLE_VIEW,
         stage: 'done',
@@ -401,6 +535,28 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
      * 逐个触发下载会在浏览器里连开 N 个连接、被弹窗拦截一半，
      * 而且用户还得自己找齐散落的文件。
      */
+    /**
+     * 端到端加密的文件**不能走服务端打包**：
+     * 服务端只有密文，打出来的 zip 里也是密文——用户解开看到的是乱码，
+     * 那比下载失败更糟（他以为文件坏了）。
+     * 所以加密链接逐个下载：每个文件在浏览器里解密后单独保存。
+     */
+    const encrypted = selected.some((i) => transfer.files[i]?.enc);
+    if (encrypted) {
+      for (const i of selected) {
+        await downloadOne(i, pass);
+      }
+      setView({
+        ...IDLE_VIEW,
+        stage: 'done',
+        ratio: 1,
+        bytesDone: pickedBytes,
+        totalBytes: pickedBytes,
+        message: t('receive.e2eeDownloaded', { count: selected.length }),
+      });
+      return;
+    }
+
     if (selected.length > 1 || transfer.files.length === 1) {
       const partial = selected.length !== transfer.files.length;
       triggerRelayArchiveDownload(transfer.code, transfer.files.length, undefined, {
@@ -776,7 +932,21 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
                   className="h-3.5 w-3.5 shrink-0 accent-yank-400"
                 />
               )}
-              <FileGlyph name={f.name} mime={f.mime} />
+              <FileThumb
+                code={transfer.code}
+                index={i}
+                name={f.name}
+                mime={f.mime}
+                // 只有中转的图片能出缩略图：直传没有服务端字节可读，HEIC 要 WASM 太重。
+                // 两类都退回文件类型图标，点开预览的路径不受影响。
+                enabled={
+                  !isLan &&
+                  mediaKindOf(f.name, f.mime) === 'image' &&
+                  !isHeifMedia(f.name, f.mime)
+                }
+                getPass={getThumbPass}
+                onOpen={() => openPreview(i)}
+              />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[13px] font-medium text-ink">{f.name}</p>
                 <p className="tabular text-[11.5px] text-ink-faint">
@@ -788,24 +958,43 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
                 </p>
               </div>
               {!isLan && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 shrink-0 px-2 text-[11px]"
-                  onClick={() => {
-                    // 单个下载同样要带 pass（A1），否则定向链接会 404
-                    void obtainPass(true)
-                      .then((pass) => triggerRelayDownload(transfer.code, i, f.name, pass))
-                      .catch((err: unknown) =>
-                        toast.error(t('receive.receiveFailed'), {
-                          description: err instanceof Error ? err.message : t('receive.passFailed'),
-                        }),
-                      );
-                  }}
-                >
-                  <Download className="h-3 w-3" />
-                  {t('receive.single')}
-                </Button>
+                <>
+                  {/**
+                   * 预览入口只给图片/视频。
+                   * 直传（isLan）不给：文件已经被推进了本机文件夹，浏览器手里没有字节，
+                   * 更没有「服务器上那份」可读——摆一个点了必然失败的按钮是最差的设计。
+                   */}
+                  {mediaKindOf(f.name, f.mime) && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 shrink-0 gap-1 px-2 text-[11px]"
+                      onClick={() => openPreview(i)}
+                      aria-label={t('receive.previewFile', { name: f.name })}
+                    >
+                      <Eye className="h-3 w-3" />
+                      {t('receive.preview')}
+                    </Button>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 shrink-0 px-2 text-[11px]"
+                    onClick={() => {
+                      // 单个下载同样要带 pass（A1），否则定向链接会 404
+                      void obtainPass(true)
+                        .then((pass) => downloadOne(i, pass))
+                        .catch((err: unknown) =>
+                          toast.error(t('receive.receiveFailed'), {
+                            description: err instanceof Error ? err.message : t('receive.passFailed'),
+                          }),
+                        );
+                    }}
+                  >
+                    <Download className="h-3 w-3" />
+                    {t('receive.single')}
+                  </Button>
+                </>
               )}
             </div>
           ))}
@@ -874,6 +1063,36 @@ function ReceiveDetail({ transfer, isLoggedIn }: { transfer: Transfer; isLoggedI
           )}
         </div>
       </div>
+      )}
+
+      {/**
+       * 媒体预览（灯箱）。
+       *
+       * 挂在清单外面、与清单同级：灯箱是覆盖层，不应该被清单那个
+       * `max-h-80 overflow-y-auto` 的容器裁掉。
+       */}
+      {transfer.kind === 'file' && preview && (
+        <MediaPreview
+          open
+          onOpenChange={(next) => {
+            if (!next) setPreview(null);
+          }}
+          code={transfer.code}
+          files={transfer.files}
+          index={preview.index}
+          onIndexChange={(i) => setPreview((prev) => (prev ? { ...prev, index: i } : prev))}
+          pass={preview.pass}
+          onDownload={(i) => {
+            // 走与清单里那颗按钮完全相同的链路，避免两条路出现「一条带 pass 一条没带」
+            void obtainPass(true)
+              .then((pass) => downloadOne(i, pass))
+              .catch((err: unknown) =>
+                toast.error(t('receive.receiveFailed'), {
+                  description: err instanceof Error ? err.message : t('receive.passFailed'),
+                }),
+              );
+          }}
+        />
       )}
 
       {/* 主行动：文本没有「下载」这一步，所以整块隐藏 */}
