@@ -244,6 +244,11 @@ Go 客户端支持「目录递归，结构保留」，浏览器版只能选散�
 - **不加公网 TURN 服务器**：规格已论证「配 TURN 就有中转成本，反而失去同网不花服务器钱的意义」。先做失败可解释，不改架构。
 - **不给直传加服务端字节核验**：要核验就得落盘，直接推翻产品前提。现有双端 sha256 已是这条路上最强的证据。
 - **不做端到端加密 / 在线预览 / 即时消息 / 历史云盘**：规格定位是「传完即焚」，这些会改变产品定义，不是优化。
+
+> **复核注（2026-11-19，产品拍板改口径）**：「即时消息」这一条**在局域网范围内被放开**（端到端加密 / 历史云盘不变），
+> 放开的边界与动机见 **§15.4**——一句话版本：当面传文件的人本来就在彼此的屏幕跟前，
+> 聊天是「传」这个动作的补充语境（这张图配一句话、这个文件给谁确认一下），不是要做一个独立的 IM 产品。
+> 服务器对消息**零参与**（不落库、不转发、不看内容），与「传输零可见」承诺同一条线。
 - **不做多租户 SaaS 化**：除非明确要对外商业化，否则组织维度只做到配额可见（D3）即可。
 - **不重做视觉**：`docs/YankDrop-Design-System-v1.md` 与 `docs/YankDrop-Admin-Color-Scheme-v1.md` 已定稿并验证，当前不需要第二轮打磨。
 
@@ -953,3 +958,92 @@ counter / gauge / histogram + 一段文本序列化。
 | 告警规则的实际部署 | 未做 | §8.3 给了 6 条规则（错误率/延迟/巡检停摆/死信/积压/进程消失），需接 Alertmanager |
 | 演练的 CI 化 | 未做 | 需要 CI 里有 PostgreSQL 工具链；`drill.sh` 已支持 `PG_BIN`，接上即可 |
 | MinIO 备份脚本化 | 未做 | 手册 §1.3 明确「不建议频繁做」，且与 6 小时销毁承诺有张力，保持手工 |
+
+---
+
+## 15. 发布链路治理 + 聊天口径修订（2026-11-19）
+
+> 本轮的起点是一次全仓评审：发布产物不完整、安装包双体系漂移、验签没有部署路径、
+> 「发他新版」可能发旧包、更新检查只查一次。以下按「P0 → P1 → 护栏」记录落地结果，
+> 每一条都对应一个真实事故路径。
+
+### 15.1 发布链路（P0，一次修完）
+
+- **根因比 README 缺失更深一层**：全局 `build/` 忽略规则把 Wails 的
+  `cmd/yankdrop-gui/build/` 整个吞掉——icon/manifest/info.json/icons.icns/README 模板从未入库。
+  runner 上 syncversion、syso 生成、macOS 打包会因缺文件全数失败。已放开该子树
+  （渲染 README 与 WebView2 引导器两个生成物仍拦住）。
+- **client-release.yml 重写**：`gate` 硬卡 tag==internal/version（版本单一源不再被发布流程绕过）；
+  windows / win7-cli / cli 矩阵 / macos-gui / linux-gui 五路构建产 artifact；
+  `publish` 汇总 → `SHA256SUMS.txt` + `release-metadata.json` → 挂 Release（自动 notes）→ attestation。
+  **产物缺失一律硬失败**——旧流程的 `-ErrorAction SilentlyContinue` 吞掉了
+  「README 在 gitignore 的目录里」，CI 的 zip 从此永远缺说明文件。
+- **安装包收敛为 Inno Setup 一条线**：NSIS 删除（OutFile 落 `bin/`、上传取 `dist/`，
+  产物永远上不了架的「死步骤」，且实际在用的从来是 Inno）。Inno 7 经 winget 装
+  （`WizardStyle=stellar` 是 7.x 指令，choco 的 6.x 编不过）；installer.iss 支持
+  `/DSetupOutputDir=dist` 覆盖。
+- **签名顺序改对**：构建 → 签 exe → 打安装包 → 签安装包。旧流程 makensis 在签名之前，
+  安装包里封的是未签名二进制，白签。
+- **发布元数据有生产环节了**：`SHA256SUMS.txt`（`sha256sum -c` 可验）+
+  `release-metadata.json`（`pasteIntoEnv` 字段与 apps/api 的 `CLIENT_*` 一一对应，
+  站长整块照抄即可，不用再手算 hash 手填环境变量——自动更新覆盖率不再趋近于零）。
+- **验签信任锚可部署了（P0-4）**：`internal/releasesign` 独立成包（签/验两端共用同一
+  domain/payload，不漂移）；`desktop.updatePubKeysDefault` 是 ldflags 可注入的包级变量
+  ——此前注释声称「ldflags 注入」但代码只读环境变量，注入无从谈起，强制验签没有现实路径。
+  发布流水线用 `YANKDROP_UPDATE_PUBKEY` secret 烘公钥、`YANKDROP_RELEASE_PRIVKEY`
+  对发布 zip 签名；`tools/relesign`（keygen/pubkey/sign/verify）是私钥侧唯一入口。
+
+### 15.2 客户端（P1）
+
+- **「发他新版」版本守卫**：FindInstaller 解每个候选 zip 的 VERSION 条目（兜底文件名
+  `-vX.Y.Z`）与当前版本比对，版本一致者优先；全部不一致时 `VersionMatch=false`，
+  `SendInstaller` / `SendInstallerToAll` 直接拒绝（fail closed）——Downloads 里躺着一份
+  改过时间的旧 zip 时，发出去的「新版」就是旧包，版本碎片治理反向加剧。解析不出不猜。
+- **更新检查每日复查**：启动 1.2s 查一次 → 之后每 24h 静默复查（随 ctx 退出）。
+  AirDrop 式常驻托盘的用户几周不重启，只查一次等于永远看不到新版。同一新版只提示一次
+  （`lastUpdateNotified` 去重）；设置页新增「上次检查更新」行（失败也算检查过，如实反映）。
+
+### 15.3 质量护栏
+
+- **errcode ↔ i18n 对账进 CI**：`scripts/client-i18n-check.mjs` 把 errcode.go 的码集合
+  与 i18n.js 的 `err.*`（zh/en）双向对账——「新增错误码记得补 i18n」的口头提醒变成硬断言。
+- **前端可测化**：errText 提纯到 util.js；vitest 14 例（esc 注入 / parseAddr 全角冒号 /
+  humanBytes / errText 翻译与回落）；eslint flat config 进 CI（bindings 是生成物不 lint）。
+- **race 覆盖补齐**：race job 加 `./cmd/...`（cmd/yankdrop 有 main_test.go，漏了它竞态只测到一半）。
+- **巨型文件同包拆分**：`internal/transfer/quic.go`（2843 行）拆为
+  quic（类型）/ receive（接收引擎）/ send（发送引擎）/ resume（续传与冲突规划）/
+  frame（控制帧）/ safename（路径清洗）；`internal/desktop/service.go`（2309 行）拆为
+  service（生命周期）/ discovery / send / receive / settings / util。纯代码搬移，
+  goimports 补 import，行为零改动。
+
+### 15.4 产品口径修订：聊天与「传完即焚」
+
+- 事实：客户端已实现 1:1 聊天、群聊房间、截图直发、表情回应、大文件按需拉取（约 3.5k 行）。
+  质量不差（capability 消息 ID、随 mDNS 广播 chat 端口），但 §8 原文「不做即时消息」已与现状矛盾，
+  口径必须先说清，否则下一个人会按「要不要做 IM」来理解这些代码。
+- **修订后的口径**：聊天是「当面传文件」的补充语境，不是独立 IM。边界四条，全部写死在实现里：
+  1. **消息只走局域网直连**（QUIC 会话帧），服务器不落库、不转发、不看内容——
+     与「服务端对传输零可见」同一条线，没有云端历史、没有离线消息队列；
+  2. **落盘只在本机**（`chat/` 会话 JSONL + `chat/files/` 附件），导出走本地文件（chat.exportBtn）；
+  3. **数据足迹可收敛**：新增「聊天消息保留期」设置（0=永久 默认，opt-in），每日循环裁剪
+     超期消息与孤儿附件——附件清理只认 `chat/files/` 子树，出站消息指向的用户原件绝不碰；
+  4. **不做的**：跨网聊天、消息云同步、已读回执上报、表情包云端——要这些就不是「拽一下」了。
+- 与 §8 的关系：§8 的「不做即时消息」按本节边界改判；「不做历史云盘」「不做端到端加密」维持原文
+  （聊天内容走传输层既有的加密与指纹信任，不另设一层）。
+
+### 15.5 验证（本轮实跑）
+
+- `go vet` / `go test -short` 全绿（transfer 拆分前后各跑一轮，13.5s 全过）；
+  errcode↔i18n 对账 27 码 × zh/en 全齐；vitest 14/14；eslint 0 errors（23 warnings 为存量
+  no-unused-vars/eqeqeq，护栏先立再收）；vite build 正常。
+- 客户端单测新增：release_sign 信任锚回退/合并/fail-closed、installer 版本解析
+  （zip 条目优先/文件名兜底/坏 zip 不猜）、chat 保留期（用户原件不动/跨会话引用保留/新附件不误删）。
+
+### 15.6 仍未做（明确）
+
+| 项 | 状态 | 备注 |
+| --- | --- | --- |
+| macOS dmg 的签名/公证 | 未做 | 需要 Apple Developer 账号；未签名 dmg 已可分发，首次打开需右键绕 Gatekeeper |
+| linux-gui job 的 apt 依赖在 runner 上实测 | 未验证 | libwebkit2gtk-6.0-dev 在 ubuntu-24.04 的可用性需一次真跑确认；失败不影响其余产物（publish 只卡 windows） |
+| AppImage/deb 的产物命名 | 跟随 wails3 | wails3 task linux:package 的产物名由其 Taskfile 决定，CI 侧只做重命名兜底 |
+| main.js 按域继续拆分 | 未做 | util/errText 已可测；七个业务域的拆分建议在 vitest 覆盖面扩大后进行，避免无测试兜底的大搬家 |
