@@ -31,9 +31,9 @@ jobs:
       - name: unit tests (short)
         run: go test -short ./internal/... ./cmd/yankdrop ./cmd/yankdrop-gui
       - name: version single-source check
-        # info.json 的 file_version 必须与 internal/version 一致：
-        # 版本常量散落曾经让 mDNS 广播 0.6.0、资源文件 0.1.0 同时为真。
-        run: go run ./tools/syncversion -check -path cmd/yankdrop-gui/build/windows/info.json
+        # info.json 的 file_version 与 shared 的 version.ts 必须都跟 internal/version 一致：
+        # 版本常量散落曾经让 mDNS 广播 0.6.0、资源文件 0.1.0、服务端 0.4.0 同时为真。
+        run: go run ./tools/syncversion -check -path cmd/yankdrop-gui/build/windows/info.json -ts ../../packages/shared/src/version.ts
 
   frontend:
     runs-on: ubuntu-latest
@@ -52,6 +52,16 @@ jobs:
           # 语法之外用 node --check 再兜一层 mock 桥与词典文件。
           node --check src/wails.js && node --check src/i18n.js && node --check src/main.js
           npm run build
+      - name: errcode ↔ i18n consistency
+        # errcode.go 头注释一直提醒「新增错误码记得补 i18n」——提醒挡不住手滑，
+        # 这里变成硬断言：码集合与 zh/en 的 err.* 双向对账，缺一条就红。
+        run: node ../../scripts/client-i18n-check.mjs
+      - name: unit tests (vitest)
+        working-directory: apps/client/frontend
+        run: npm test
+      - name: lint (eslint)
+        working-directory: apps/client/frontend
+        run: npm run lint
 
   race:
     runs-on: ubuntu-latest
@@ -63,8 +73,10 @@ jobs:
           go-version-file: apps/client/go.mod
           cache-dependency-path: apps/client/go.sum
       - name: race detector
-        # Linux runner 自带 gcc，CGO 可用；-short 跳过 mDNS 组播 / 大文件用例
-        run: CGO_ENABLED=1 go test -race -short -count=1 ./internal/...
+        # Linux runner 自带 gcc，CGO 可用；-short 跳过 mDNS 组播 / 大文件用例。
+        # ./cmd/... 必须一起跑：cmd/yankdrop 有 main_test.go，漏了它
+        # 竞态就只被测到一半。
+        run: CGO_ENABLED=1 go test -race -short -count=1 ./internal/... ./cmd/...
 
   cross-build:
     runs-on: ubuntu-latest

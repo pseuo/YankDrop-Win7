@@ -1,7 +1,7 @@
 // 纯工具函数：不读写模块状态，只依赖入参（fmtRecordTime 仅依赖语言）。
 // 从 main.js 拆出，降低单文件体积；main.js 顶部 import 后直接使用。
 
-import { getLang } from './i18n.js';
+import { getLang, t } from './i18n.js';
 
 // HTML 转义：所有拼进 innerHTML 的外部数据都必须过这一层。
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
@@ -66,4 +66,25 @@ export function fmtRecordTime(sec) {
   const sameDay = d.toDateString() === now.toDateString();
   const hm = d.toLocaleTimeString(getLang() === 'zh' ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit' });
   return sameDay ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+
+/**
+ * errText 把后端错误翻成当前语言。
+ *
+ * 后端约定：Error() 返回 "yd:<code>" 或 "yd:<code>|<detail>"。
+ * 校验类错误只给码（前端翻译），传输层的技术细节（对端原话、系统调用）
+ * 放在 detail 里原样附上——那句话本来就该给排障的人看，硬翻反而丢信息。
+ *
+ * 纯函数：只依赖入参与词典，vitest 直接可测（原先长在 main.js 里，
+ * 想测它就得先拉起整个应用的 DOM）。
+ */
+export function errText(err) {
+  const raw = String(err?.message ?? err ?? '');
+  const m = raw.match(/yd:([a-z0-9-]+)(?:\|([\s\S]*))?/);
+  if (!m) return raw;
+  const base = t('err.' + m[1]);
+  const detail = m[2] ? m[2].trim() : '';
+  // 未翻译时 t() 会回落成 key 本身，此时宁可显示原始错误。
+  const head = base === 'err.' + m[1] ? raw : base;
+  return detail ? `${head} · ${detail}` : head;
 }

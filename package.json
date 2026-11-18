@@ -1,7 +1,7 @@
 {
   "name": "yankdrop",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.6.2",
   "description": "拽一下 | YankDrop — LAN-first file transfer with silent relay fallback",
   "workspaces": [
     "packages/*",
@@ -95,7 +95,10 @@
     "client:gui:build": "npm run client:ui:build && cd apps/client && go build -trimpath -ldflags \"-s -w\" -o yankdrop-gui.exe ./cmd/yankdrop-gui",
     "client:gui:dev": "cd apps/client/frontend && vite",
     "client:package": "powershell -ExecutionPolicy Bypass -File apps/client/build-package.ps1",
-    "client:package:win7": "cd apps/client && bash build-win7.sh --package"
+    "client:package:win7": "cd apps/client && bash build-win7.sh --package",
+    "test:client-i18n": "node scripts/client-i18n-check.mjs",
+    "client:ui:test": "npm run test --workspace @yankdrop/client-ui",
+    "client:ui:lint": "npm run lint --workspace @yankdrop/client-ui"
   },
   "devDependencies": {
     "npm-run-all": "^4.1.5",

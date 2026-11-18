@@ -13,7 +13,9 @@
  * 比引入一套 plural 规则更省事，也不会出现「1 files」这种机器味。
  */
 
-const DICT = {
+// 导出词典本身：CI 的一致性检查（scripts/client-i18n-check.mjs）与前端
+// 单测要按 key 对账，不能只靠 t() 的回落行为把漏词吞掉。
+export const DICT = {
   zh: {
     'app.title': '拽一下 YankDrop',
     'app.brandSub': 'YankDrop',
@@ -1466,7 +1468,12 @@ export function t(key, vars) {
 }
 
 /** 把 DOM 里带 data-i18n* 的节点刷成当前语言。 */
-export function applyI18n(root = document) {
+export function applyI18n(root) {
+  // 无 DOM 环境（CI / 单测直接 import 本模块）只切语言，跳过 DOM 刷新。
+  // 词典模块必须能在 Node 下安全使用，errText 的单测才不需要整套 jsdom。
+  // 注意默认参数不能写 `root = document`：Node 下求值默认参数本身就会 ReferenceError。
+  if (typeof document === 'undefined') return;
+  root ??= document;
   root.querySelectorAll('[data-i18n]').forEach((el) => {
     el.textContent = t(el.dataset.i18n);
   });

@@ -3,7 +3,7 @@ import * as Runtime from '@wailsio/runtime';
 import { openReceivedPreview } from './received-preview.js';
 import { bindConfigAutomationUI } from './config-automation.js';
 import { t, applyI18n, getLang, setLang } from './i18n.js';
-import { esc, normalizeRaw, isPort, isIPv4, parseAddr, hasHost, humanBytes, humanEta, fmtRecordTime } from './util.js';
+import { esc, normalizeRaw, isPort, isIPv4, parseAddr, hasHost, humanBytes, humanEta, fmtRecordTime, errText } from './util.js';
 import './scrollbar.js';
 import QRCode from 'qrcode';
 
@@ -409,23 +409,7 @@ function updateSendCta() {
 }
 
 // ─── 传输 ───
-/**
- * errText 把后端错误翻成当前语言。
- *
- * 后端约定：Error() 返回 "yd:<code>" 或 "yd:<code>|<detail>"。
- * 校验类错误只给码（前端翻译），传输层的技术细节（对端原话、系统调用）
- * 放在 detail 里原样附上——那句话本来就该给排障的人看，硬翻反而丢信息。
- */
-function errText(err) {
-  const raw = String(err?.message ?? err ?? '');
-  const m = raw.match(/yd:([a-z0-9-]+)(?:\|([\s\S]*))?/);
-  if (!m) return raw;
-  const base = t('err.' + m[1]);
-  const detail = m[2] ? m[2].trim() : '';
-  // 未翻译时 t() 会回落成 key 本身，此时宁可显示原始错误。
-  const head = base === 'err.' + m[1] ? raw : base;
-  return detail ? `${head} · ${detail}` : head;
-}
+// errText 在 util.js（纯函数，便于单测）；这里只保留任务/进度等有状态逻辑。
 
 // ─── 传输任务 ───
 function upsertTask(id, patch) {
