@@ -30,7 +30,14 @@ if ($versionSrc -notmatch 'var Version = "([0-9]+\.[0-9]+\.[0-9]+)"') {
 $VERSION = $Matches[1]
 $PKG_NAME = "YankDrop-Windows-x64-v$VERSION"
 $PKG_DIR = Join-Path $RELEASE_DIR $PKG_NAME
-$LDFLAGS = "-s -w -X github.com/yankdrop/client/internal/version.Version=$VERSION"
+# 发布公钥信任锚（release_sign.go 的 updatePubKeysDefault）：设置了
+# YANKDROP_UPDATE_PUBKEY（逗号分隔 ed25519 公钥 hex）时经 ldflags 烘进
+# 二进制——用户装上即强制验签。不设置则保持退化行为（仅 sha256 校验）。
+$PUBKEY_FLAG = ""
+if ($env:YANKDROP_UPDATE_PUBKEY) {
+  $PUBKEY_FLAG = " -X github.com/yankdrop/client/internal/desktop.updatePubKeysDefault=" + $env:YANKDROP_UPDATE_PUBKEY.Trim()
+}
+$LDFLAGS = "-s -w -X github.com/yankdrop/client/internal/version.Version=$VERSION$PUBKEY_FLAG"
 
 Write-Host "== 0/6 version $VERSION =="
 

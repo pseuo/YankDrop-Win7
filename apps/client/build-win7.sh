@@ -127,10 +127,15 @@ pin_deps() {
 build_bin() {
   echo "== 4/5 编译（GOOS=windows GOARCH=amd64，PE 子系统 6.1） =="
   mkdir -p "$DIST_DIR"
+  # 发布公钥信任锚：与 build.sh / build-package.ps1 同一环境变量口径。
+  local pubkey_flag=""
+  if [ -n "${YANKDROP_UPDATE_PUBKEY:-}" ]; then
+    pubkey_flag=" -X github.com/yankdrop/client/internal/desktop.updatePubKeysDefault=$(printf '%s' "${YANKDROP_UPDATE_PUBKEY}" | tr -d '[:space:]')"
+  fi
   cd "$BUILD_DIR"
   GOTOOLCHAIN="$TOOLCHAIN" GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
     go build -trimpath \
-      -ldflags "-s -w -X github.com/yankdrop/client/internal/version.Version=${VERSION}" \
+      -ldflags "-s -w -X github.com/yankdrop/client/internal/version.Version=${VERSION}${pubkey_flag}" \
       -o "${DIST_DIR}/${OUT_NAME}" ./cmd/yankdrop
   cd "$CLIENT_DIR"
   log "→ dist/${OUT_NAME} $(du -h "${DIST_DIR}/${OUT_NAME}" | cut -f1)"

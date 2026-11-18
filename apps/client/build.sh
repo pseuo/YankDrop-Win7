@@ -25,7 +25,12 @@ if [ -z "$VERSION" ]; then
   exit 1
 fi
 # ldflags 注入：即使将来 Version 默认值与文件内容脱钩，二进制也以这里提取的为准。
+# 设置了 YANKDROP_UPDATE_PUBKEY 时同时注入发布公钥信任锚（release_sign.go 的
+# updatePubKeysDefault），用户装上即强制验签；不设置则保持退化行为（仅 sha256 校验）。
 LDFLAGS="-s -w -X github.com/yankdrop/client/internal/version.Version=${VERSION}"
+if [ -n "${YANKDROP_UPDATE_PUBKEY:-}" ]; then
+  LDFLAGS="${LDFLAGS} -X github.com/yankdrop/client/internal/desktop.updatePubKeysDefault=$(printf '%s' "${YANKDROP_UPDATE_PUBKEY}" | tr -d '[:space:]')"
+fi
 
 build_one() {
   local goos="$1" goarch="$2" ext="$3"
