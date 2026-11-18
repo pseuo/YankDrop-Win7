@@ -17,6 +17,51 @@ export function contentDisposition(filename: string): string {
 }
 
 /**
+ * 预览响应的 Content-Disposition：inline。
+ *
+ * 与下载的 attachment 不是「差不多」：attachment 会让浏览器直接存盘，
+ * 收件页里那个「预览」按钮点下去就变成下载，白做。
+ * 文件名同样走 RFC 5987 双写，中文名在移动端才不至于变下划线。
+ */
+export function inlineDisposition(filename: string): string {
+  const fallback = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return `inline; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
+
+/**
+ * 解析 `Range: bytes=a-b`（只支持单区间，浏览器与 <video> 都用这一种）。
+ *
+ * 返回 null 表示「这个头不能按区间处理」：可能是没带、可能语法不合法。
+ * 调用方要按**头是否存在**分流：头存在而这里给 null 就回 416，
+ * 不能静默当成 200 全量——播放器靠 416 判断「这条片子到这里为止」，
+ * 静默给 200 会让它一直以为还能往后拿。
+ */
+export function parseByteRange(
+  header: string | undefined,
+  size: number,
+): { start: number; end: number } | null {
+  if (!header) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m) return null;
+  const [, rawStart, rawEnd] = m;
+  if (rawStart === '' && rawEnd === '') return null;
+
+  if (rawStart === '') {
+    // `bytes=-N`：最后 N 个字节
+    const suffix = Number(rawEnd);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    const start = Math.max(0, size - suffix);
+    return { start, end: size - 1 };
+  }
+
+  const start = Number(rawStart);
+  if (!Number.isFinite(start) || start >= size) return null;
+  const end = rawEnd === '' ? size - 1 : Number(rawEnd);
+  if (!Number.isFinite(end) || end < start) return null;
+  return { start, end: Math.min(end, size - 1) };
+}
+
+/**
  * CSV 单元格转义（RFC 4180）。
  *
  * 除了常规的「含逗号/引号/换行就加引号并双写引号」，

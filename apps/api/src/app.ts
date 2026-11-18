@@ -23,6 +23,7 @@ import { presenceRoutes } from './routes/presence.routes.js';
 import { pushRoutes } from './routes/push.routes.js';
 import { siteRoutes } from './routes/site.routes.js';
 import { clientReleaseRoutes } from './routes/client-release.routes.js';
+import { clientNoticeRoutes } from './routes/client-notice.routes.js';
 import { metricsRoutes } from './routes/metrics.routes.js';
 import { realtimeRoutes } from './realtime/sse.routes.js';
 import { signalingRoutes } from './realtime/signaling.routes.js';
@@ -175,6 +176,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(lanRoutes);
   await app.register(siteRoutes);
   await app.register(clientReleaseRoutes);
+  await app.register(clientNoticeRoutes);
   await app.register(adminRoutes);
   await app.register(realtimeRoutes);
   await app.register(signalingRoutes);

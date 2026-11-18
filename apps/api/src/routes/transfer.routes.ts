@@ -16,6 +16,8 @@ import {
 } from '@yankdrop/shared';
 import { z } from 'zod';
 import { getRepos } from '../repositories/index.js';
+import { broadcastTransfer } from '../realtime/broadcast.js';
+import { nowIso } from '../lib/id.js';
 import { TransferService, type ReceiveViewer } from '../services/transfer.service.js';
 import { relayPurge } from '../services/relay.service.js';
 import { getExpiryIndex } from '../services/expiry-index.js';
@@ -70,6 +72,22 @@ export async function transferRoutes(app: FastifyInstance) {
   const service = new TransferService(repos, getExpiryIndex(config.persistence.redisUrl));
   const mail = getMailService();
   const push = getPushService(repos);
+
+  /**
+   * 把状态变化推给订阅这条传输的 SSE 连接。
+   *
+   * 为什么放在路由层而不是 service：service 只拿到仓储，推送需要进程级的订阅表
+   * （realtime/broadcast.ts）。
+   *
+   * 推失败绝不能影响主流程——状态已经落库了，推不出去只是订阅方晚点自己查。
+   */
+  const pushTransfer = (id: string, event: string, data: unknown): void => {
+    try {
+      broadcastTransfer(id, event, data);
+    } catch (err) {
+      logger.warn('sse broadcast failed', { transferId: id, event, err: String(err) });
+    }
+  };
 
   /**
    * 「提前删除」的实体清理：按传输快照路由回原存储。
@@ -281,17 +299,23 @@ export async function transferRoutes(app: FastifyInstance) {
   app.patch('/api/transfers/:id', { preHandler: requireAuth }, async (req) => {
     const { id } = parseParams(IdParams, req.params);
     const body = parseBody(StatusBody, req.body);
-    return service.updateStatus(id, pickUserId(req), body.status, {
+    const updated = await service.updateStatus(id, pickUserId(req), body.status, {
       transferredBytes: body.transferredBytes,
       errorMessage: body.errorMessage,
     });
+    // 状态变了就推给订阅方：发送方页面据此实时显示「对方已接收」这类状态。
+    pushTransfer(id, 'status', updated);
+    return updated;
   });
 
   /* ── 打洞失败降级为中转 ── */
   app.post('/api/transfers/:id/degrade', { preHandler: requireAuth }, async (req) => {
     const { id } = parseParams(IdParams, req.params);
     const { reason } = parseBody(DegradeBody, req.body);
-    return service.degradeToRelay(id, pickUserId(req), reason);
+    const degraded = await service.degradeToRelay(id, pickUserId(req), reason);
+    // 通道变了，订阅方要知道：否则它会一直按「直传」显示。
+    pushTransfer(id, 'status', degraded);
+    return degraded;
   });
 
   /**
@@ -400,7 +424,10 @@ export async function transferRoutes(app: FastifyInstance) {
   app.post('/api/receive/:code/accept', { preHandler: requireAuth }, async (req) => {
     const { code } = parseParams(CodeParams, req.params);
     // 带上邮箱：定向链接的准入按邮箱判（对方可能今天才注册）
-    return service.acceptByCode(code, pickUserId(req), req.auth?.email ?? '');
+    const accepted = await service.acceptByCode(code, pickUserId(req), req.auth?.email ?? '');
+    // 接收方一接入，发送方就该知道「有人在取了」——这是这条推送最典型的场景。
+    pushTransfer(accepted.id, 'status', accepted);
+    return accepted;
   });
 
   /**
@@ -457,6 +484,8 @@ export async function transferRoutes(app: FastifyInstance) {
           code: record.code,
           recipientLabel,
         });
+        // 对方真的取走了：推给订阅中的发送方，让页面不用刷新就知道。
+        pushTransfer(record.id, 'picked-up', { recipientLabel, at: nowIso() });
       }
     }
 

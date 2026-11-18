@@ -3,6 +3,8 @@ import type {
   BannerFormat,
   BannerSlot,
   BannerTone,
+  ClientNoticeDisplay,
+  ClientNoticeLevel,
   FileMeta,
   LanNetworkFingerprint,
   PatScope,
@@ -1186,6 +1188,57 @@ export interface BannerRepo {
   remove(id: string): Promise<boolean>;
 }
 
+/* ── 桌面客户端公告 ── */
+
+/**
+ * 一条客户端公告（库里的完整形态）。
+ *
+ * 与站点公告分开的原因见 prisma/schema.prisma 的 ClientNotice 注释。
+ * 这里同样不含 `state`：那是「启用 + 排期 + 当前时刻」推出来的，
+ * 落进仓储只会在某天变成两边对不上的第二个真相。
+ */
+export interface ClientNoticeRecord {
+  id: string;
+  level: ClientNoticeLevel;
+  display: ClientNoticeDisplay;
+  title: string;
+  body: string;
+  actionLabel: string | null;
+  actionUrl: string | null;
+  minVersion: string | null;
+  maxVersion: string | null;
+  enabled: boolean;
+  sortOrder: number;
+  startsAt: string | null;
+  endsAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string | null;
+}
+
+export type ClientNoticeCreateInput = Omit<ClientNoticeRecord, 'id' | 'createdAt' | 'updatedAt'>;
+export type ClientNoticePatch = Partial<Omit<ClientNoticeRecord, 'id' | 'createdAt' | 'createdBy'>>;
+
+export interface ClientNoticeRepo {
+  /**
+   * 公开接口用：取「此刻应当展示」的公告。
+   *
+   * 时间窗过滤下推到库里，理由与 BannerRepo.listVisible 相同：
+   * 公告会被反复上下线，全表读进进程过滤迟早在某个活动当天变成慢查询。
+   * 版本区间不在库里过滤——它是字符串比较，规则只应存在 compareVersion 一处。
+   */
+  listVisible(nowIso: string): Promise<ClientNoticeRecord[]>;
+
+  /** 后台用：全部记录（含停用 / 未开始 / 已结束） */
+  listAll(): Promise<ClientNoticeRecord[]>;
+
+  findById(id: string): Promise<ClientNoticeRecord | null>;
+  create(input: ClientNoticeCreateInput): Promise<ClientNoticeRecord>;
+  update(id: string, patch: ClientNoticePatch): Promise<ClientNoticeRecord | null>;
+  /** 物理删除：公告没有留存要求，软删只会让列表越来越长而没人敢清 */
+  remove(id: string): Promise<boolean>;
+}
+
 /* ── 站内小图片（公告图） ── */
 
 export interface SiteAssetRecord {
@@ -1281,6 +1334,8 @@ export interface Repos {
   /** 中转存储的后台配置（单行；无记录 = 跟随部署配置） */
   storageSettings: StorageSettingRepo;
   banners: BannerRepo;
+  /** 桌面客户端公告（后台 → 客户端，匿名只读拉取） */
+  clientNotices: ClientNoticeRepo;
   assets: SiteAssetRepo;
   /** 个人访问令牌（B 组：开放 API） */
   pats: PatRepo;

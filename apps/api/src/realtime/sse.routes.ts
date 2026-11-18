@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { getRepos } from '../repositories/index.js';
 import { verifyAccessToken } from '../services/token.service.js';
+import { subscribeTransfer } from './broadcast.js';
 import { logger } from '../lib/logger.js';
 
 const Query = z.object({
@@ -12,27 +13,12 @@ const Query = z.object({
  * 传输进度推送（SSE）。
  * 只用于「服务端中转」进度与状态变化；局域网直传的进度由 WebRTC DataChannel 自己上报，
  * 这里仅接收发送方 PATCH，然后广播给同一传输的其他订阅者。
+ *
+ * 订阅表在 broadcast.ts（模块级）而不是本文件里：Fastify 的插件封装会让
+ * app.decorate 出来的装饰器别的插件看不见，详见 broadcast.ts 的注释。
  */
 export async function realtimeRoutes(app: FastifyInstance) {
   const repos = await getRepos();
-
-  // transferId -> subscribers
-  const channels = new Map<string, Set<(event: string, data: unknown) => void>>();
-
-  function broadcast(transferId: string, event: string, data: unknown) {
-    const set = channels.get(transferId);
-    if (!set) return;
-    for (const send of set) {
-      try {
-        send(event, data);
-      } catch {
-        // 单个客户端断开会话，不影响其他人
-      }
-    }
-  }
-
-  /** 供路由层在状态更新后触发广播（通过 app.decorate 暴露） */
-  app.decorate('broadcastTransfer', broadcast);
 
   app.get('/api/transfers/:id/stream', async (req, reply) => {
     const { token } = Query.parse(req.query ?? {});
@@ -72,9 +58,8 @@ export async function realtimeRoutes(app: FastifyInstance) {
       reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
-    const set = channels.get(params.id) ?? new Set();
-    set.add(send);
-    channels.set(params.id, set);
+    // 订阅表在模块级（broadcast.ts）：这里只管这条连接的生死。
+    const unsubscribe = subscribeTransfer(params.id, send);
 
     // 立即推一次当前快照
     send('snapshot', transfer);
@@ -85,18 +70,11 @@ export async function realtimeRoutes(app: FastifyInstance) {
 
     const cleanup = () => {
       clearInterval(heartbeat);
-      set.delete(send);
-      if (set.size === 0) channels.delete(params.id);
+      unsubscribe();
       logger.debug('sse disconnected', { transferId: params.id, userId: claims.sub });
     };
 
     req.raw.on('close', cleanup);
     req.raw.on('error', cleanup);
   });
-}
-
-declare module 'fastify' {
-  interface FastifyInstance {
-    broadcastTransfer: (transferId: string, event: string, data: unknown) => void;
-  }
 }

@@ -384,6 +384,43 @@ model Banner {
   @@map("banners")
 }
 
+/// 桌面客户端公告（后台 → 客户端）。
+///
+/// 为什么不复用 banners 加一个 slot：两者共有的只有「正文 + 排期 + 开关」。
+/// 客户端公告需要级别、展示形态、版本区间，这些列对站点公告永远是 NULL；
+/// 混在一张表里，等于让一半字段有一半时间没有意义，而唯一约束、索引、
+/// 后台表单都得写两套 if。
+///
+/// 版本区间为什么按字符串存而不是拆成三段整数：客户端版本号是运营手填的
+/// 点分字符串（0.6.3 / 0.6.3.1），拆列会让「补 0 比较」的规则散到 SQL 里。
+/// 比较在服务层做一次（compareVersion），与客户端更新检查共用同一套口径。
+model ClientNotice {
+  id          String    @id @default(uuid())
+  /// 'info' | 'warning' | 'critical'
+  level       String    @default("info")
+  /// 'bar' = 顶部公告条，'modal' = 弹窗（仅 critical 允许）
+  display     String    @default("bar")
+  title       String
+  /// 纯文本。写入前已剥离全部 HTML，客户端用 textContent 渲染
+  body        String    @default("")
+  actionLabel String?   @map("action_label")
+  actionUrl   String?   @map("action_url")
+  /// 版本区间（含端点），null = 不限。只发给区间内的客户端
+  minVersion  String?   @map("min_version")
+  maxVersion  String?   @map("max_version")
+  enabled     Boolean   @default(true)
+  sortOrder   Int       @default(0) @map("sort_order")
+  startsAt    DateTime? @map("starts_at")
+  endsAt      DateTime? @map("ends_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @default(now()) @map("updated_at")
+  createdBy   String?   @map("created_by")
+
+  /// 公开接口的查询就是「启用 + 时间窗 + 排序」，这条索引直接对上它
+  @@index([enabled, startsAt])
+  @@map("client_notices")
+}
+
 /// 站内上传的小图片（目前只服务于公告/广告位）。
 ///
 /// 为什么不复用中转的 relay/ 前缀：那一整片前缀的语义是「到期即删」，

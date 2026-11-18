@@ -28,8 +28,11 @@ import {
   UpdateSiteSettingsInput,
   UpdateStorageSettingInput,
   UpsertBannerInput,
+  UpsertClientNoticeInput,
   type AdminBanner,
   type AdminBannerList,
+  type AdminClientNotice,
+  type AdminClientNoticeList,
   type AdminReport,
   type AdminReportPage,
   type AdminSession,
@@ -57,6 +60,7 @@ import { emitAudit } from '../services/audit-bus.js';
 import { AdminService, ADMIN_CSV_HEADER, adminCsvRow } from '../services/admin.service.js';
 import { AccountService } from '../services/account.service.js';
 import { BannerService } from '../services/banner.service.js';
+import { ClientNoticeService } from '../services/client-notice.service.js';
 import { SettingsService } from '../services/settings.service.js';
 import { StorageSettingsService } from '../services/storage-settings.service.js';
 import { getMailService } from '../services/mail.service.js';
@@ -476,6 +480,82 @@ export async function adminRoutes(app: FastifyInstance) {
       bytes: asset.bytes,
       mime: asset.mime,
     } satisfies UploadBannerImageResult;
+  });
+
+  /* ── 桌面客户端公告 ── */
+
+  /**
+   * 列表。
+   *
+   * 与 banners 一样不分页：同时挂着的客户端公告天然是个位数。
+   * 分页会让运营误以为这是一张会无限增长的表，而真实信号是「该下掉几条了」。
+   */
+  app.get('/api/admin/client-notices', { preHandler: requireAdmin }, async () => {
+    const service = new ClientNoticeService(repos);
+    return (await service.list()) satisfies AdminClientNoticeList;
+  });
+
+  app.post('/api/admin/client-notices', {
+    preHandler: requireAdmin,
+    // 独立限流（30/分钟）：紧急公告会弹窗抢焦点，被脚本刷一遍就是事故
+    config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+  }, async (req, reply) => {
+    const body = parseBody(UpsertClientNoticeInput, req.body);
+    const service = new ClientNoticeService(repos);
+    const created = await service.create(body, req.admin?.email ?? 'admin');
+
+    logger.info('admin created client notice', {
+      noticeId: created.id,
+      level: created.level,
+      display: created.display,
+      by: req.admin?.email,
+      ip: clientIp(req),
+    });
+
+    reply.status(201);
+    return created satisfies AdminClientNotice;
+  });
+
+  /**
+   * 局部更新。
+   *
+   * 传什么改什么，但服务端会把 patch 合并到现有记录上再整体校验——
+   * 单独把一条 info 改成 modal 是合法的，只有合并后才暴露「非紧急不能弹窗」。
+   */
+  app.patch('/api/admin/client-notices/:id', {
+    preHandler: requireAdmin,
+    config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+  }, async (req) => {
+    const { id } = parseParams(IdParams, req.params);
+    const body = parseBody(UpsertClientNoticeInput, req.body);
+    const service = new ClientNoticeService(repos);
+    const updated = await service.update(id, body, req.admin?.email ?? 'admin');
+
+    logger.info('admin updated client notice', {
+      noticeId: id,
+      by: req.admin?.email,
+      changed: Object.keys(body),
+      ip: clientIp(req),
+    });
+
+    return updated satisfies AdminClientNotice;
+  });
+
+  app.delete('/api/admin/client-notices/:id', {
+    preHandler: requireAdmin,
+    config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+  }, async (req, reply) => {
+    const { id } = parseParams(IdParams, req.params);
+    const service = new ClientNoticeService(repos);
+    await service.remove(id, req.admin?.email ?? 'admin');
+
+    logger.info('admin deleted client notice', {
+      noticeId: id,
+      by: req.admin?.email,
+      ip: clientIp(req),
+    });
+    reply.status(204);
+    return null;
   });
 
   /* ── 传输记录列表 ── */

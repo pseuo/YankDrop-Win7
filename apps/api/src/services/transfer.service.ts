@@ -832,6 +832,22 @@ export class TransferService {
   }
 
   /**
+   * 在线预览的准入 —— 与下载**同一套门禁**，但不产生取件回执。
+   *
+   * 三条决定，逐条说明理由：
+   * 1. 复用 assertDownloadable 的判定（含过期、下架、定向链接、次数上限）。
+   *    预览要下发的是**原始字节**（HEIC 要交给浏览器 WASM 解码、动态照片要切尾部视频），
+   *    口径一旦比下载松，这个接口就成了一条贴着「预览」标签的免计数下载通道。
+   * 2. 不调用 recordDownload：看一眼不等于取件。否则用户点开一张照片，
+   *    发送方那边的「已取件」回执就飞出去了，而对方其实还没保存任何东西。
+   * 3. 次数上限到了同样不许预览。上限是发送方的意图（「只给看一次」），
+   *    预览不是绕开它的合理理由。
+   */
+  async assertPreviewable(code: string, viewer?: ReceiveViewer): Promise<TransferRecord> {
+    return this.assertDownloadable(code, viewer);
+  }
+
+  /**
    * 记录一次取件。
    *
    * 为什么要单独一个方法而不是塞进 getByCode：
@@ -958,7 +974,8 @@ export class TransferService {
       throw Errors.conflict(`状态不允许从 ${row.status} 变更到 ${status}`);
     }
 
-    const updated = await this.repos.transfers.update(id, {
+    // 把刚才读到的状态放进 WHERE，避免并发请求绕过状态机后覆盖终态。
+    const updated = await this.repos.transfers.conditionalUpdate(id, { status: row.status }, {
       status,
       ...(patch?.transferredBytes !== undefined
         ? { transferredBytes: Math.min(patch.transferredBytes, row.totalBytes) }
@@ -968,7 +985,9 @@ export class TransferService {
       ...(status === 'completed' ? { completedAt: nowIso() } : {}),
     });
 
-    if (!updated) throw Errors.notFound('传输记录不存在');
+    if (!updated) {
+      throw Errors.conflict('传输状态已被其他请求更新，请刷新后重试');
+    }
 
     /*
      * 只有两个状态值得外送：完成与失败。

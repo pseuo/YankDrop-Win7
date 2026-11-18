@@ -7,6 +7,8 @@ import type {
   BannerFormat,
   BannerSlot,
   BannerTone,
+  ClientNoticeDisplay,
+  ClientNoticeLevel,
   FileMeta,
   PatScope,
   RecentRecipient,
@@ -30,6 +32,10 @@ import type {
   BannerPatch,
   BannerRecord,
   BannerRepo,
+  ClientNoticeCreateInput,
+  ClientNoticePatch,
+  ClientNoticeRecord,
+  ClientNoticeRepo,
   CostAggregate,
   CreateTransferWithQuotaResult,
   FunnelAggregate,
@@ -139,6 +145,13 @@ type PrismaLike = {
     delete(args: unknown): Promise<Record<string, unknown>>;
   };
   banner: {
+    findMany(args: unknown): Promise<Record<string, unknown>[]>;
+    findUnique(args: unknown): Promise<Record<string, unknown> | null>;
+    create(args: unknown): Promise<Record<string, unknown>>;
+    update(args: unknown): Promise<Record<string, unknown>>;
+    delete(args: unknown): Promise<Record<string, unknown>>;
+  };
+  clientNotice: {
     findMany(args: unknown): Promise<Record<string, unknown>[]>;
     findUnique(args: unknown): Promise<Record<string, unknown> | null>;
     create(args: unknown): Promise<Record<string, unknown>>;
@@ -883,6 +896,11 @@ class PrismaTransferRepo implements TransferRepo {
     if (patch.extendedCount !== undefined) data.extendedCount = patch.extendedCount;
     if (patch.notifiedAt !== undefined) {
       data.notifiedAt = patch.notifiedAt ? new Date(patch.notifiedAt) : null;
+    }
+    if (patch.transferredBytes !== undefined) data.transferredBytes = BigInt(patch.transferredBytes);
+    if (patch.errorMessage !== undefined) data.errorMessage = patch.errorMessage;
+    if (patch.completedAt !== undefined) {
+      data.completedAt = patch.completedAt ? new Date(patch.completedAt) : null;
     }
 
     const { count } = await this.prisma.transfer.updateMany({ where, data });
@@ -2098,6 +2116,127 @@ export class PrismaBannerRepo implements BannerRepo {
   }
 }
 
+/* ─────────────── 桌面客户端公告 ─────────────── */
+
+const CLIENT_NOTICE_LEVELS: ReadonlySet<string> = new Set(['info', 'warning', 'critical']);
+const CLIENT_NOTICE_DISPLAYS: ReadonlySet<string> = new Set(['bar', 'modal']);
+
+/**
+ * 库里的字符串收敛回枚举，理由与 toBanner 相同：
+ * level / display 是 TEXT 列，手工改库或回滚发版都可能留下不认识的值。
+ * 不兜底的话客户端会拿到一个渲染不出样式的级别，公告等于没发。
+ */
+function toClientNotice(row: Record<string, unknown>): ClientNoticeRecord {
+  const level = String(row.level ?? 'info');
+  const display = String(row.display ?? 'bar');
+  return {
+    id: String(row.id),
+    level: (CLIENT_NOTICE_LEVELS.has(level) ? level : 'info') as ClientNoticeLevel,
+    display: (CLIENT_NOTICE_DISPLAYS.has(display) ? display : 'bar') as ClientNoticeDisplay,
+    title: String(row.title ?? ''),
+    body: String(row.body ?? ''),
+    actionLabel: (row.actionLabel as string | null) ?? null,
+    actionUrl: (row.actionUrl as string | null) ?? null,
+    minVersion: (row.minVersion as string | null) ?? null,
+    maxVersion: (row.maxVersion as string | null) ?? null,
+    enabled: Boolean(row.enabled ?? true),
+    sortOrder: Number(row.sortOrder ?? 0),
+    startsAt: toIsoOrNull(row.startsAt),
+    endsAt: toIsoOrNull(row.endsAt),
+    createdAt: toIso(row.createdAt),
+    updatedAt: toIso(row.updatedAt),
+    createdBy: (row.createdBy as string | null) ?? null,
+  };
+}
+
+export class PrismaClientNoticeRepo implements ClientNoticeRepo {
+  constructor(private readonly prisma: PrismaLike) {}
+
+  async listVisible(nowIsoStr: string): Promise<ClientNoticeRecord[]> {
+    const now = new Date(nowIsoStr);
+    const rows = await this.prisma.clientNotice.findMany({
+      where: {
+        enabled: true,
+        // 时间窗下推到库里，与 BannerRepo.listVisible 同一口径
+        AND: [
+          { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
+          { OR: [{ endsAt: null }, { endsAt: { gt: now } }] },
+        ],
+      },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
+    });
+    return rows.map(toClientNotice);
+  }
+
+  async listAll(): Promise<ClientNoticeRecord[]> {
+    const rows = await this.prisma.clientNotice.findMany({
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
+    });
+    return rows.map(toClientNotice);
+  }
+
+  async findById(id: string): Promise<ClientNoticeRecord | null> {
+    const row = await this.prisma.clientNotice.findUnique({ where: { id } });
+    return row ? toClientNotice(row) : null;
+  }
+
+  async create(input: ClientNoticeCreateInput): Promise<ClientNoticeRecord> {
+    const row = await this.prisma.clientNotice.create({
+      data: {
+        level: input.level,
+        display: input.display,
+        title: input.title,
+        body: input.body,
+        actionLabel: input.actionLabel,
+        actionUrl: input.actionUrl,
+        minVersion: input.minVersion,
+        maxVersion: input.maxVersion,
+        enabled: input.enabled,
+        sortOrder: input.sortOrder,
+        startsAt: input.startsAt ? new Date(input.startsAt) : null,
+        endsAt: input.endsAt ? new Date(input.endsAt) : null,
+        createdBy: input.createdBy,
+      },
+    });
+    return toClientNotice(row);
+  }
+
+  async update(id: string, patch: ClientNoticePatch): Promise<ClientNoticeRecord | null> {
+    // 只把真的出现过的键放进 data：undefined ≠ 置空
+    const data: Record<string, unknown> = {};
+    if (patch.level !== undefined) data.level = patch.level;
+    if (patch.display !== undefined) data.display = patch.display;
+    if (patch.title !== undefined) data.title = patch.title;
+    if (patch.body !== undefined) data.body = patch.body;
+    if (patch.actionLabel !== undefined) data.actionLabel = patch.actionLabel;
+    if (patch.actionUrl !== undefined) data.actionUrl = patch.actionUrl;
+    if (patch.minVersion !== undefined) data.minVersion = patch.minVersion;
+    if (patch.maxVersion !== undefined) data.maxVersion = patch.maxVersion;
+    if (patch.enabled !== undefined) data.enabled = patch.enabled;
+    if (patch.sortOrder !== undefined) data.sortOrder = patch.sortOrder;
+    if (patch.startsAt !== undefined) data.startsAt = patch.startsAt ? new Date(patch.startsAt) : null;
+    if (patch.endsAt !== undefined) data.endsAt = patch.endsAt ? new Date(patch.endsAt) : null;
+    data.updatedAt = new Date();
+
+    try {
+      const row = await this.prisma.clientNotice.update({ where: { id }, data });
+      return toClientNotice(row);
+    } catch {
+      // P2025（记录不存在）折成 null，由调用方转 404
+      return null;
+    }
+  }
+
+  async remove(id: string): Promise<boolean> {
+    try {
+      await this.prisma.clientNotice.delete({ where: { id } });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 export class PrismaSiteAssetRepo implements SiteAssetRepo {
   constructor(private readonly prisma: PrismaLike) {}
 
@@ -2898,6 +3037,7 @@ export async function createPrismaRepos(): Promise<Repos> {
     settings: new PrismaSettingsRepo(prisma),
     storageSettings: new PrismaStorageSettingRepo(prisma),
     banners: new PrismaBannerRepo(prisma),
+    clientNotices: new PrismaClientNoticeRepo(prisma),
     assets: new PrismaSiteAssetRepo(prisma),
     pats: new PrismaPatRepo(prisma),
     presence: new PrismaPresenceRepo(prisma),

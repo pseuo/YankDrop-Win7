@@ -9,14 +9,17 @@ import {
   Descriptions,
   Divider,
   Drawer,
+  Empty,
   Form,
   Input,
   Modal,
   Popconfirm,
   Segmented,
+  Select,
   Space,
   Switch,
   Table,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -25,6 +28,7 @@ import {
   ApiOutlined,
   CopyOutlined,
   DeleteOutlined,
+  FileSearchOutlined,
   KeyOutlined,
   ReloadOutlined,
   SendOutlined,
@@ -39,10 +43,16 @@ import {
   type AuditWebhook,
   type CreatedAuditWebhook,
 } from '@yankdrop/shared';
-import { adminApi, friendlyError } from '@/lib/api';
+import {
+  adminApi,
+  friendlyError,
+  type LocalAuditEvent,
+  type LocalAuditEventFilters,
+  type LocalAuditEventPage,
+} from '@/lib/api';
 import { useQuery } from '@/lib/use-query';
 import { adminPalette } from '@/lib/theme';
-import { formatDateTime } from '@/lib/format';
+import { formatBytes, formatDateTime } from '@/lib/format';
 
 const EVENT_OPTIONS = AuditEventType.options.map((value) => ({
   value,
@@ -50,7 +60,34 @@ const EVENT_OPTIONS = AuditEventType.options.map((value) => ({
 }));
 
 /**
- * 审计外送页。
+ * 审计页。
+ *
+ * 一页两件事，对应「本地留存 vs 外送」的两面：
+ * 1. **外送 Webhook**（第一个 Tab）——把关键事件 POST 给下游 SIEM
+ * 2. **本地事件**（第二个 Tab）——服务端自己留的那份底账
+ *
+ * 它们本来就是同一批事件的两种去向：外送失败不影响本地留存，
+ * 本地留存也不需要任何下游配合。拆成两个页面反而会让人以为
+ * 「配了 webhook 才有审计」，而实际上没配 webhook 的部署
+ * **同样有本地审计**（合规的最低要求）。
+ */
+export function AuditPage() {
+  const [tab, setTab] = useState<string>('webhook');
+
+  return (
+    <Tabs
+      activeKey={tab}
+      onChange={setTab}
+      items={[
+        { key: 'webhook', label: '外送 Webhook', children: <WebhookSection /> },
+        { key: 'local', label: '本地事件', children: <LocalEventsSection /> },
+      ]}
+    />
+  );
+}
+
+/**
+ * 外送 Webhook。
  *
  * 三块内容，对应运维在排障时的三个问题：
  * 1. **有哪些外送目的地**（列表）—— 「我配了几条、还通不通」
@@ -61,7 +98,7 @@ const EVENT_OPTIONS = AuditEventType.options.map((value) => ({
  * 验签失败，而症状出现在对方的告警管道里、不在我们的界面上——
  * 顺手点一下的代价是一次跨团队的排障。
  */
-export function AuditPage() {
+function WebhookSection() {
   const { message } = AntdApp.useApp();
   const hooks = useQuery<AuditWebhook[]>(() => adminApi.webhooks(), []);
   const [formOpen, setFormOpen] = useState(false);
@@ -298,6 +335,202 @@ export function AuditPage() {
       <DeliveryDrawer webhook={deliveryOf} onClose={() => setDeliveryOf(null)} />
     </Space>
   );
+}
+
+/* ─────────────── 本地审计事件 ─────────────── */
+
+/**
+ * 本地留存的事件流。
+ *
+ * 这一页回答的是「这台服务器上发生过什么」，而不是「下游收到了什么」——
+ * 后者是投递记录那一栏的事。
+ *
+ * 载荷已经是脱敏快照（服务端落库前就脱敏过了），所以这里直接展示即可：
+ * 不含文件名、不含 IP 全量、邮箱只给到域。
+ *
+ * 事件类型用下拉筛而不是自由输入：服务端 `AuditEventType` 是枚举，
+ * 自由输入只会让人拼错一个事件名然后看到空列表。
+ */
+function LocalEventsSection() {
+  const [eventType, setEventType] = useState<string | undefined>(undefined);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+
+  const filters: LocalAuditEventFilters = { eventType, page, pageSize };
+
+  const { data, loading, error, reload } = useQuery<LocalAuditEventPage>(
+    () => adminApi.localAuditEvents(filters),
+    [eventType, page, pageSize],
+  );
+
+  const rows = data?.rows ?? [];
+
+  return (
+    <Space orientation="vertical" size={16} style={{ width: '100%' }}>
+      <Alert
+        type="info"
+        showIcon
+        icon={<FileSearchOutlined />}
+        title="本地留存不依赖任何 webhook"
+        description={
+          <Typography.Text style={{ fontSize: 12.5 }}>
+            这份底账由服务端自己写入，<strong>没配外送订阅也照样记</strong>：
+            合规留存是下限，下游 SIEM 是加分项。{AUDIT_MASK_NOTE}。
+            保留期 90 天，过期由巡检自动清理。
+          </Typography.Text>
+        }
+      />
+
+      <Card variant="borderless" size="small">
+        <Space size={12} wrap style={{ marginBottom: 12 }}>
+          <Select
+            allowClear
+            value={eventType}
+            placeholder="全部事件类型"
+            style={{ width: 220 }}
+            options={EVENT_OPTIONS}
+            onChange={(v) => {
+              setEventType(v);
+              setPage(1);
+            }}
+          />
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            共 {data?.total ?? 0} 条
+          </Typography.Text>
+          <Button size="small" icon={<ReloadOutlined />} onClick={reload}>
+            刷新
+          </Button>
+        </Space>
+
+        {error ? (
+          <Alert type="error" showIcon title="读取失败" description={error} />
+        ) : (
+          <Table<LocalAuditEvent>
+            size="small"
+            rowKey="id"
+            loading={loading}
+            dataSource={rows}
+            scroll={{ x: 900 }}
+            locale={{
+              emptyText: (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description="本地还没有审计事件。事件在业务动作发生的那一刻写入，不是定时补的。"
+                />
+              ),
+            }}
+            pagination={{
+              current: page,
+              pageSize,
+              total: data?.total ?? 0,
+              showSizeChanger: true,
+              onChange: (p, ps) => {
+                setPage(p);
+                setPageSize(ps);
+              },
+            }}
+            columns={[
+              {
+                title: '时间',
+                dataIndex: 'createdAt',
+                width: 165,
+                render: (v: string) => (
+                  <Typography.Text className="tabular" style={{ fontSize: 12 }}>
+                    {formatDateTime(v)}
+                  </Typography.Text>
+                ),
+              },
+              {
+                title: '事件类型',
+                dataIndex: 'eventType',
+                width: 150,
+                render: (t: string) => (
+                  <Space size={6}>
+                    <Tag color={adminPalette.info} style={{ marginInlineEnd: 0 }}>
+                      {AUDIT_EVENT_LABEL[t as keyof typeof AUDIT_EVENT_LABEL] ?? t}
+                    </Tag>
+                  </Space>
+                ),
+              },
+              {
+                title: '事件 ID',
+                dataIndex: 'id',
+                width: 210,
+                render: (v: string) => (
+                  <Typography.Text className="mono" style={{ fontSize: 11 }} ellipsis={{ tooltip: v }}>
+                    {v}
+                  </Typography.Text>
+                ),
+              },
+              {
+                title: '载荷',
+                dataIndex: 'payload',
+                render: (payload: Record<string, unknown>) => (
+                  <PayloadView payload={payload} />
+                ),
+              },
+            ]}
+          />
+        )}
+      </Card>
+    </Space>
+  );
+}
+
+/**
+ * 载荷展示。
+ *
+ * 不同事件的载荷字段完全不同（传输类有 transferId / totalBytes，
+ * 举报类有 reportId / status……），所以这里不写死字段表，
+ * 而是按「键: 值」逐条列出来：新增事件类型时不用回来改这个组件。
+ *
+ * 用 Descriptions 的两列网格而不是「一行一个键」：
+ * 一条事件有十来个字段，逐行排下来会让表格高到一屏放不下两条，
+ * 而审计场景恰恰要**一屏能对比多条事件**。
+ */
+function PayloadView({ payload }: { payload: Record<string, unknown> }) {
+  const entries = Object.entries(payload);
+  if (entries.length === 0) {
+    return (
+      <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+        （无载荷）
+      </Typography.Text>
+    );
+  }
+
+  return (
+    <Descriptions
+      size="small"
+      column={2}
+      colon={false}
+      styles={{
+        label: { fontSize: 11, color: adminPalette.textPlaceholder, whiteSpace: 'nowrap' },
+        content: { fontSize: 11.5 },
+      }}
+      items={entries.map(([key, value]) => ({
+        key,
+        label: key,
+        children: (
+          <Typography.Text className="tabular" style={{ fontSize: 11.5 }} ellipsis={{ tooltip: String(value) }}>
+            {formatPayloadValue(key, value)}
+          </Typography.Text>
+        ),
+      }))}
+    />
+  );
+}
+
+/** 几个高频字段给个像样的呈现，其余原样 JSON 化 */
+function formatPayloadValue(key: string, value: unknown): string {
+  if (value === null || value === undefined) return '—';
+  if (key === 'totalBytes' && typeof value === 'number') return formatBytes(value);
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
 }
 
 /* ─────────────── 新建 / 编辑 ─────────────── */

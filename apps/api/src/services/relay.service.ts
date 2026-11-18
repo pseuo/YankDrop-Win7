@@ -154,6 +154,53 @@ export class RelayService {
     }
   }
 
+  /**
+   * 读取文件的某个**字节区间**（仅供在线预览用）。
+   *
+   * 为什么不能复用 readFile 再从流里丢掉前面的字节：预览一张 5 GB 的
+   * 手机视频，丢掉前缀等于把 5 GB 从磁盘/对象存储读一遍再扔——用户只想看第一帧。
+   * 这里直接把区间映射到「第几个分片的第几到第几个字节」，只读命中的那几个分片。
+   *
+   * @param start 起始偏移（含）
+   * @param end 结束偏移（含）；越界由本方法截断到文件末尾
+   */
+  async *readRange(
+    transfer: TransferRecord,
+    index: number,
+    start: number,
+    end: number,
+  ): AsyncGenerator<Uint8Array> {
+    const meta = transfer.files[index];
+    if (!meta) throw Errors.notFound('文件不存在');
+    if (transfer.mode !== 'relay') {
+      throw Errors.conflict('该传输为局域网直传，服务器上没有文件实体');
+    }
+
+    const lastByte = Math.min(end, meta.size - 1);
+    if (start < 0 || start > lastByte) return;
+
+    const scope = fileScope(transfer.id, index);
+    const firstPart = Math.floor(start / RELAY_CHUNK_SIZE) + 1;
+    const lastPart = Math.floor(lastByte / RELAY_CHUNK_SIZE) + 1;
+
+    for (let part = firstPart; part <= lastPart; part += 1) {
+      const partBase = (part - 1) * RELAY_CHUNK_SIZE;
+      const size = await this.storage.partSize(scope, part);
+      if (size === null) {
+        throw Errors.notFound(`分片 ${part} 缺失，文件不完整`);
+      }
+      // 分片内的相对区间；末片通常不满 8 MiB，必须按实际大小截断
+      const from = Math.max(0, start - partBase);
+      const to = Math.min(lastByte - partBase, size - 1);
+      if (from > to) continue;
+
+      const stream: Readable = await this.storage.readPart(scope, part, { start: from, end: to });
+      for await (const chunk of stream) {
+        yield chunk as Uint8Array;
+      }
+    }
+  }
+
   /** 过期销毁：删掉该传输的全部分片对象 */
   async purge(transferId: string): Promise<void> {
     try {

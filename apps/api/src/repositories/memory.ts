@@ -23,6 +23,10 @@ import type {
   BannerPatch,
   BannerRecord,
   BannerRepo,
+  ClientNoticeCreateInput,
+  ClientNoticePatch,
+  ClientNoticeRecord,
+  ClientNoticeRepo,
   CostAggregate,
   CreateTransferWithQuotaResult,
   FunnelAggregate,
@@ -1139,6 +1143,64 @@ class MemoryBannerRepo implements BannerRepo {
   }
 }
 
+class MemoryClientNoticeRepo implements ClientNoticeRepo {
+  private readonly rows = new Map<string, ClientNoticeRecord>();
+
+  /** 排序口径与站点公告一致：sortOrder 升序，同序号新加的在前 */
+  private sorted(rows: ClientNoticeRecord[]): ClientNoticeRecord[] {
+    return rows.sort((a, b) => {
+      if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+  }
+
+  async listVisible(nowIsoStr: string): Promise<ClientNoticeRecord[]> {
+    const now = new Date(nowIsoStr).getTime();
+    const out = [...this.rows.values()].filter((row) => {
+      if (!row.enabled) return false;
+      if (row.startsAt && new Date(row.startsAt).getTime() > now) return false;
+      // endsAt 闭区间：恰好等于结束时刻算「已结束」，与 SQL 的 <= 对齐
+      if (row.endsAt && new Date(row.endsAt).getTime() <= now) return false;
+      return true;
+    });
+    return this.sorted(out).map((r) => ({ ...r }));
+  }
+
+  async listAll(): Promise<ClientNoticeRecord[]> {
+    return this.sorted([...this.rows.values()]).map((r) => ({ ...r }));
+  }
+
+  async findById(id: string): Promise<ClientNoticeRecord | null> {
+    const row = this.rows.get(id);
+    return row ? { ...row } : null;
+  }
+
+  async create(input: ClientNoticeCreateInput): Promise<ClientNoticeRecord> {
+    const at = nowIso();
+    const row: ClientNoticeRecord = { ...input, id: uuid(), createdAt: at, updatedAt: at };
+    this.rows.set(row.id, row);
+    return { ...row };
+  }
+
+  async update(id: string, patch: ClientNoticePatch): Promise<ClientNoticeRecord | null> {
+    const row = this.rows.get(id);
+    if (!row) return null;
+    // 与 Prisma 语义严格一致：只覆盖真的出现过的键，undefined 不等于「置空」
+    for (const key of Object.keys(patch) as Array<keyof ClientNoticePatch>) {
+      const value = patch[key];
+      if (value !== undefined) {
+        (row as unknown as Record<string, unknown>)[key] = value;
+      }
+    }
+    row.updatedAt = nowIso();
+    return { ...row };
+  }
+
+  async remove(id: string): Promise<boolean> {
+    return this.rows.delete(id);
+  }
+}
+
 class MemorySiteAssetRepo implements SiteAssetRepo {
   private readonly rows = new Map<string, { meta: SiteAssetRecord; data: Uint8Array }>();
 
@@ -1785,6 +1847,7 @@ export function createMemoryRepos(): Repos {
     settings: new MemorySettingsRepo(),
     storageSettings: new MemoryStorageSettingRepo(),
     banners: new MemoryBannerRepo(),
+    clientNotices: new MemoryClientNoticeRepo(),
     assets: new MemorySiteAssetRepo(),
     pats: new MemoryPatRepo(),
     presence: new MemoryPresenceRepo(),

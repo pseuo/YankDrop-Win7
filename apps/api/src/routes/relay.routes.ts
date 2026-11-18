@@ -14,8 +14,9 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { RELAY_CHUNK_SIZE, type RelayStatus } from '@yankdrop/shared';
+import { RELAY_CHUNK_SIZE, inferMediaMime, isPreviewableMedia, type RelayStatus } from '@yankdrop/shared';
 import { getRepos } from '../repositories/index.js';
+import { broadcastTransfer } from '../realtime/broadcast.js';
 import type { TransferRecord } from '../repositories/types.js';
 import { getStorage } from '../storage/index.js';
 import { RelayService } from '../services/relay.service.js';
@@ -28,7 +29,7 @@ import { parseParams, parseQuery, pickUserId } from '../lib/validate.js';
 import { Errors } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { writeZip, dedupeNames } from '../lib/zip.js';
-import { contentDisposition } from '../lib/http-format.js';
+import { contentDisposition, inlineDisposition, parseByteRange } from '../lib/http-format.js';
 
 const CodeParams = z.object({ code: z.string().min(1).max(32) });
 const PartParams = z.object({
@@ -209,9 +210,12 @@ export async function relayRoutes(app: FastifyInstance) {
       throw Errors.conflict(`还有分片没传完：${missing.join('、')}`);
     }
 
-    return transfers.updateStatus(record.id, userId, 'completed', {
+    const completed = await transfers.updateStatus(record.id, userId, 'completed', {
       transferredBytes: record.totalBytes,
     });
+    // 中转上传完成：订阅中的接收方据此知道「可以来取了」。
+    broadcastTransfer(record.id, 'status', completed);
+    return completed;
   });
 
   /* ── 下载：按分片顺序串流，支持断线后续传 ── */
@@ -271,6 +275,94 @@ export async function relayRoutes(app: FastifyInstance) {
         transferId: record.id,
         fileIndex: index,
         reason,
+      });
+      reply.raw.destroy();
+    }
+  });
+
+  /**
+   * 在线预览：把文件字节以 inline 方式交给浏览器，**不记取件回执**。
+   *
+   * 为什么不能直接复用下载接口加个 `?inline=1`：下载路径里写死了
+   * `recordDownload`（一次取件回执 + downloadCount +1）。点开一张照片看一眼
+   * 和真的把它存进手机是两件事，混在一起的后果是发送方那边「已取件」闪一下就出现，
+   * 而对方其实什么都没保存——这个回执会立刻失去可信度。
+   *
+   * 支持 Range（206）不是锦上添花，是三条链路的前提：
+   * - `<video>` 要能拖动进度、要能只缓冲第一段就开播；
+   * - 动态照片（Pixel / 三星）的视频**贴在 JPEG 最后**，我们要 `bytes=N-` 只取尾部，
+   *   否则为了一张 4 MB 的照片里 2 MB 的视频，得把整张图拉下来再切；
+   * - 大 HEIC 的原生解码可能失败，失败后端侧 WASM 要完整字节，靠 Range 分块更稳。
+   *
+   * 只放行图片/视频（`isPreviewableMedia`）：一旦放开到任意类型，
+   * 这个「不计下载次数」的接口就等于一个免计数的下载通道。
+   */
+  app.get('/api/relay/:code/files/:index/preview', {
+    // 比下载宽松一些：一张相册页可能同时预览十几张，每张还要拆 1~2 个 Range
+    config: { rateLimit: { max: 300, timeWindow: '1 minute' } },
+  }, async (req, reply) => {
+    const { code, index } = parseParams(FileParams, req.params);
+    // 与下载同一套准入（含次数上限），但不产生回执
+    const viewer = await resolveDownloadViewer(req, code);
+    const record = await transfers.assertPreviewable(code, viewer);
+
+    const meta = record.files[index];
+    if (!meta) throw Errors.notFound('文件不存在');
+    if (!isPreviewableMedia(meta.name, meta.mime)) {
+      throw Errors.validation('该文件类型不支持在线预览，请下载后查看');
+    }
+
+    const relay = await relayFor(record);
+    const state = await relay.fileState(record, index);
+    if (!state.completed) {
+      throw Errors.conflict('文件还没传完，稍后再试');
+    }
+
+    /**
+     * Content-Type 以**扩展名**推断，不信落库的 mime。
+     * iPhone 的 `.heic` 在 Chrome 里 `File.type` 是空串，落库就是空；
+     * 照着空 mime 回 `application/octet-stream`，Safari 也会拒绝渲染。
+     */
+    const contentType = inferMediaMime(meta.name, meta.mime);
+    const rangeHeader = req.headers.range;
+    const range = parseByteRange(rangeHeader, meta.size);
+
+    // 头存在但解析不出来 = 这个区间没法满足，按 RFC 该回 416 并带上真实大小
+    if (rangeHeader && !range) {
+      reply.hijack();
+      reply.raw.writeHead(416, {
+        'Content-Range': `bytes */${meta.size}`,
+        'Cache-Control': 'private, no-store',
+      });
+      reply.raw.end();
+      return;
+    }
+
+    const start = range ? range.start : 0;
+    const end = range ? range.end : meta.size - 1;
+    const length = end - start + 1;
+
+    reply.hijack();
+    reply.raw.writeHead(range ? 206 : 200, {
+      'Content-Type': contentType,
+      'Content-Length': String(length),
+      'Content-Disposition': inlineDisposition(meta.name),
+      'Accept-Ranges': 'bytes',
+      ...(range ? { 'Content-Range': `bytes ${start}-${end}/${meta.size}` } : {}),
+      // 预览内容与下载同源同权限，不允许中间层缓存
+      'Cache-Control': 'private, no-store',
+      // 我们自己定了 Content-Type，就别让浏览器再猜一次
+      'X-Content-Type-Options': 'nosniff',
+    });
+
+    try {
+      await pipeline(Readable.from(relay.readRange(record, index, start, end)), reply.raw);
+    } catch (err) {
+      // 拖进度条、切标签页时中断 Range 是常态，不该记 error
+      logger.debug('relay preview interrupted', {
+        transferId: record.id,
+        fileIndex: index,
+        reason: err instanceof Error ? err.message : String(err),
       });
       reply.raw.destroy();
     }

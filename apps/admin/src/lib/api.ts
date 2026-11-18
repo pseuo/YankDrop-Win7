@@ -10,6 +10,8 @@
  */
 import type {
   AdminBanner,
+  AdminClientNotice,
+  AdminClientNoticeList,
   AuditDelivery,
   AuditDeliveryPage,
   AuditWebhook,
@@ -39,6 +41,7 @@ import type {
   UpdateStorageSettingInput,
   UploadBannerImageResult,
   UpsertBannerInput,
+  UpsertClientNoticeInput,
 } from '@yankdrop/shared';
 
 const BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
@@ -191,6 +194,35 @@ export interface ReportFilters {
   pageSize?: number;
 }
 
+/**
+ * 本地审计事件（服务端 audit_events 表的一行）。
+ *
+ * 形状来自 `apps/api/src/repositories/types.ts` 的 AuditEventRecord：
+ * 与外送用的 `AuditEvent`（shared 里的那个信封）**不是同一个东西**——
+ * 外送信封是 { id, type, occurredAt, payload }，本地留存这行是
+ * { id, eventType, payload, createdAt }，字段名不一样，别混用。
+ */
+export interface LocalAuditEvent {
+  id: string;
+  /** 事件类型；服务端存的是字符串（如 transfer.completed） */
+  eventType: string;
+  /** 已脱敏的载荷快照。与外送 payload 完全一致 */
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface LocalAuditEventPage {
+  rows: LocalAuditEvent[];
+  total: number;
+}
+
+export interface LocalAuditEventFilters {
+  /** 按事件类型精确过滤；省略 = 不限 */
+  eventType?: string;
+  page?: number;
+  pageSize?: number;
+}
+
 export const adminApi = {
   ping: () =>
     request<{ enabled: boolean; service: string }>('/api/admin/ping', { anonymous: true }),
@@ -320,6 +352,17 @@ export const adminApi = {
       { method: 'POST' },
     ),
 
+  /* ── 本地审计事件（与 webhook 外送无关的本地留存）── */
+
+  /**
+   * 本地留存的事件流。
+   *
+   * 与 `webhookDeliveries` 的区别：这份数据**没配 webhook 也存在**——
+   * 下游可以没有，「发生过什么」不能只活在日志文件里。
+   */
+  localAuditEvents: (filters: LocalAuditEventFilters) =>
+    request<LocalAuditEventPage>(`/api/admin/audit/events${toQuery(filters)}`),
+
   /* ── 首页公告 / 广告位 ── */
   banners: (slot?: BannerSlot) =>
     request<AdminBannerList>(`/api/admin/banners${qs({ slot })}`),
@@ -350,6 +393,31 @@ export const adminApi = {
 
   deleteBanner: (id: string) =>
     request<void>(`/api/admin/banners/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  /* ── 桌面客户端公告 ── */
+
+  clientNotices: () => request<AdminClientNoticeList>('/api/admin/client-notices'),
+
+  createClientNotice: (body: UpsertClientNoticeInput) =>
+    request<AdminClientNotice>('/api/admin/client-notices', { method: 'POST', body }),
+
+  /** 与 updateBanner 同一套「只挑真的传了的键」的规则，undefined 不能进 body */
+  updateClientNotice: (id: string, patch: UpsertClientNoticeInput) => {
+    const body: UpsertClientNoticeInput = {};
+    for (const key of Object.keys(patch) as Array<keyof UpsertClientNoticeInput>) {
+      const value = patch[key];
+      if (value !== undefined) {
+        (body as Record<string, unknown>)[key] = value;
+      }
+    }
+    return request<AdminClientNotice>(`/api/admin/client-notices/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body,
+    });
+  },
+
+  deleteClientNotice: (id: string) =>
+    request<void>(`/api/admin/client-notices/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   /**
    * 上传公告图片。

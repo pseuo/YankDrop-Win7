@@ -8,8 +8,10 @@ import { LoginPage } from '@/pages/login-page';
 import { OverviewPage } from '@/pages/overview-page';
 import { TransfersPage } from '@/pages/transfers-page';
 import { UsersPage } from '@/pages/users-page';
+import { InvitesPage } from '@/pages/invites-page';
 import { ReportsPage } from '@/pages/reports-page';
 import { BannersPage } from '@/pages/banners-page';
+import { ClientNoticesPage } from '@/pages/client-notices-page';
 import { AuditPage } from '@/pages/audit-page';
 import { SettingsPage } from '@/pages/settings-page';
 import { StoragePage } from '@/pages/storage-page';
@@ -66,8 +68,10 @@ function Gate() {
         <Route index element={<OverviewPage />} />
         <Route path="transfers" element={<TransfersPage />} />
         <Route path="users" element={<UsersPage />} />
+        <Route path="invites" element={<InvitesPage />} />
         <Route path="reports" element={<ReportsPage />} />
         <Route path="banners" element={<BannersPage />} />
+        <Route path="client-notices" element={<ClientNoticesPage />} />
         <Route path="audit" element={<AuditPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="storage" element={<StoragePage />} />
