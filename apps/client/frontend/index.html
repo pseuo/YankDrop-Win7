@@ -451,6 +451,16 @@
                 <div class="set-info"><div class="k" data-i18n="settings.dedup">内容去重</div><div class="d" data-i18n="settings.dedupHint">内容完全相同的文件已存在时，不再存第二份</div></div>
                 <button class="toggle" id="setDedup" role="switch" aria-checked="false" data-i18n-aria="settings.dedup"><span class="knob"></span></button>
               </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.chatRetention">聊天消息保留期</div><div class="d" data-i18n="settings.chatRetentionHint">超期消息与不再被引用的聊天附件每日自动清理；「永久」不清理</div></div>
+                <select class="set-input" id="setChatRetention" data-i18n-aria="settings.chatRetention" aria-label="聊天消息保留期">
+                  <option value="0" data-i18n="settings.chatRetentionForever">永久</option>
+                  <option value="7" data-i18n="settings.chatRetentionDays7">7 天</option>
+                  <option value="30" data-i18n="settings.chatRetentionDays30">30 天</option>
+                  <option value="90" data-i18n="settings.chatRetentionDays90">90 天</option>
+                  <option value="365" data-i18n="settings.chatRetentionDays365">365 天</option>
+                </select>
+              </div>
             </div>
           </div>
           <div class="set-group">

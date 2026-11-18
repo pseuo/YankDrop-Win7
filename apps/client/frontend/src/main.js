@@ -1097,6 +1097,7 @@ function applySettingsToUI() {
   const passInput = $('setPassphrase');
   if (passInput && document.activeElement !== passInput) passInput.value = settings.transferPassphrase || '';
   if ($('setQuota')) $('setQuota').value = String(settings.dailyQuotaMB || 0);
+  if ($('setChatRetention')) $('setChatRetention').value = String(settings.chatRetentionDays || 0);
   if ($('setSpeed')) $('setSpeed').value = String(settings.speedLimitMBps || 0);
   if ($('setPort')) $('setPort').value = String(settings.listenPort || 0);
   if ($('setMaxMB')) $('setMaxMB').value = String(settings.maxReceiveMB || 0);
@@ -3704,6 +3705,13 @@ function bindUI() {
       const v = Math.max(0, Number(e.target.value) || 0);
       e.target.value = String(v);
       saveSettings({ speedLimitMBps: v });
+    });
+  }
+  // 聊天消息保留期：0 = 永久。清理由 Go 侧每日循环执行，这里只落盘。
+  if ($('setChatRetention')) {
+    $('setChatRetention').addEventListener('change', e => {
+      const v = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
+      saveSettings({ chatRetentionDays: v });
     });
   }
 

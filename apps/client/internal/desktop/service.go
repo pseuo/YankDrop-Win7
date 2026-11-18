@@ -281,6 +281,9 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 	// 必须在 StartReceive 之前：广播要用到这里的实际端口。
 	s.startChatServer()
 
+	// 聊天保留期清理循环：设置 >0 时每日裁剪超期消息与孤儿附件。
+	s.startChatRetention()
+
 	// AirDrop 式常驻的核心：启动即自动开启接收，用户无需再手动点一次。
 	// 失败只提示不致命：收件页/托盘仍可手动开启。
 	if err := s.StartReceive(); err != nil {
@@ -1950,6 +1953,11 @@ func (s *Service) SetSettings(v SettingsDTO) error {
 	// 并发接收数：0 按「单笔」语义放行（存 0 = 默认单笔），有效域 0..8。
 	if v.MaxConcurrentRecv < 0 || v.MaxConcurrentRecv > 8 {
 		v.MaxConcurrentRecv = cur.MaxConcurrentRecv
+	}
+	// 聊天保留期：0 = 永久保留，有效域 0..3650（10 年）。越界回落当前值，
+	// 与其他数值类设置同一套「脏数据不能带坏内存态」的语义。
+	if v.ChatRetentionDays < 0 || v.ChatRetentionDays > 3650 {
+		v.ChatRetentionDays = cur.ChatRetentionDays
 	}
 	// 传输口令只做长度上限与空白裁剪：它是本机秘密，允许任意可见字符。
 	v.TransferPassphrase = strings.TrimSpace(v.TransferPassphrase)

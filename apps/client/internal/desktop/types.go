@@ -194,12 +194,40 @@ type SettingsDTO struct {
 	 * 共享 Wi-Fi 里一个人传大文件会把整条链路占满。
 	 */
 	SpeedLimitMBps int `json:"speedLimitMBps,omitempty"`
+	/**
+	 * RecvSpeedLimitMBps 是**接收**限速（MB/s），0 表示不限。
+	 * 发送限速管的是「我发出去多快」；这一条管「别人发进来我收多快」——
+	 * 一边录屏/开会一边收大文件时，磁盘与网卡不该被吃满。
+	 */
+	RecvSpeedLimitMBps int `json:"recvSpeedLimitMBps,omitempty"`
+	/**
+	 * CopyHashOnReceive 为 true 时，一笔校验通过的接收完成后，
+	 * 把首个落盘文件的 sha256 复制进剪贴板（并发到 toast）。
+	 * 对接「传完要登记/比对」的工作流：哈希收端本来就算了，复制是零成本。
+	 */
+	CopyHashOnReceive bool `json:"copyHashOnReceive,omitempty"`
+	/**
+	 * RecvCommand 是接收完成后执行的自定义命令（留空 = 不执行）。
+	 *
+	 * 环境变量注入：YANKDROP_FILES（分号分隔的落盘路径）、YANKDROP_DEST
+	 * （收件目录）、YANKDROP_COUNT（文件数）。异步执行、30 秒超时，
+	 * 失败只记日志不弹错——收件本身已经成功，后处理不该让它标红。
+	 * 典型用途：落盘后自动跑一遍杀毒扫描 / 归档脚本。
+	 */
+	RecvCommand string `json:"recvCommand,omitempty"`
 	// LanShareEnabled 决定是否开启「手机扫码互传」（内嵌 HTTP 页面）。默认关。
 	LanShareEnabled bool `json:"lanShareEnabled,omitempty"`
 	// LanSharePort 是手机互传页面用的端口，0 = 随接收端口偏移（推荐）。
 	LanSharePort int `json:"lanSharePort,omitempty"`
 	// HotkeyEnabled 决定是否注册全局热键「把剪贴板发给上次那台设备」。
+	// 主开关：下面的三个加速键只在它为 true 时注册。
 	HotkeyEnabled bool `json:"hotkeyEnabled,omitempty"`
+	// HotkeyShow / HotkeyShot 是可选的全局热键（Wails 加速键格式，
+	// 如 "CmdOrCtrl+Shift+Y"），空 = 未启用。Show 呼出主窗口，
+	// Shot 触发聊天截图流程。与 HotkeyEnabled 同一口径：注册失败
+	// 只发 toast，绝不阻断启动。
+	HotkeyShow string `json:"hotkeyShow,omitempty"`
+	HotkeyShot string `json:"hotkeyShot,omitempty"`
 	// AutoUpdate 决定发现新版本时是否自动下载（仍要用户确认才替换）。
 	AutoUpdate bool `json:"autoUpdate,omitempty"`
 	/**
@@ -236,6 +264,15 @@ type SettingsDTO struct {
 	 * 保守起点，需要的人自己调；改动要求重启接收（端口语义一致）。
 	 */
 	MaxConcurrentRecv int `json:"maxConcurrentRecv,omitempty"`
+	/**
+	 * ChatRetentionDays 是聊天消息的保留期（天），0 = 永久保留（默认）。
+	 *
+	 * 聊天是常驻落盘的（会话 JSONL + 附件目录），与「传完即焚」的产品叙事
+	 * 分属两个世界；这个设置把数据足迹的最小化承诺补回到聊天上：
+	 * 用户显式选择保留期后，超期消息与不再被引用的附件由每日清理静默移除。
+	 * 默认 0 是刻意保守——静默删用户聊天历史这种事，绝不能替用户做主。
+	 */
+	ChatRetentionDays int `json:"chatRetentionDays,omitempty"`
 	/**
 	 * TransferPassphrase 是可选的传输口令。
 	 *

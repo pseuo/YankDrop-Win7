@@ -97,6 +97,7 @@ func loadSettings() SettingsDTO {
 	_, hasMaxConcurrentRecv := keys["maxConcurrentRecv"]
 	_, hasTransferPassphrase := keys["transferPassphrase"]
 	_, hasAutoRules := keys["autoRules"]
+	_, hasChatRetention := keys["chatRetentionDays"]
 
 	if strings.TrimSpace(disk.DeviceName) != "" {
 		s.DeviceName = disk.DeviceName
@@ -197,6 +198,11 @@ func loadSettings() SettingsDTO {
 	}
 	if hasAutoRules && validAutoRules(disk.AutoRules) {
 		s.AutoRules = disk.AutoRules
+	}
+	// 聊天保留期：0 = 永久（默认不动用户历史）。上限 10 年——更合理的做法
+	// 是用户真要留一辈子就保持 0，而不是用一个天文数字表达「永久」。
+	if hasChatRetention && disk.ChatRetentionDays >= 0 && disk.ChatRetentionDays <= 3650 {
+		s.ChatRetentionDays = disk.ChatRetentionDays
 	}
 	return s
 }
