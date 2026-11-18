@@ -63,7 +63,12 @@ WizardSmallImageFile=
 SetupIconFile={#GuiBuildDir}\icon.ico
 Compression=lzma2/max
 SolidCompression=yes
-OutputDir=..\release
+; 输出目录可被编译开关覆盖：CI 用 /DSetupOutputDir=dist 产到 apps/client/dist
+; （发布工作流的上传路径），本地默认仍落 release/。相对路径基于本 .iss 所在目录。
+#ifndef SetupOutputDir
+#define SetupOutputDir "..\release"
+#endif
+OutputDir={#SetupOutputDir}
 OutputBaseFilename=YankDrop-Setup-x64-v{#MyAppVersion}
 
 [Languages]
@@ -94,8 +99,10 @@ Name: "autostart"; Description: "开机自动运行拽一下"; \
 Source: "{#ClientDir}\yankdrop-gui.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 ; 使用说明
 Source: "{#GuiBuildDir}\README.txt"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
-; WebView2 引导器：仅在系统缺少 WebView2 运行时才会被运行
-Source: "{#GuiBuildDir}\nsis\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+; WebView2 引导器：仅在系统缺少 WebView2 运行时才会被运行。
+; 文件由 wails3 generate webview2bootstrapper 生成（NSIS 体系已删除，
+; 目录从 nsis/ 改名 webview2/，避免误导出「还有另一条安装包线」）。
+Source: "{#GuiBuildDir}\webview2\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
 ; 开始菜单

@@ -60,7 +60,13 @@ apps/client/cmd/yankdrop-gui/dist/
 apps/client/release/
 apps/client/yankdrop-gui.exe
 apps/client/cmd/yankdrop-gui/wails.syso
-apps/client/cmd/yankdrop-gui/build/windows/nsis/MicrosoftEdgeWebview2Setup.exe
+# Wails 的 build/ 资源**必须入库**（icon/manifest/info.json/icons.icns/
+# README 模板/Taskfile）——上面的全局 build/ 规则会把它们全部吞掉，
+# CI runner 上 syncversion、syso 生成、macOS 打包会因缺文件全数失败。
+# 放开后再拦住两个**生成物**：
+!apps/client/cmd/yankdrop-gui/build/
+!apps/client/cmd/yankdrop-gui/build/**
+apps/client/cmd/yankdrop-gui/build/windows/webview2/MicrosoftEdgeWebview2Setup.exe
 # 由 build-package.ps1 从 README.template.txt 渲染（含实际版本号）
 apps/client/cmd/yankdrop-gui/build/windows/README.txt
 # Win7 构建副本（build-win7.sh 每次重建，别提交）

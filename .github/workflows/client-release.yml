@@ -1,10 +1,34 @@
 name: Client Release
 
-# 打 v* tag 时产出 Windows 便携包 + NSIS 安装包。
-# 签名需要仓库 secrets：
-#   WINDOWS_CERT_PFX      —— base64 编码的 .pfx 证书
-#   WINDOWS_CERT_PASSWORD —— 证书密码
-# 未配置这两个 secret 时，签名步骤自动跳过，仍产出未签名包（适用于自测/内测）。
+# 打 v* tag 时构建并发布全平台产物：
+#   windows   便携 zip（GUI + CLI + README + VERSION + WebView2 引导器）
+#             Inno Setup 7 安装包——先签 exe 再打包，最后签安装包，
+#             安装包里封的永远是已签名二进制（旧流程顺序反了，白签）
+#   win7-cli  Go 1.20.14 工具链单独构建的 Win7 命令行版（PE 子系统 6.1，
+#             Go 1.21+ 编出的 exe Win7 加载器直接拒），不再依赖本地手工产物
+#   cli       Linux/macOS 交叉编译 zip——直接挂 Release，不再只是 artifact
+#   macos     .app/.dmg（arm64）
+#   linux     GUI 二进制 + AppImage/deb（AppImage 失败不拖累其余产物）
+#   publish   汇总全部产物 → SHA256SUMS.txt + release-metadata.json
+#             （字段与 apps/api 的 CLIENT_* 环境变量一一对应，站长照抄即可）
+#             → 挂 GitHub Release（自动生成 release notes）→ 构建证明 attestation
+#
+# secrets（全部可选；缺省时照发，只是没有签名/公钥）：
+#   WINDOWS_CERT_PFX / WINDOWS_CERT_PASSWORD —— 代码签名证书（signtool）
+#   YANKDROP_UPDATE_PUBKEY                   —— ed25519 公钥 hex，经 ldflags 烘进
+#                                               客户端（强制验签的信任锚，见
+#                                               internal/desktop/release_sign.go）
+#   YANKDROP_RELEASE_PRIVKEY                 —— ed25519 私钥 seed hex
+#                                               （go run ./tools/relesign keygen 生成），
+#                                               对发布 zip 的 sha256 签名进 metadata；
+#                                               与公钥必须同源配对
+#
+# 设计纪律（每一条都对应一次真实事故）：
+#   - 产物缺失一律硬失败，绝不 -ErrorAction SilentlyContinue——
+#     旧流程靠它吞掉了「README 在 gitignore 的目录里，runner 上不存在」，
+#     CI 的 zip 从此永远缺说明文件；
+#   - tag 必须等于 internal/version（gate 硬卡）——版本单一源不能被发布流程绕过；
+#   - 签名顺序：构建 → 签 exe → 打安装包 → 签安装包。
 
 on:
   push:
@@ -13,13 +37,39 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
+  # gate：发布前唯一的事实核查。tag 与 internal/version 不一致时，
+  # mDNS 广播、更新检查、安装包资源会各说各话——0.3.0/0.6.2/0.1.0 并存的事故重演。
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          v="$(sed -nE 's/^var Version = "([^"]+)"/\1/p' apps/client/internal/version/version.go)"
+          if [ -z "$v" ]; then
+            echo "::error::读不到 internal/version/version.go 的 var Version（单一源被挪走了？）"
+            exit 1
+          fi
+          if [ "v$v" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} 与 internal/version 的 v$v 不一致。先改 version.go 或改 tag，两者必须同源"
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
   windows:
+    needs: gate
     runs-on: windows-latest
     env:
+      VERSION: ${{ needs.gate.outputs.version }}
       WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
       WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+      YANKDROP_UPDATE_PUBKEY: ${{ secrets.YANKDROP_UPDATE_PUBKEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -36,38 +86,102 @@ jobs:
         run: |
           npm ci
           npm run build
+
       - name: Sync version into Windows resources
         working-directory: apps/client
-        # 版本单一源：tag 名（v0.7.0 → 0.7.0）同步进 info.json；
-        # 二进制里的 version.Version 由下一步 ldflags 注入。
+        # 版本单一源：tag 已经 gate 核对过，这里只做资源同步
         run: go run ./tools/syncversion -path cmd/yankdrop-gui/build/windows/info.json
-      - name: Build GUI binary
+
+      - name: Install wails3 CLI
+        # 与 go.mod 的 wails v3.0.0 同版本；本地 build-package.ps1 用的是同一个 CLI
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
+
+      - name: Generate syso + WebView2 bootstrapper
+        working-directory: apps/client/cmd/yankdrop-gui
+        run: |
+          wails3 generate syso -arch amd64 -icon "build\windows\icon.ico" -manifest "build\windows\wails.exe.manifest" -info "build\windows\info.json" -out "wails.syso"
+          # 引导器不预置（gitignore 的二进制），由 wails3 现场生成——
+          # 没装 WebView2 的机器拿到 zip 也能起
+          wails3 generate webview2bootstrapper -dir "build\windows\webview2"
+
+      - name: Build GUI + CLI binaries
         working-directory: apps/client
-        env:
-          YANKDROP_VERSION: ${{ github.ref_name }}
         shell: pwsh
         run: |
-          $v = $env:YANKDROP_VERSION.TrimStart('v')
-          go build -trimpath -ldflags "-s -w -X github.com/yankdrop/client/internal/version.Version=$v" -o dist/yankdrop-gui.exe ./cmd/yankdrop-gui
-          go build -trimpath -ldflags "-s -w -X github.com/yankdrop/client/internal/version.Version=$v" -o dist/yankdrop.exe ./cmd/yankdrop
+          $pub = ""
+          if ($env:YANKDROP_UPDATE_PUBKEY) {
+            $pub = " -X github.com/yankdrop/client/internal/desktop.updatePubKeysDefault=" + $env:YANKDROP_UPDATE_PUBKEY.Trim()
+          }
+          $ld = "-s -w -X github.com/yankdrop/client/internal/version.Version=$env:VERSION$pub"
+          # GUI 先产到仓库根：Inno Setup 脚本按这个路径取件；dist 里放一份给 zip 用
+          go build -trimpath -ldflags "$ld -H windowsgui" -o yankdrop-gui.exe ./cmd/yankdrop-gui
+          if ($LASTEXITCODE -ne 0) { throw "go build (gui) failed" }
+          go build -trimpath -ldflags "$ld" -o dist/yankdrop.exe ./cmd/yankdrop
+          if ($LASTEXITCODE -ne 0) { throw "go build (cli) failed" }
+          Copy-Item yankdrop-gui.exe dist/yankdrop-gui.exe -Force
 
-      - name: Install NSIS
-        run: choco install nsis -y --no-progress
-      - name: Build NSIS installer
+      - name: Render README + VERSION
         working-directory: apps/client
-        # 若 project.nsi 尚不能无人值守构建，这里失败会暴露出来，便于补齐脚本。
-        run: makensis /DVERSION=${{ github.ref_name }} cmd/yankdrop-gui/build/windows/nsis/project.nsi
+        shell: pwsh
+        run: |
+          $tpl = "cmd/yankdrop-gui/build/windows/README.template.txt"
+          if (-not (Test-Path $tpl)) { throw "README 模板缺失：$tpl（模板入库、渲染产物不入库）" }
+          $text = (Get-Content $tpl -Raw -Encoding UTF8).Replace('{{VERSION}}', $env:VERSION)
+          [IO.File]::WriteAllText("cmd/yankdrop-gui/build/windows/README.txt", $text, (New-Object Text.UTF8Encoding $true))
+          [IO.File]::WriteAllText("dist/VERSION", "$env:VERSION`n", [Text.Encoding]::ASCII)
 
-      - name: Sign binaries (optional)
+      - name: Locate signtool
+        if: ${{ env.WINDOWS_CERT_PFX != '' }}
+        shell: pwsh
+        run: |
+          # runner 上的 SDK 版本号会变，按目录结构找 x64\signtool.exe 取最新
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found in Windows Kits" }
+          "SIGNTOOL=$($signtool.FullName)" | Add-Content $env:GITHUB_ENV
+
+      - name: Sign binaries (before packaging)
         if: ${{ env.WINDOWS_CERT_PFX != '' }}
         shell: pwsh
         run: |
           $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
-          $signtool = "${env:ProgramFiles(x86)}\Windows Kits\10\bin\x64\signtool.exe"
-          Get-ChildItem apps/client/dist/*.exe | ForEach-Object {
-            & $signtool sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /tr http://timestamp.digicert.com /td sha256 /fd sha256 $_.FullName
+          # 顺序关键：exe 先签，安装包随后打——封进去的必须是已签名二进制
+          foreach ($exe in @('yankdrop-gui.exe', 'dist/yankdrop.exe')) {
+            & $env:SIGNTOOL sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /tr http://timestamp.digicert.com /td sha256 /fd sha256 $exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $exe" }
           }
+          Remove-Item $pfx
+
+      - name: Install Inno Setup 7
+        shell: pwsh
+        run: |
+          # installer.iss 用 WizardStyle=stellar 等 Inno 7 指令，choco 的
+          # innosetup 包是 6.x，装了也编译不过——从 winget 装官方 7.x
+          winget install -e --id JRSoftware.InnoSetup --silent --accept-source-agreements --accept-package-agreements
+          $iscc = Get-ChildItem "$env:ProgramFiles","${env:ProgramFiles(x86)}" -Recurse -Filter ISCC.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'Inno Setup' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe not found after winget install" }
+          "ISCC_EXE=$($iscc.FullName)" | Add-Content $env:GITHUB_ENV
+
+      - name: Build installer (Inno Setup)
+        working-directory: apps/client
+        shell: pwsh
+        run: |
+          # /DSetupOutputDir=dist：产物进 dist/（artifact 上传路径），不再落 release/
+          & $env:ISCC_EXE "/DMyAppVersion=$env:VERSION" "/DSetupOutputDir=dist" "installer/installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          if (-not (Test-Path "dist/YankDrop-Setup-x64-v$env:VERSION.exe")) { throw "installer output missing" }
+
+      - name: Sign installer (after packaging)
+        if: ${{ env.WINDOWS_CERT_PFX != '' }}
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+          $setup = "dist/YankDrop-Setup-x64-v$env:VERSION.exe"
+          & $env:SIGNTOOL sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /tr http://timestamp.digicert.com /td sha256 /fd sha256 $setup
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for installer" }
           Remove-Item $pfx
 
       - name: Package portable zip
@@ -76,13 +190,265 @@ jobs:
         run: |
           $stage = Join-Path $env:RUNNER_TEMP 'ydpkg'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item dist/yankdrop-gui.exe, dist/yankdrop.exe -Destination $stage
-          Copy-Item release/YankDrop-Windows-x64-v0.3.0/README.txt -Destination $stage -ErrorAction SilentlyContinue
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/YankDrop-Windows-x64-${{ github.ref_name }}.zip"
+          # 任何一个部件缺失都直接失败——zip 的完整性不再靠运气
+          foreach ($f in @('yankdrop-gui.exe', 'dist/yankdrop.exe', 'dist/VERSION',
+                           'cmd/yankdrop-gui/build/windows/README.txt')) {
+            if (-not (Test-Path $f)) { throw "zip 部件缺失：$f" }
+          }
+          $boot = 'cmd/yankdrop-gui/build/windows/webview2/MicrosoftEdgeWebview2Setup.exe'
+          if (-not (Test-Path $boot)) { throw "WebView2 引导器缺失：wails3 generate webview2bootstrapper 未产出" }
+          Copy-Item yankdrop-gui.exe (Join-Path $stage 'YankDrop.exe')
+          Copy-Item dist/yankdrop.exe, dist/VERSION -Destination $stage
+          Copy-Item 'cmd/yankdrop-gui/build/windows/README.txt' -Destination $stage
+          Copy-Item $boot -Destination $stage
+          $zip = "dist/YankDrop-Windows-x64-v$env:VERSION.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip -CompressionLevel Optimal
 
-      - name: Upload release assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            apps/client/dist/YankDrop-Windows-x64-*.zip
+            apps/client/dist/YankDrop-Setup-x64-*.exe
+          if-no-files-found: error
+
+  win7-cli:
+    needs: gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # 解析依赖闭包用本机工具链；真正编译时脚本内部切 GOTOOLCHAIN=go1.20.14
+          go-version-file: apps/client/go.mod
+          cache-dependency-path: apps/client/go.sum
+      - name: Ensure zip
+        run: |
+          if ! command -v zip >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y zip
+          fi
+      - name: Build Win7 CLI package
+        working-directory: apps/client
+        env:
+          # runner 直连官方代理；本地构建仍走 goproxy.cn（脚本默认值）
+          GOPROXY: https://proxy.golang.org,direct
+        run: bash build-win7.sh --package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win7-cli
+          path: apps/client/release/YankDrop-Win7-CLI-*.zip
+          if-no-files-found: error
+
+  cli:
+    needs: gate
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+    strategy:
+      matrix:
+        include:
+          - { goos: linux,  goarch: amd64 }
+          - { goos: linux,  goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/client/go.mod
+          cache-dependency-path: apps/client/go.sum
+      - name: Build + package ${{ matrix.goos }}/${{ matrix.goarch }}
+        working-directory: apps/client
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w -X github.com/yankdrop/client/internal/version.Version=${VERSION}" -o dist/yankdrop ./cmd/yankdrop
+          stage="dist/YankDrop-${GOOS}-${GOARCH}-v${VERSION}"
+          mkdir "$stage"
+          mv dist/yankdrop "$stage/yankdrop"
+          printf '%s\n' "$VERSION" > "$stage/VERSION"
+          (cd dist && zip -qr "YankDrop-${GOOS}-${GOARCH}-v${VERSION}.zip" "YankDrop-${GOOS}-${GOARCH}-v${VERSION}")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: apps/client/dist/YankDrop-*.zip
+          if-no-files-found: error
+
+  macos-gui:
+    needs: gate
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/client/go.mod
+          cache-dependency-path: apps/client/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
+      - name: Build frontend
+        working-directory: apps/client/frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Package .app/.dmg
+        # macos-latest 是 arm64；Xcode CLT 预装，hdiutil 可用
+        run: bash apps/client/build-package.sh mac arm64
+      - name: Collect assets
+        run: |
+          cd apps/client/release
+          if [ -d YankDrop.app ]; then
+            ditto -c -k --sequesterRsrc --keepParent YankDrop.app "YankDrop-macOS-arm64-v${VERSION}.zip"
+          fi
+          if [ -f YankDrop.dmg ] && [ ! -f "YankDrop-macOS-arm64-v${VERSION}.dmg" ]; then
+            mv YankDrop.dmg "YankDrop-macOS-arm64-v${VERSION}.dmg"
+          fi
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-gui
+          path: apps/client/release/YankDrop-macOS-*
+          if-no-files-found: error
+
+  linux-gui:
+    needs: gate
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/client/go.mod
+          cache-dependency-path: apps/client/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
+      - name: Install GUI build deps
+        # build-package.sh 的前置：GTK4 + WebKitGTK 6.0（wails v3 的 Linux WebView 依赖）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libwebkit2gtk-6.0-dev
+      - name: Build frontend
+        working-directory: apps/client/frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Package Linux GUI
+        run: bash apps/client/build-package.sh linux
+      - name: Collect assets
+        run: |
+          cd apps/client/release
+          # 二进制 + .desktop + 图标是脚本必然产出的；AppImage/deb 由 wails3
+          # task linux:package 尽力产出（失败不拖累这份 zip）
+          if [ -f yankdrop ]; then
+            mkdir -p bundle
+            cp yankdrop yankdrop.desktop yankdrop.png bundle/
+            printf '%s\n' "$VERSION" > bundle/VERSION
+            (cd bundle && zip -qr "../YankDrop-Linux-x64-v${VERSION}.zip" .)
+          fi
+          for f in *.AppImage *.deb; do
+            [ -e "$f" ] || continue
+            mv "$f" "YankDrop-Linux-x64-v${VERSION}.${f##*.}"
+          done
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-gui
+          path: apps/client/release/YankDrop-Linux-*
+          if-no-files-found: error
+
+  publish:
+    needs: [gate, windows, win7-cli, cli, macos-gui, linux-gui]
+    # 主产物（windows zip/安装包）失败则不发版；外围平台失败只少挂几个 asset
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+      YANKDROP_RELEASE_PRIVKEY: ${{ secrets.YANKDROP_RELEASE_PRIVKEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/client/go.mod
+          cache-dependency-path: apps/client/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+      - name: List collected assets
+        run: ls -la dist-release/
+      - name: Sign release zip (optional ed25519)
+        working-directory: apps/client
+        # 签的是更新通道实际下载的那份 zip：客户端 ApplyUpdate 验签用的就是它
+        if: ${{ env.YANKDROP_RELEASE_PRIVKEY != '' }}
+        run: |
+          hash="$(sha256sum "../dist-release/YankDrop-Windows-x64-v${VERSION}.zip" | awk '{print $1}')"
+          sig="$(go run ./tools/relesign sign -key "${YANKDROP_RELEASE_PRIVKEY}" -sha256 "$hash")"
+          echo "RELEASE_SIG=$sig" >> "$GITHUB_ENV"
+      - name: Generate SHA256SUMS + release-metadata.json
+        working-directory: dist-release
+        env:
+          RELEASE_SIG: ${{ env.RELEASE_SIG }}
+        run: |
+          # 覆盖全部产物（sha256sum 兼容格式，`sha256sum -c` 可直接验）
+          sha256sum YankDrop-* > SHA256SUMS.txt
+          zip_hash="$(awk '$2=="YankDrop-Windows-x64-v'"${VERSION}"'.zip"{print $1}' SHA256SUMS.txt)"
+          if [ -z "$zip_hash" ]; then
+            echo "::error::SHA256SUMS 里没有 Windows 便携 zip——发布元数据无从谈起"
+            exit 1
+          fi
+          download_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/YankDrop-Windows-x64-v${VERSION}.zip"
+          released_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          jq -Rn '[inputs | capture("^(?<sha256>[0-9a-f]{64})\\s+(?<name>.+)$")]' SHA256SUMS.txt > files.json
+          # 字段与 apps/api 的 CLIENT_* 一一对应：站长把 pasteIntoEnv 整块抄进
+          # 服务端环境变量即可，不用再手算 hash
+          jq -n \
+            --arg v "$VERSION" \
+            --arg ts "$released_at" \
+            --arg sha "$zip_hash" \
+            --arg sig "${RELEASE_SIG:-}" \
+            --arg dl "$download_url" \
+            --slurpfile f files.json \
+            '{
+              version: $v,
+              releasedAt: $ts,
+              sha256: $sha,
+              signature: (if $sig == "" then null else $sig end),
+              downloadUrl: $dl,
+              pasteIntoEnv: {
+                CLIENT_VERSION: $v,
+                CLIENT_UPDATE_SHA256: $sha,
+                CLIENT_RELEASE_SIGNATURE: (if $sig == "" then "" else $sig end),
+                CLIENT_RELEASED_AT: $ts,
+                CLIENT_DOWNLOAD_URL: $dl
+              },
+              files: $f[0]
+            }' > release-metadata.json
+          rm files.json
+          cat release-metadata.json
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist-release/YankDrop-Windows-x64-*.zip
+            dist-release/YankDrop-Setup-x64-*.exe
+            dist-release/YankDrop-macOS-arm64-*
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          generate_release_notes: true
           files: |
-            apps/client/dist/*.zip
-            apps/client/dist/*.exe
+            dist-release/YankDrop-*
+            dist-release/SHA256SUMS.txt
+            dist-release/release-metadata.json

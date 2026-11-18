@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4fd1e5"/>
+      <stop offset="1" stop-color="#1a91a8"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="14" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <!-- 深色圆角底 -->
+  <rect width="1024" height="1024" rx="224" fill="#0a0d12"/>
+  <rect x="4" y="4" width="1016" height="1016" rx="220" fill="none" stroke="#4fd1e5" stroke-opacity="0.25" stroke-width="8"/>
+  <!-- 品牌渐变方块 -->
+  <rect x="150" y="150" width="724" height="724" rx="176" fill="url(#g)"/>
+  <!-- 闪电：传递「快 · 直连」的品牌意象 -->
+  <path d="M600 250 L393 537 L491 537 L430 776 L645 471 L545 471 Z"
+        fill="#07161c" stroke="#07161c" stroke-width="20" stroke-linejoin="round" filter="url(#glow)"/>
+</svg>

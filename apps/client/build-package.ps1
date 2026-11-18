@@ -83,10 +83,10 @@ Remove-Item -Recurse -Force $PKG_DIR -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $PKG_DIR | Out-Null
 Copy-Item (Join-Path $CLIENT_DIR "yankdrop-gui.exe") (Join-Path $PKG_DIR "YankDrop.exe") -Force
 
-$bootstrapper = Join-Path $GUI_DIR "build\windows\nsis\MicrosoftEdgeWebview2Setup.exe"
+$bootstrapper = Join-Path $GUI_DIR "build\windows\webview2\MicrosoftEdgeWebview2Setup.exe"
 if (-not (Test-Path $bootstrapper)) {
   Push-Location $GUI_DIR
-  try { & wails3 generate webview2bootstrapper -dir "build\windows\nsis" } finally { Pop-Location }
+  try { & wails3 generate webview2bootstrapper -dir "build\windows\webview2" } finally { Pop-Location }
 }
 if (Test-Path $bootstrapper) {
   Copy-Item $bootstrapper (Join-Path $PKG_DIR "MicrosoftEdgeWebview2Setup.exe") -Force
