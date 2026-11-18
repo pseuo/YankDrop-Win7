@@ -6,6 +6,10 @@
 // @ts-ignore: Unused imports
 import { Create as $Create } from "@wailsio/runtime";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as chat$0 from "../chat/models.js";
+
 /**
  * AppInfoDTO 给前端提供版本与指纹，避免前端硬编码 "0.4.0 · 协议 1"。
  */
@@ -81,6 +85,171 @@ export class AppInfoDTO {
 }
 
 /**
+ * AttachmentDataDTO 是附件的内容快照（base64）。
+ */
+export class AttachmentDataDTO {
+    /**
+     * Creates a new AttachmentDataDTO instance.
+     * @param {Partial<AttachmentDataDTO>} [$$source = {}] - The source object to create the AttachmentDataDTO.
+     */
+    constructor($$source = {}) {
+        if (!("mime" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["mime"] = "";
+        }
+        if (!("b64" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["b64"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AttachmentDataDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {AttachmentDataDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new AttachmentDataDTO(/** @type {Partial<AttachmentDataDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * AutoDropDTO 描述本次运行中显式启用的自动投递任务。
+ */
+export class AutoDropDTO {
+    /**
+     * Creates a new AutoDropDTO instance.
+     * @param {Partial<AutoDropDTO>} [$$source = {}] - The source object to create the AutoDropDTO.
+     */
+    constructor($$source = {}) {
+        if (!("active" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["active"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["folder"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["addr"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["fingerprint"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AutoDropDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {AutoDropDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new AutoDropDTO(/** @type {Partial<AutoDropDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * AutoRulesDTO 是「自动接收规则」。
+ * 
+ * 为什么需要它：现有的四个开关（TrustedOnly / RequireConfirm /
+ * MaxReceiveMB / DailyQuotaMB）都是**整体**的——要么全问，要么全收，
+ * 没法表达「这个来源可以自动收」「这类文件别收」。
+ * 而这两种诉求在共享办公区很常见：同事的机器要自动收，
+ * 别人发来的 exe 要挡住。
+ */
+export class AutoRulesDTO {
+    /**
+     * Creates a new AutoRulesDTO instance.
+     * @param {Partial<AutoRulesDTO>} [$$source = {}] - The source object to create the AutoRulesDTO.
+     */
+    constructor($$source = {}) {
+        if (!("enabled" in $$source)) {
+            /**
+             * Enabled 打开规则。关掉时行为与从前完全一样（不额外判断）。
+             * @member
+             * @type {boolean}
+             */
+            this["enabled"] = false;
+        }
+        if (!("trustedAutoAccept" in $$source)) {
+            /**
+             * TrustedAutoAccept 为真时，白名单里的设备自动接受，不再逐次弹窗。
+             * @member
+             * @type {boolean}
+             */
+            this["trustedAutoAccept"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * AutoAcceptExts 是「这些扩展名自动接受」，逗号分隔（忽略大小写）。
+             * 空 = 不按扩展名自动接受。
+             * @member
+             * @type {string | undefined}
+             */
+            this["autoAcceptExts"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * AutoRejectExts 是「这些扩展名自动拒绝」，逗号分隔（忽略大小写）。
+             * 命中的优先级高于自动接受：拒绝一条比接受一条更安全。
+             * @member
+             * @type {string | undefined}
+             */
+            this["autoRejectExts"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * BlockText 为真时拒绝纯文本/剪贴板条目。
+             * 
+             * 理由：文本条目会直接进本机剪贴板。不认识的人发一个「文本」过来，
+             * 就等于往剪贴板里塞东西——用户下一次粘贴就会把它带出去。
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["blockText"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AutoRulesDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {AutoRulesDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new AutoRulesDTO(/** @type {Partial<AutoRulesDTO>} */($$parsedSource));
+    }
+}
+
+/**
  * BookmarkDTO 是地址簿里的一条手动直连地址。
  * 
  * 为什么需要它：mDNS 依赖组播，企业网 / 容器 / 部分 AP 隔离环境里收不到广播，
@@ -113,6 +282,15 @@ export class BookmarkDTO {
              */
             this["fingerprint"] = undefined;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * ShortCode 是指纹短码（a1b2-c3d4-e5f6-7890），供界面展示与人工核对。
+             * TOFU 记下的指纹不摆到脸上，就等于没核对过。
+             * @member
+             * @type {string | undefined}
+             */
+            this["shortCode"] = undefined;
+        }
         if (!("lastUsed" in $$source)) {
             /**
              * @member
@@ -139,6 +317,96 @@ export class BookmarkDTO {
     static createFrom($$source = {}) {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new BookmarkDTO(/** @type {Partial<BookmarkDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * ChatContactDTO 是联系人列表的一行，已与当前在线设备合并：
+ * Online / Addr / ChatPort 由 peers 快照按指纹回填，列表不必再拉一次设备。
+ */
+export class ChatContactDTO {
+    /**
+     * Creates a new ChatContactDTO instance.
+     * @param {Partial<ChatContactDTO>} [$$source = {}] - The source object to create the ChatContactDTO.
+     */
+    constructor($$source = {}) {
+        if (!("fp" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["fp"] = "";
+        }
+        if (!("name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["name"] = "";
+        }
+        if (!("addedAt" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["addedAt"] = 0;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["lastMsgAt"] = undefined;
+        }
+        if (!("online" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["online"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * Addr / ChatPort 只有在线时有值；ChatPort=0 表示对方客户端不支持聊天。
+             * @member
+             * @type {string | undefined}
+             */
+            this["addr"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["chatPort"] = undefined;
+        }
+        if (!("compatible" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["compatible"] = false;
+        }
+        if (!("pinned" in $$source)) {
+            /**
+             * Pinned 是本机是否置顶了这位好友。
+             * @member
+             * @type {boolean}
+             */
+            this["pinned"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ChatContactDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {ChatContactDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ChatContactDTO(/** @type {Partial<ChatContactDTO>} */($$parsedSource));
     }
 }
 
@@ -231,6 +499,162 @@ export class CleanupStatDTO {
     static createFrom($$source = {}) {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new CleanupStatDTO(/** @type {Partial<CleanupStatDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * ClientNoticeDTO 是下发给前端的一条公告。
+ * 字段与 packages/shared 的 ClientNotice 对齐；null 用空串表达，
+ * 前端只需要判 `if (!n.actionUrl)`，不用再区分 null 与 undefined。
+ */
+export class ClientNoticeDTO {
+    /**
+     * Creates a new ClientNoticeDTO instance.
+     * @param {Partial<ClientNoticeDTO>} [$$source = {}] - The source object to create the ClientNoticeDTO.
+     */
+    constructor($$source = {}) {
+        if (!("id" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["id"] = "";
+        }
+        if (!("level" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["level"] = "";
+        }
+        if (!("display" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["display"] = "";
+        }
+        if (!("title" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["title"] = "";
+        }
+        if (!("body" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["body"] = "";
+        }
+        if (!("actionLabel" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["actionLabel"] = "";
+        }
+        if (!("actionUrl" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["actionUrl"] = "";
+        }
+        if (!("publishedAt" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["publishedAt"] = "";
+        }
+        if (!("expiresAt" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["expiresAt"] = "";
+        }
+        if (!("updatedAt" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["updatedAt"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ClientNoticeDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {ClientNoticeDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ClientNoticeDTO(/** @type {Partial<ClientNoticeDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * ClientNoticeFeedDTO 是一次拉取的完整结果。
+ * 
+ * Reason 只在「没拿到新鲜数据」时非空：not-configured（纯局域网）、
+ * offline（网络或服务端问题）、insecure（公网明文 http）。
+ * 前端据此决定「显示缓存」还是「什么都不显示」，不需要自己猜。
+ */
+export class ClientNoticeFeedDTO {
+    /**
+     * Creates a new ClientNoticeFeedDTO instance.
+     * @param {Partial<ClientNoticeFeedDTO>} [$$source = {}] - The source object to create the ClientNoticeFeedDTO.
+     */
+    constructor($$source = {}) {
+        if (!("notices" in $$source)) {
+            /**
+             * @member
+             * @type {ClientNoticeDTO[]}
+             */
+            this["notices"] = [];
+        }
+        if (!("issuedAt" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["issuedAt"] = "";
+        }
+        if (!("pollSeconds" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["pollSeconds"] = 0;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["reason"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ClientNoticeFeedDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {ClientNoticeFeedDTO}
+     */
+    static createFrom($$source = {}) {
+        const $$createField0_0 = $$createType1;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("notices" in $$parsedSource) {
+            $$parsedSource["notices"] = $$createField0_0($$parsedSource["notices"]);
+        }
+        return new ClientNoticeFeedDTO(/** @type {Partial<ClientNoticeFeedDTO>} */($$parsedSource));
     }
 }
 
@@ -402,12 +826,43 @@ export class HistoryDTO {
      * @returns {HistoryDTO}
      */
     static createFrom($$source = {}) {
-        const $$createField12_0 = $$createType0;
+        const $$createField12_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("paths" in $$parsedSource) {
             $$parsedSource["paths"] = $$createField12_0($$parsedSource["paths"]);
         }
         return new HistoryDTO(/** @type {Partial<HistoryDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * InstallerBatchDTO 是批量安装包发送的受理结果；实际传输结果通过 transfer 事件推送。
+ */
+export class InstallerBatchDTO {
+    /**
+     * Creates a new InstallerBatchDTO instance.
+     * @param {Partial<InstallerBatchDTO>} [$$source = {}] - The source object to create the InstallerBatchDTO.
+     */
+    constructor($$source = {}) {
+        if (!("queued" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["queued"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new InstallerBatchDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {InstallerBatchDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new InstallerBatchDTO(/** @type {Partial<InstallerBatchDTO>} */($$parsedSource));
     }
 }
 
@@ -554,6 +1009,14 @@ export class LanShareStateDTO {
              */
             this["error"] = undefined;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * ExpiresAt 是令牌过期时间（Unix 秒），0 表示未知。前端可据此提示续期。
+             * @member
+             * @type {number | undefined}
+             */
+            this["expiresAt"] = undefined;
+        }
 
         Object.assign(this, $$source);
     }
@@ -654,6 +1117,55 @@ export class PeerDTO {
              */
             this["os"] = undefined;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * Alias 是本机给这台设备起的别名（按指纹），空表示没起。
+             * @member
+             * @type {string | undefined}
+             */
+            this["alias"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * DisplayName 是界面应显示的名字：有别名用别名，否则用对端自报的 Name。
+             * @member
+             * @type {string | undefined}
+             */
+            this["displayName"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * Activity 是活跃度等级：hot（最近 10 分钟在传/在线）/ warm（今天见过）/ cold（更早）。
+             * @member
+             * @type {string | undefined}
+             */
+            this["activity"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * LastTransfer 是本机与这台设备上次成功传输的 Unix 秒；0 表示还没有记录。
+             * @member
+             * @type {number | undefined}
+             */
+            this["lastTransfer"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * TransferCount 是本机与这台设备累计成功传输的次数。
+             * @member
+             * @type {number | undefined}
+             */
+            this["transferCount"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * ChatPort 是对端聊天监听端口（mDNS TXT chat=）。0 = 对端不支持聊天
+             * （老版本客户端）或聊天服务未就绪。
+             * @member
+             * @type {number | undefined}
+             */
+            this["chatPort"] = undefined;
+        }
 
         Object.assign(this, $$source);
     }
@@ -722,6 +1234,55 @@ export class ProbeDTO {
     static createFrom($$source = {}) {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new ProbeDTO(/** @type {Partial<ProbeDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * ReactEventDTO 是一条消息回应列表变化的载荷（EventChatReact）。
+ */
+export class ReactEventDTO {
+    /**
+     * Creates a new ReactEventDTO instance.
+     * @param {Partial<ReactEventDTO>} [$$source = {}] - The source object to create the ReactEventDTO.
+     */
+    constructor($$source = {}) {
+        if (!("conv" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["conv"] = "";
+        }
+        if (!("msgId" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["msgId"] = "";
+        }
+        if (!("reactions" in $$source)) {
+            /**
+             * @member
+             * @type {chat$0.Reaction[]}
+             */
+            this["reactions"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ReactEventDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {ReactEventDTO}
+     */
+    static createFrom($$source = {}) {
+        const $$createField2_0 = $$createType4;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("reactions" in $$parsedSource) {
+            $$parsedSource["reactions"] = $$createField2_0($$parsedSource["reactions"]);
+        }
+        return new ReactEventDTO(/** @type {Partial<ReactEventDTO>} */($$parsedSource));
     }
 }
 
@@ -808,6 +1369,284 @@ export class ReceiveStateDTO {
 }
 
 /**
+ * RoomDTO 是房间列表 / 会话头的数据。
+ */
+export class RoomDTO {
+    /**
+     * Creates a new RoomDTO instance.
+     * @param {Partial<RoomDTO>} [$$source = {}] - The source object to create the RoomDTO.
+     */
+    constructor($$source = {}) {
+        if (!("id" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["id"] = "";
+        }
+        if (!("name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["name"] = "";
+        }
+        if (!("hostFp" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["hostFp"] = "";
+        }
+        if (!("isHost" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["isHost"] = false;
+        }
+        if (!("members" in $$source)) {
+            /**
+             * @member
+             * @type {RoomMemberDTO[]}
+             */
+            this["members"] = [];
+        }
+        if (!("createdAt" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["createdAt"] = 0;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["lastMsgAt"] = undefined;
+        }
+        if (!("lastSeq" in $$source)) {
+            /**
+             * LastSeq：主机侧 = 已分配的最大序号；成员侧 = 最近收到的序号。
+             * @member
+             * @type {number}
+             */
+            this["lastSeq"] = 0;
+        }
+        if (!("maxSeq" in $$source)) {
+            /**
+             * MaxSeq 是本机历史里的最大 Seq；Gap = LastSeq - MaxSeq，
+             * >0 表示断线期间错过了消息（前端显示「补拉缺失消息」按钮）。
+             * @member
+             * @type {number}
+             */
+            this["maxSeq"] = 0;
+        }
+        if (!("gap" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["gap"] = 0;
+        }
+        if (!("pinned" in $$source)) {
+            /**
+             * Pinned 是本机是否置顶了这个会话（纯本地偏好，列表排序用）。
+             * @member
+             * @type {boolean}
+             */
+            this["pinned"] = false;
+        }
+        if (!("hostOnline" in $$source)) {
+            /**
+             * HostOnline 是成员侧视角：主机在不在线（决定能不能发消息 / 补拉）。
+             * @member
+             * @type {boolean}
+             */
+            this["hostOnline"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["hostAddr"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RoomDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {RoomDTO}
+     */
+    static createFrom($$source = {}) {
+        const $$createField4_0 = $$createType6;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("members" in $$parsedSource) {
+            $$parsedSource["members"] = $$createField4_0($$parsedSource["members"]);
+        }
+        return new RoomDTO(/** @type {Partial<RoomDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * RoomInviteResult 是建房 / 加人的结果：逐成员的投递结论。
+ */
+export class RoomInviteResult {
+    /**
+     * Creates a new RoomInviteResult instance.
+     * @param {Partial<RoomInviteResult>} [$$source = {}] - The source object to create the RoomInviteResult.
+     */
+    constructor($$source = {}) {
+        if (!("room" in $$source)) {
+            /**
+             * @member
+             * @type {RoomDTO}
+             */
+            this["room"] = (new RoomDTO());
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * 成员名 → 失败原因（空 = 全部成功）
+             * @member
+             * @type {{ [_ in string]?: string } | undefined}
+             */
+            this["errors"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RoomInviteResult instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {RoomInviteResult}
+     */
+    static createFrom($$source = {}) {
+        const $$createField0_0 = $$createType7;
+        const $$createField1_0 = $$createType8;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("room" in $$parsedSource) {
+            $$parsedSource["room"] = $$createField0_0($$parsedSource["room"]);
+        }
+        if ("errors" in $$parsedSource) {
+            $$parsedSource["errors"] = $$createField1_0($$parsedSource["errors"]);
+        }
+        return new RoomInviteResult(/** @type {Partial<RoomInviteResult>} */($$parsedSource));
+    }
+}
+
+/**
+ * RoomMemberDTO 是群成员的一行展示数据（在线状态已回填）。
+ */
+export class RoomMemberDTO {
+    /**
+     * Creates a new RoomMemberDTO instance.
+     * @param {Partial<RoomMemberDTO>} [$$source = {}] - The source object to create the RoomMemberDTO.
+     */
+    constructor($$source = {}) {
+        if (!("fp" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["fp"] = "";
+        }
+        if (!("name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["name"] = "";
+        }
+        if (!("online" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["online"] = false;
+        }
+        if (!("self" in $$source)) {
+            /**
+             * 是本机
+             * @member
+             * @type {boolean}
+             */
+            this["self"] = false;
+        }
+        if (!("host" in $$source)) {
+            /**
+             * 是主机
+             * @member
+             * @type {boolean}
+             */
+            this["host"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RoomMemberDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {RoomMemberDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RoomMemberDTO(/** @type {Partial<RoomMemberDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * RoomThreadDTO 是 ChatRoomHistory 的返回：房间元数据 + 消息。
+ */
+export class RoomThreadDTO {
+    /**
+     * Creates a new RoomThreadDTO instance.
+     * @param {Partial<RoomThreadDTO>} [$$source = {}] - The source object to create the RoomThreadDTO.
+     */
+    constructor($$source = {}) {
+        if (!("room" in $$source)) {
+            /**
+             * @member
+             * @type {RoomDTO}
+             */
+            this["room"] = (new RoomDTO());
+        }
+        if (!("messages" in $$source)) {
+            /**
+             * @member
+             * @type {chat$0.Message[]}
+             */
+            this["messages"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RoomThreadDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {RoomThreadDTO}
+     */
+    static createFrom($$source = {}) {
+        const $$createField0_0 = $$createType7;
+        const $$createField1_0 = $$createType10;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("room" in $$parsedSource) {
+            $$parsedSource["room"] = $$createField0_0($$parsedSource["room"]);
+        }
+        if ("messages" in $$parsedSource) {
+            $$parsedSource["messages"] = $$createField1_0($$parsedSource["messages"]);
+        }
+        return new RoomThreadDTO(/** @type {Partial<RoomThreadDTO>} */($$parsedSource));
+    }
+}
+
+/**
  * SettingsDTO 是本地偏好设置。
  */
 export class SettingsDTO {
@@ -869,21 +1708,24 @@ export class SettingsDTO {
              */
             this["conflictPolicy"] = undefined;
         }
-        if (/** @type {any} */(false)) {
+        if (!("minimizeToTray" in $$source)) {
             /**
              * MinimizeToTray 决定关闭窗口是否缩到托盘而非退出。
+             * 不用 omitempty：默认值是 true，用户显式关掉（false）是有效信息。
+             * 省略 false 的话，加载端「键存在才覆盖默认值」的逻辑会把它当
+             * 「老配置没有这个键」，重启后悄悄回退成 true——用户关掉的开关静默打开。
              * @member
-             * @type {boolean | undefined}
+             * @type {boolean}
              */
-            this["minimizeToTray"] = undefined;
+            this["minimizeToTray"] = false;
         }
-        if (/** @type {any} */(false)) {
+        if (!("notifyOnReceive" in $$source)) {
             /**
-             * NotifyOnReceive 决定收到文件时是否弹系统通知。
+             * NotifyOnReceive 决定收到文件时是否弹系统通知。同上，不用 omitempty。
              * @member
-             * @type {boolean | undefined}
+             * @type {boolean}
              */
-            this["notifyOnReceive"] = undefined;
+            this["notifyOnReceive"] = false;
         }
         if (/** @type {any} */(false)) {
             /**
@@ -1021,6 +1863,79 @@ export class SettingsDTO {
              */
             this["autoUpdate"] = undefined;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
+             * 	 * CrashReportEnabled 决定崩溃时是否向**用户自配的服务器**上报一条
+             * 	 * 元数据（版本/系统/panic 值/调用栈）。默认关闭：
+             * 	 * 「纯局域网对传输零可见」是产品承诺，上报必须由用户逐台设备显式打开。
+             * 	 * 绝不包含设备名、对端、文件名（见 internal/crash 的包注释）。
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["crashReportEnabled"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
+             * 	 * PerDeviceDir 为 true 时，按对端设备在收件目录下各建一个子目录。
+             * 	 *
+             * 	 * 收件目录名取对端证书指纹短码（不可伪造、稳定），后接清洗过的自称名，
+             * 	 * 形如 "a1b2-c3d4-e5f6-7890_张三的MacBook"。多人混传时不必在几百个文件里翻。
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["perDeviceDir"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
+             * 	 * DedupOnReceive 为 true 时，文件内容与收件目录里已有文件完全相同（大小+sha256）
+             * 	 * 就不再落第二份，记录指向已有那份。与 ConflictPolicy 独立，默认关闭。
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["dedupOnReceive"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
+             * 	 * OpenFolderOnReceive 为 true 时，一笔接收完成后自动打开收件目录。
+             * 	 *
+             * 	 * 「收完去哪找」是 AirDrop 之后最高频的下一个动作；对大文件，等下载完
+             * 	 * 再手动翻目录不如直接弹出来。默认关：收件目录本来就可能开着一堆窗口。
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["openFolderOnReceive"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
+             * 	 * MaxConcurrentRecv 是同时接收的笔数上限（1-8，默认 1）。
+             * 	 *
+             * 	 * 0.6 的容量 1 是刻意取舍：多笔并发时进度会插来插去。但任务卡模型
+             * 	 * （taskId）已经支持多行，「卡混乱」的前提不再成立。仍默认 1——
+             * 	 * 保守起点，需要的人自己调；改动要求重启接收（端口语义一致）。
+             * @member
+             * @type {number | undefined}
+             */
+            this["maxConcurrentRecv"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
+             * 	 * TransferPassphrase 是可选的传输口令。
+             * 	 *
+             * 	 * 双方设置同一口令后，发送端在 manifest 握手里携带口令派生的 HMAC 证明，
+             * 	 * 接收端核对不上就在开流前拒收——酒店/会议 Wi-Fi 上「不依赖首次信任」
+             * 	 * 的那道闸。存放在 settings.json（0600，与 ServerURL 同级的本机秘密），
+             * 	 * 只在局域网握手时参与计算，永不出网、永不入日志。
+             * @member
+             * @type {string | undefined}
+             */
+            this["transferPassphrase"] = undefined;
+        }
         if (!("onboardingDone" in $$source)) {
             /**
              * *
@@ -1037,6 +1952,18 @@ export class SettingsDTO {
              */
             this["onboardingDone"] = false;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
+             * 	 * AutoRules 是「自动接收规则」。
+             * 	 *
+             * 	 * 默认全关：开了规则就意味着「有些投递不问你了」，
+             * 	 * 这必须由用户显式打开，不能默认生效。
+             * @member
+             * @type {AutoRulesDTO | undefined}
+             */
+            this["autoRules"] = undefined;
+        }
 
         Object.assign(this, $$source);
     }
@@ -1047,8 +1974,172 @@ export class SettingsDTO {
      * @returns {SettingsDTO}
      */
     static createFrom($$source = {}) {
+        const $$createField29_0 = $$createType11;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("autoRules" in $$parsedSource) {
+            $$parsedSource["autoRules"] = $$createField29_0($$parsedSource["autoRules"]);
+        }
         return new SettingsDTO(/** @type {Partial<SettingsDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * ShotDTO 是一次截图的结果：文件 + 像素尺寸。
+ * 
+ * 尺寸必须一起给前端：框选层要把「屏幕上的选框」换算成「图片里的像素」，
+ * 没有原始尺寸就没法换算，只能瞎猜缩放比。
+ */
+export class ShotDTO {
+    /**
+     * Creates a new ShotDTO instance.
+     * @param {Partial<ShotDTO>} [$$source = {}] - The source object to create the ShotDTO.
+     */
+    constructor($$source = {}) {
+        if (!("name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["name"] = "";
+        }
+        if (!("path" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["path"] = "";
+        }
+        if (!("size" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["size"] = 0;
+        }
+        if (!("width" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["width"] = 0;
+        }
+        if (!("height" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["height"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ShotDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {ShotDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ShotDTO(/** @type {Partial<ShotDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * StatsDTO 是近 30 天的聚合结果，供记录页的统计卡片。
+ */
+export class StatsDTO {
+    /**
+     * Creates a new StatsDTO instance.
+     * @param {Partial<StatsDTO>} [$$source = {}] - The source object to create the StatsDTO.
+     */
+    constructor($$source = {}) {
+        if (!("days" in $$source)) {
+            /**
+             * Days 固定 30：窗口写死，避免前端自己再算一遍口径。
+             * @member
+             * @type {number}
+             */
+            this["days"] = 0;
+        }
+        if (!("bytes" in $$source)) {
+            /**
+             * Bytes / Count 只统计成功的传输。
+             * @member
+             * @type {number}
+             */
+            this["bytes"] = 0;
+        }
+        if (!("count" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["count"] = 0;
+        }
+        if (!("sentBytes" in $$source)) {
+            /**
+             * SentBytes / RecvBytes 分方向的字节数，回答「发得多还是收得多」。
+             * @member
+             * @type {number}
+             */
+            this["sentBytes"] = 0;
+        }
+        if (!("recvBytes" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["recvBytes"] = 0;
+        }
+        if (!("failCount" in $$source)) {
+            /**
+             * FailCount 是窗口内的失败笔数，成功率 = Count / (Count + FailCount)。
+             * @member
+             * @type {number}
+             */
+            this["failCount"] = 0;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * TopSend / TopRecv 是最常发给 / 最常收自的对端（次数最多者）。
+             * @member
+             * @type {string | undefined}
+             */
+            this["topSend"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["topRecv"] = undefined;
+        }
+        if (!("perDay" in $$source)) {
+            /**
+             * PerDay 是窗口内逐日的成功字节（从旧到新，30 个元素），
+             * 前端画 sparkline 用；没有记录的天是 0。
+             * @member
+             * @type {number[]}
+             */
+            this["perDay"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new StatsDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {StatsDTO}
+     */
+    static createFrom($$source = {}) {
+        const $$createField8_0 = $$createType12;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("perDay" in $$parsedSource) {
+            $$parsedSource["perDay"] = $$createField8_0($$parsedSource["perDay"]);
+        }
+        return new StatsDTO(/** @type {Partial<StatsDTO>} */($$parsedSource));
     }
 }
 
@@ -1177,11 +2268,22 @@ export class UpdateDTO {
         }
         if (/** @type {any} */(false)) {
             /**
+             * Signature 是服务端对发布元数据的 ed25519 签名（hex，覆盖 sha256，
+             * 见 verifyReleaseSignature）。客户端配置了发布公钥时必须验证通过
+             * 才允许自动替换——没有它，MITM 可以把包和哈希一起换掉。
+             * @member
+             * @type {string | undefined}
+             */
+            this["signature"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
              * *
              * 	 * Reason 说明这次检查为什么没有给出更新：
              * 	 * - ""            正常比对（HasUpdate 有意义）
              * 	 * - "not-configured" 没配服务地址，纯局域网模式，静默跳过
              * 	 * - "offline"       配了但连不上（纯局域网常见），静默跳过
+             * 	 * - "insecure"      配置指向公网明文 http，链路不可信，拒绝拉取
              * @member
              * @type {string | undefined}
              */
@@ -1203,4 +2305,16 @@ export class UpdateDTO {
 }
 
 // Private type creation functions
-const $$createType0 = $Create.Array($Create.Any);
+const $$createType0 = ClientNoticeDTO.createFrom;
+const $$createType1 = $Create.Array($$createType0);
+const $$createType2 = $Create.Array($Create.Any);
+const $$createType3 = chat$0.Reaction.createFrom;
+const $$createType4 = $Create.Array($$createType3);
+const $$createType5 = RoomMemberDTO.createFrom;
+const $$createType6 = $Create.Array($$createType5);
+const $$createType7 = RoomDTO.createFrom;
+const $$createType8 = $Create.Map($Create.Any, $Create.Any);
+const $$createType9 = chat$0.Message.createFrom;
+const $$createType10 = $Create.Array($$createType9);
+const $$createType11 = AutoRulesDTO.createFrom;
+const $$createType12 = $Create.Array($Create.Any);

@@ -80,8 +80,8 @@ export const api = {
   pickFiles:     () => bridge.call('PickFiles'),
   describePaths: (paths) => bridge.call('DescribePaths', paths),
   takeQueuedFiles: () => bridge.call('TakeQueuedFiles'),
-  sendFiles:     (addr, files, fingerprint) => bridge.call('SendFiles', addr, files, fingerprint || ''),
-  sendFilesMany: (addrs, files) => bridge.call('SendFilesMany', addrs, files),
+  sendFiles:     (addr, files, fingerprint, note = '') => bridge.call('SendFiles', addr, files, fingerprint || '', note),
+  sendFilesMany: (addrs, files, note = '') => bridge.call('SendFilesMany', addrs, files, note),
   sendText:      (addr, text, fingerprint) => bridge.call('SendText', addr, text, fingerprint || ''),
   cancelTransfer: () => bridge.call('CancelTransfer'),
   pauseTransfer: (taskId, paused) => bridge.call('PauseTransfer', taskId, !!paused),
@@ -90,9 +90,15 @@ export const api = {
   startReceive:  () => bridge.call('StartReceive'),
   stopReceive:   () => bridge.call('StopReceive'),
   getReceiveState:() => bridge.call('GetReceiveState'),
-  respondIncoming: (id, accept, remember) => bridge.call('RespondIncoming', id, accept, remember),
+  respondIncoming: (id, accept, remember, picked = null) => bridge.call('RespondIncoming', id, accept, remember, picked),
   getSettings:   () => bridge.call('GetSettings'),
   setSettings:   (s) => bridge.call('SetSettings', s),
+  exportSettings: () => bridge.call('ExportSettings'),
+  importSettings: () => bridge.call('ImportSettings'),
+  getAutoDrop: () => bridge.call('GetAutoDrop'),
+  pickAutoDropDir: () => bridge.call('PickAutoDropDir'),
+  startAutoDrop: (folder, addr, fingerprint) => bridge.call('StartAutoDrop', folder, addr, fingerprint),
+  stopAutoDrop: () => bridge.call('StopAutoDrop'),
   pickDestDir:   () => bridge.call('PickDestDir'),
   listInterfaces:() => bridge.call('ListInterfaces'),
   listHistory:   () => bridge.call('ListHistory'),
@@ -121,14 +127,51 @@ export const api = {
   stopLanShare:   () => bridge.call('StopLanShare'),
   getLanShare:    () => bridge.call('GetLanShare'),
   sharePathsToPhone: (paths) => bridge.call('SharePathsToPhone', paths),
+  shareSendText:  (text) => bridge.call('ShareSendText', String(text || '')),
   findInstaller:  () => bridge.call('FindInstaller'),
   sendInstaller:  (addr) => bridge.call('SendInstaller', addr),
+  sendInstallerToAll: () => bridge.call('SendInstallerToAll'),
+  readReceivedAttachment: (path) => bridge.call('ReadReceivedAttachment', path),
   openDownloadPage: () => bridge.call('OpenDownloadPage'),
+  /* 客户端公告：拉取 + 打开公告里的按钮链接 */
+  getClientNotices: () => bridge.call('GetClientNotices'),
+  openNoticeLink: (url) => bridge.call('OpenNoticeLink', String(url || '')),
   /* 新增：剪贴板取回 / 日志文件夹 / 近 30 天统计 / 流式自检 */
   pullClipboardFrom: (addr, fp) => bridge.call('PullClipboardFrom', addr, fp || ''),
   openLogFolder:  () => bridge.call('OpenLogFolder'),
   stats30d:       () => bridge.call('Stats30d'),
   selfCheckAsync: () => bridge.call('SelfCheckAsync'),
+  /* 新增：粘贴截图落盘 */
+  saveImageFile:  (name, b64) => bridge.call('SaveImageFile', name || '', b64 || ''),
+  /* 聊天（一期 · 仅局域网 · 1 对 1） */
+  chatReady:        () => bridge.call('ChatReady'),
+  chatSelfFP:       () => bridge.call('ChatSelfFP'),
+  chatContacts:     () => bridge.call('ChatContacts'),
+  chatAddContact:   (fp, name) => bridge.call('ChatAddContact', fp || '', name || ''),
+  chatRemoveContact:(fp) => bridge.call('ChatRemoveContact', fp || ''),
+  chatRenameContact:(fp, name) => bridge.call('ChatRenameContact', fp || '', name || ''),
+  chatHistory:      (fp, limit) => bridge.call('ChatHistory', fp || '', limit || 200),
+  chatSend:         (fp, addr, kind, text, filePath, replyTo) => bridge.call('ChatSend', fp || '', addr || '', kind || 'text', text || '', filePath || '', replyTo || ''),
+  chatReadAttachment: (path) => bridge.call('ChatReadAttachment', path || ''),
+  chatOpenFile:     (path) => bridge.call('ChatOpenFile', path || ''),
+  chatCaptureScreenshot: (hideSelf) => bridge.call('ChatCaptureScreenshot', !!hideSelf),
+  /* 截图区域框选：读回原图 → 按像素框裁剪 */
+  chatReadShot:       (path) => bridge.call('ChatReadShot', path || ''),
+  chatCropShot:       (path, x, y, w, h) => bridge.call('ChatCropShot', path || '', Math.round(x) || 0, Math.round(y) || 0, Math.round(w) || 0, Math.round(h) || 0),
+  /* 群聊（二期 · 星型房间，主机编序） */
+  chatRooms:        () => bridge.call('ChatRooms'),
+  chatCreateRoom:   (name, fps) => bridge.call('ChatCreateRoom', name || '', fps || []),
+  chatInviteMembers:(roomId, fps) => bridge.call('ChatInviteMembers', roomId || '', fps || []),
+  chatLeaveRoom:    (roomId) => bridge.call('ChatLeaveRoom', roomId || ''),
+  chatRoomHistory:  (roomId, limit) => bridge.call('ChatRoomHistory', roomId || '', limit || 200),
+  chatSendRoom:     (roomId, kind, text, filePath, replyTo) => bridge.call('ChatSendRoom', roomId || '', kind || 'text', text || '', filePath || '', replyTo || ''),
+  chatPullRoom:     (roomId) => bridge.call('ChatPullRoom', roomId || ''),
+  chatSearch:       (query, conv, fromTS, toTS) => bridge.call('ChatSearch', query || '', conv || '', fromTS || 0, toTS || 0),
+  chatExport:       (conv, format) => bridge.call('ChatExport', conv || '', format || 'md'),
+  chatTogglePin:    (conv, pinned) => bridge.call('ChatTogglePin', conv || '', !!pinned),
+  chatReact:        (conv, msgId, emoji, on) => bridge.call('ChatReact', conv || '', msgId || '', emoji || '', !!on),
+  /* 大文件卡片（四期）：点「下载」按消息 ID 拉取文件本体 */
+  chatPullFile:     (conv, msgId) => bridge.call('ChatPullFile', conv || '', msgId || ''),
 };
 
 // ─── 事件订阅 ───
@@ -143,12 +186,21 @@ export const events = {
   onToast:          (h) => bridge.on('app:toast', h),
   onRecordsChanged: (h) => bridge.on('records:changed', h),
   onUpdateFound:    (h) => bridge.on('app:update-found', h),
+  onNotice:         (h) => bridge.on('app:notice', h),
+  onNoticeOpen:     (h) => bridge.on('app:notice-open', h),
   onIncoming:       (h) => bridge.on('transfer:incoming', h),
   onIncomingCanceled:(h)=> bridge.on('transfer:incoming-canceled', h),
   onOpenFiles:      (h) => bridge.on('app:open-files', h),
   /* 流式自检：逐项推送 + 完成快照 */
   onSelfCheck:      (h) => bridge.on('app:selfcheck', h),
   onSelfCheckDone:  (h) => bridge.on('app:selfcheck-done', h),
+  /* 聊天：每条消息定稿推送 + 联系人快照推送 */
+  onChatMessage:    (h) => bridge.on('chat:message', h),
+  onChatContacts:   (h) => bridge.on('chat:contacts', h),
+  /* 群聊：房间快照推送（建房 / 被拉群 / 名册同步 / 解散） */
+  onChatRooms:      (h) => bridge.on('chat:rooms', h),
+  onChatProgress:   (h) => bridge.on('chat:progress', h),
+  onChatReact:      (h) => bridge.on('chat:react', h),
 };
 
 // ─── 原生文件拖放 ───
@@ -173,7 +225,7 @@ export function onFileDrop(handler) {
 
 // ─── 浏览器预览 mock ───
 const mockPeers = [
-  { id: '192.168.1.108:45888', name: '会议室 · 投影 PC', displayName: '会议室 · 投影 PC', addr: '192.168.1.108:45888', version: '0.3.0', compatible: true, activity: 'hot', transferCount: 12, fingerprint: 'aabbccddaabbccdd' },
+  { id: '192.168.1.108:45888', name: '会议室 · 投影 PC', displayName: '会议室 · 投影 PC', addr: '192.168.1.108:45888', version: '0.3.0', compatible: true, activity: 'hot', transferCount: 12, trusted: true, fingerprint: 'aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdd' },
   { id: '192.168.1.117:45901', name: '前台的小米笔记本', displayName: '前台的小米笔记本', addr: '192.168.1.117:45901', version: '0.3.0', compatible: true, activity: 'warm', transferCount: 3, fingerprint: '1122334411223344' },
   { id: '192.168.1.20:45890',  name: 'NAS 存储柜', displayName: 'NAS 存储柜', addr: '192.168.1.20:45890', version: '0.2.0', compatible: false, activity: 'cold', transferCount: 0, fingerprint: 'ffeeddccffeeddcc' },
 ];
@@ -200,15 +252,52 @@ const mockInterfaces = [
 ];
 const MOCK_HISTORY_KEY = 'yankdrop.preview.history';
 function loadMockHistory() {
-  try { const raw = localStorage.getItem(MOCK_HISTORY_KEY); return raw ? JSON.parse(raw) : []; }
-  catch { return []; }
+  try { const raw = localStorage.getItem(MOCK_HISTORY_KEY); return raw ? JSON.parse(raw) : null; }
+  catch { return null; }
 }
 let mockHistory = loadMockHistory();
+if (!Array.isArray(mockHistory)) {
+  mockHistory = [{
+    id: 'preview-received-image', time: Math.floor(Date.now() / 1000), direction: 'recv',
+    peer: '会议室 · 投影 PC', fileName: '收件预览示例.png', fileCount: 1, totalBytes: 68,
+    dest: '/preview/received/收件预览示例.png', paths: ['/preview/received/收件预览示例.png'],
+    durationMs: 1, verified: true, ok: true,
+  }];
+  try { localStorage.setItem(MOCK_HISTORY_KEY, JSON.stringify(mockHistory)); } catch { /* 隐私模式忽略 */ }
+}
 let mockReceiveState = { active: false };
 let mockBookmarks = [
   { addr: '192.168.1.42:45888', name: '会议室 · 投影 PC', fingerprint: '', lastUsed: Math.floor(Date.now()/1000) - 3600, pinned: true },
 ];
 let mockShare = { active: false };
+let mockAutoDrop = { active: false };
+let mockSettingsBackup = null;
+let mockRooms = [
+  // 预览用的群聊：故意留一个 gap，好让「补拉缺失消息」提示条在预览里也能被验收。
+  // 真实客户端的 gap 来自「主机名册序号 > 本机最大序号」，预览里没有真实房间，
+  // 补一个才能看到这条提示条长什么样、能不能关掉。
+  {
+    id: 'previewroom01', name: '产品讨论组', hostFp: 'aabbccddaabbccdd', isHost: true,
+    members: [{ fp: 'aabbccddaabbccdd', name: '会议室 · 投影 PC', online: true, self: true, host: true }],
+    createdAt: Date.now() - 86400000, lastMsgAt: Date.now() - 300000,
+    lastSeq: 12, maxSeq: 9, gap: 3,
+  },
+];
+let mockRoomSeq = {};
+/* 聊天预览数据（内存态，刷新即丢） */
+let mockChat = [
+  { fp: 'aabbccddaabbccdd', name: '会议室 · 投影 PC', addedAt: Math.floor(Date.now()/1000), lastMsgAt: Math.floor(Date.now()/1000) - 600 },
+];
+let mockChatMsgs = {};
+function mockChatContacts() {
+  return mockChat.map((c, i) => ({
+    ...c,
+    online: i === 0,
+    addr: i === 0 ? '192.168.1.108:45888' : '',
+    chatPort: i === 0 ? 46001 : 0,
+    compatible: true,
+  }));
+}
 function persistMockHistory() {
   try { localStorage.setItem(MOCK_HISTORY_KEY, JSON.stringify(mockHistory)); } catch { /* 隐私模式忽略 */ }
 }
@@ -222,6 +311,29 @@ const mock = {
       case 'StopDiscovery':  return Promise.resolve();
       case 'GetSettings':    return Promise.resolve(mockSettings);
       case 'SetSettings':    Object.assign(mockSettings, args[0]); persistMockSettings(); return Promise.resolve();
+      case 'ExportSettings': {
+        mockSettingsBackup = JSON.parse(JSON.stringify(mockSettings));
+        delete mockSettingsBackup.transferPassphrase;
+        try { const url = new URL(mockSettingsBackup.serverUrl); url.username = ''; url.password = ''; mockSettingsBackup.serverUrl = url.href; } catch { /* 可为空 */ }
+        return Promise.resolve('/preview/yankdrop-settings.json');
+      }
+      case 'ImportSettings': {
+        if (!mockSettingsBackup) return Promise.reject(new Error('预览模式请先导出一份设置'));
+        Object.assign(mockSettings, JSON.parse(JSON.stringify(mockSettingsBackup)));
+        persistMockSettings();
+        return Promise.resolve();
+      }
+      case 'GetAutoDrop': return Promise.resolve({ ...mockAutoDrop });
+      case 'PickAutoDropDir': return Promise.resolve('/preview/auto-send');
+      case 'StartAutoDrop': {
+        if (mockAutoDrop.active) return Promise.reject(new Error('自动投递已在运行'));
+        if (!args[0] || !mockPeers.some(p => p.addr === args[1] && p.fingerprint === args[2] && p.trusted)) {
+          return Promise.reject(new Error('请选择目录和在线受信任设备'));
+        }
+        mockAutoDrop = { active: true, folder: args[0], addr: args[1], fingerprint: args[2] };
+        return Promise.resolve();
+      }
+      case 'StopAutoDrop': mockAutoDrop = { active: false }; return Promise.resolve();
       case 'SetDeviceAlias': {
         const fp = String(args[0] || '').toLowerCase();
         const nm = String(args[1] || '');
@@ -240,7 +352,60 @@ const mock = {
         if (!mockSettings.serverUrl) return Promise.resolve({ currentVersion:'0.4.0', latestVersion:'0.4.0', hasUpdate:false, reason:'not-configured' });
         return Promise.resolve({ currentVersion:'0.4.0', latestVersion:'0.5.0', hasUpdate:true, downloadUrl:(mockSettings.serverUrl+'/download.zip'), downloadPageUrl:(mockSettings.serverUrl+'/download'), notes:'示例：修复了局域网发现的稳定性问题。', releasedAt:new Date().toISOString(), sha256:'demo-sha256' });
       }
+      // 客户端公告：预览模式给一条示例，方便在浏览器里验收公告条样式
+      case 'GetClientNotices': {
+        if (!mockSettings.serverUrl) {
+          return Promise.resolve({ notices: [], issuedAt:new Date().toISOString(), pollSeconds:1800, reason:'not-configured' });
+        }
+        return Promise.resolve({
+          notices: [{
+            id: 'demo-notice', level:'warning', display:'bar',
+            title:'示例公告：周五 22:00 服务端升级',
+            body:'升级期间服务器中转不可用，局域网直传不受影响。\n预计 20 分钟。',
+            actionLabel:'查看状态页', actionUrl: mockSettings.serverUrl + '/status',
+            publishedAt:new Date().toISOString(), expiresAt:null, updatedAt:new Date().toISOString(),
+          }],
+          issuedAt:new Date().toISOString(), pollSeconds:1800,
+        });
+      }
+      case 'OpenNoticeLink': {
+        fire('app:toast', '已在浏览器打开：' + String(args[0] || ''));
+        return Promise.resolve();
+      }
       case 'FindInstaller':  return Promise.resolve({ name:'YankDrop-Windows-x64-v0.5.0.zip', path:'/tmp/YankDrop-Windows-x64-v0.5.0.zip', size: 7_820_000 });
+      case 'SendInstallerToAll': {
+        const targets = mockPeers.filter(p => p.compatible === false || p.version !== '0.6.0');
+        return this.call('SendFilesMany', targets.map(p => p.addr), [
+          { name: 'YankDrop-Windows-x64-v0.6.0.zip', path: '/preview/YankDrop-Windows-x64-v0.6.0.zip', size: 7_820_000 },
+        ]).then(() => ({ queued: targets.length }));
+      }
+      case 'ReadReceivedAttachment': {
+        const authorized = mockHistory.some(r => r.ok && r.direction === 'recv'
+          && (r.dest === args[0] || (r.paths || []).includes(args[0])
+            || (r.files || []).some(f => f.path === args[0] || f.dest === args[0])));
+        if (!authorized || !/\.(png|jpe?g|gif|webp|pdf)$/i.test(args[0] || '')) {
+          return Promise.reject(new Error('只能预览成功收件记录中的图片或 PDF'));
+        }
+        if (/\.pdf$/i.test(args[0])) {
+          const stream = 'BT /F1 24 Tf 40 140 Td (YankDrop Preview) Tj ET';
+          const objects = [
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 240] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+            `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+          ];
+          let pdf = '%PDF-1.4\n';
+          const offsets = [0];
+          objects.forEach((o, i) => { offsets.push(pdf.length); pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+          const xref = pdf.length;
+          pdf += `xref\n0 ${offsets.length}\n0000000000 65535 f \n`;
+          pdf += offsets.slice(1).map(n => `${String(n).padStart(10, '0')} 00000 n \n`).join('');
+          pdf += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+          return Promise.resolve({ mime: 'application/pdf', b64: btoa(pdf) });
+        }
+        return this.call('ChatReadAttachment');
+      }
       case 'SendInstaller': {
         fire('app:toast', '正在把安装包发给对方：YankDrop-Windows-x64-v0.5.0.zip');
         let p = 0;
@@ -296,7 +461,7 @@ const mock = {
       }
       case 'RespondIncoming': return Promise.resolve();
       case 'ListTrusted':    return Promise.resolve([
-        { fingerprint: 'a1b2c3d4e5f60718', shortCode: 'a1b2-c3d4-e5f6-0718', name: '会议室 · 投影 PC', addedAt: Math.floor(Date.now() / 1000) - 86400 },
+        { fingerprint: 'aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdd', shortCode: 'aabb-ccdd-aabb-ccdd', name: '会议室 · 投影 PC', addedAt: Math.floor(Date.now() / 1000) - 86400 },
       ]);
       case 'ForgetTrusted':  return Promise.resolve();
       case 'RevealPath':     fire('app:toast', '预览模式：已在文件管理器中定位（模拟）'); return Promise.resolve();
@@ -322,6 +487,7 @@ const mock = {
       case 'StopLanShare':  mockShare = { active: false }; return Promise.resolve();
       case 'GetLanShare':   return Promise.resolve(mockShare);
       case 'SharePathsToPhone': return Promise.resolve((args[0] || []).length);
+      case 'ShareSendText': fire('app:toast', '预览模式：文字已推送到手机页面（模拟）'); return Promise.resolve();
       case 'AddFirewallRule': return Promise.resolve();
       case 'PauseTransfer': return Promise.resolve();
       case 'RotateShareToken':
@@ -339,6 +505,111 @@ const mock = {
       case 'DownloadUpdate': return Promise.reject(new Error('yd:update-failed|preview mode'));
       // 新增能力：预览模式给可交互的假实现，方便验收 UI。
       case 'PullClipboardFrom': fire('app:toast', '预览模式：已取回对方剪贴板（模拟）'); return Promise.resolve();
+      case 'SaveImageFile': return Promise.resolve({ name: '截图.png', path: '/tmp/截图.png', size: 1024 * 512 });
+      /* ── 聊天预览（浏览器里验收 UI 用）── */
+      case 'ChatReady': return Promise.resolve(true);
+      case 'ChatContacts': return Promise.resolve(mockChatContacts());
+      case 'ChatAddContact': {
+        const fp = String(args[0] || '');
+        if (fp && !mockChat.some(c => c.fp === fp)) {
+          mockChat.push({ fp, name: args[1] || '新朋友', addedAt: Math.floor(Date.now()/1000), lastMsgAt: 0 });
+        }
+        return Promise.resolve({ fp, name: args[1] || '新朋友', addedAt: Math.floor(Date.now()/1000), online: true, chatPort: 46001, compatible: true });
+      }
+      case 'ChatRemoveContact': mockChat = mockChat.filter(c => c.fp !== args[0]); return Promise.resolve(true);
+      case 'ChatRenameContact': {
+        const c = mockChat.find(c => c.fp === args[0]);
+        if (c) c.name = args[1] || c.name;
+        return Promise.resolve(c || null);
+      }
+      case 'ChatHistory': return Promise.resolve((mockChatMsgs[args[0]] || []).slice(-(args[1] || 200)));
+      case 'ChatRooms': return Promise.resolve(mockRooms.slice());
+      case 'ChatCreateRoom': {
+        const room = { id: 'room' + Date.now(), name: args[0] || '群聊', hostFp: mockChat[0]?.fp || '', isHost: true,
+          members: (mockChat.slice(0, (args[1] || []).length + 1)).map(c => ({ fp: c.fp, name: c.name, online: true, self: c === mockChat[0], host: c === mockChat[0] })),
+          createdAt: Date.now(), lastSeq: 0, maxSeq: 0, gap: 0 };
+        mockRooms.push(room);
+        setTimeout(() => fire('chat:rooms', mockRooms.slice()), 0);
+        return Promise.resolve({ room, errors: null });
+      }
+      case 'ChatInviteMembers': return Promise.resolve({ room: mockRooms.find(r => r.id === args[0]) || mockRooms[0], errors: null });
+      case 'ChatLeaveRoom': {
+        mockRooms = mockRooms.filter(r => r.id !== args[0]);
+        setTimeout(() => fire('chat:rooms', mockRooms.slice()), 0);
+        return Promise.resolve(true);
+      }
+      case 'ChatRoomHistory': return Promise.resolve({ room: mockRooms.find(r => r.id === args[0]) || mockRooms[0], messages: mockChatMsgs[args[0]] || [] });
+      case 'ChatSendRoom': {
+        const [roomId, kind, text] = args;
+        const msg = {
+          id: 'm' + Date.now(), dir: 'out', kind: kind || 'text',
+          name: kind !== 'text' ? '附件.png' : '', size: kind !== 'text' ? 123456 : 0,
+          text: text || '', path: kind !== 'text' ? '/tmp/附件.png' : '',
+          room: roomId, seq: (mockRoomSeq[roomId] = (mockRoomSeq[roomId] || 0) + 1),
+          actor: '我', actorFp: '', ts: Date.now(), state: 'ok',
+        };
+        mockChatMsgs[roomId] = mockChatMsgs[roomId] || [];
+        mockChatMsgs[roomId].push(msg);
+        setTimeout(() => fire('chat:message', { ...msg, ts: Date.now() }), 0);
+        setTimeout(() => fire('chat:message', { id: 'r' + Date.now(), dir: 'in', kind: 'text', text: '（群成员模拟回复）', room: roomId, seq: (mockRoomSeq[roomId] = (mockRoomSeq[roomId] || 0) + 1), actor: '同事乙', actorFp: 'x', ts: Date.now(), state: 'ok' }), 800);
+        return Promise.resolve(msg);
+      }
+      case 'ChatPullRoom': return Promise.resolve(0);
+      case 'ChatSearch': {
+        const q = String(args[0] || '').toLowerCase();
+        const all = Object.entries(mockChatMsgs).flatMap(([conv, list]) => list.filter(m => String(m.text || m.name || '').toLowerCase().includes(q)));
+        return Promise.resolve(all.slice(0, 50));
+      }
+      case 'ChatExport': fire('app:toast', '预览模式：聊天记录将导出为 ' + (args[1] || 'md').toUpperCase()); return Promise.resolve('/tmp/chat-export.' + (args[1] || 'md'));
+      case 'ChatTogglePin': fire('app:toast', '预览模式：' + (args[1] ? '已置顶' : '已取消置顶')); return Promise.resolve(!!args[1]);
+      case 'ChatReact': {
+        const [conv, msgId, emoji] = args;
+        setTimeout(() => fire('chat:react', { conv, msgId, reactions: [{ emoji: emoji || '👍', actorFp: 'x', actor: '我', ts: Date.now() }] }), 0);
+        return Promise.resolve({ conv, msgId, reactions: [{ emoji: emoji || '👍', actorFp: 'x', actor: '我', ts: Date.now() }] });
+      }
+      case 'ChatSend': {
+        const [fp, , kind, text] = args;
+        const msg = {
+          id: 'm' + Date.now(), dir: 'out', kind: kind || 'text',
+          name: kind !== 'text' ? '附件.png' : '', size: kind !== 'text' ? 123456 : 0,
+          text: text || '', path: kind !== 'text' ? '/tmp/附件.png' : '',
+          peerFp: fp, peerName: mockChat.find(c => c.fp === fp)?.name || '', ts: Date.now(),
+        };
+        mockChatMsgs[fp] = mockChatMsgs[fp] || [];
+        mockChatMsgs[fp].push(msg);
+        setTimeout(() => fire('chat:message', { ...msg, ts: Date.now() }), 0);
+        // 模拟对方回一条
+        if (kind === 'text') setTimeout(() => fire('chat:message', { id: 'r'+Date.now(), dir: 'in', kind: 'text', text: '收到！这是预览模式的模拟回复。', peerFp: fp, peerName: '对方', ts: Date.now() }), 800);
+        return Promise.resolve({ ...msg, state: 'ok' });
+      }
+      case 'ChatReadAttachment': return Promise.resolve({ mime: 'image/png', b64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' });
+      case 'ChatOpenFile': fire('app:toast', '预览模式：将打开附件'); return Promise.resolve();
+      case 'ChatPullFile': {
+        // 模拟大文件下载：进度条走完 → 推「已落盘」的消息定稿。
+        const [conv, msgId] = args;
+        const total = 80 * 1024 * 1024;
+        let sent = 0;
+        const timer = setInterval(() => {
+          sent = Math.min(sent + 8 * 1024 * 1024, total);
+          fire('chat:progress', { id: msgId, conv, sent, total });
+          if (sent >= total) clearInterval(timer);
+        }, 120);
+        setTimeout(() => fire('chat:message', { id: msgId, dir: 'in', kind: 'bigfile', name: '演示视频.mp4', size: total, path: '/tmp/演示视频.mp4', peerFp: conv, peerName: '对方', ts: Date.now() }), 1300);
+        return new Promise((res) => setTimeout(() => res('/tmp/演示视频.mp4'), 1400));
+      }
+      case 'ChatCaptureScreenshot': return Promise.resolve({ name: '截图.png', path: '/tmp/截图.png', size: 234567, width: 1920, height: 1080 });
+      case 'ChatReadShot': {
+        // 预览模式没有真实抓图，铺一张占位图给框选层用。
+        const c = document.createElement('canvas');
+        c.width = 1920; c.height = 1080;
+        const g = c.getContext('2d');
+        g.fillStyle = '#243040'; g.fillRect(0, 0, 1920, 1080);
+        g.fillStyle = '#5b8ca8'; g.fillRect(180, 160, 900, 520);
+        g.fillStyle = '#c9d6e2'; g.font = '48px sans-serif';
+        g.fillText('预览模式截图占位图', 180, 780);
+        return Promise.resolve({ mime: 'image/png', b64: c.toDataURL('image/png').split(',')[1] });
+      }
+      case 'ChatCropShot': return Promise.resolve({ name: '截图 裁剪.png', path: '/tmp/截图 裁剪.png', size: 120000, width: Math.round(args[3]) || 1920, height: Math.round(args[4]) || 1080 });
       case 'OpenLogFolder': fire('app:toast', '预览模式：将打开日志文件夹'); return Promise.resolve();
       case 'Stats30d': {
         const day = 86400, now = Math.floor(Date.now() / 1000);

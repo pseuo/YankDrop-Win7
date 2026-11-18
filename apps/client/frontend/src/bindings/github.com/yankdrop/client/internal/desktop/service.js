@@ -13,6 +13,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as chat$0 from "../chat/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
 /**
@@ -30,11 +34,20 @@ export function AddFirewallRule() {
  * *
  *  * ApplyUpdate 把下载好的 zip 换成当前可执行文件，并重启。
  *  *
+ *  * 安全前提（fail closed，任一不满足就拒绝替换）：
+ *  *  - zip 的 sha256 必须与发布元数据一致。校验依据优先用 DownloadUpdate
+ *  *    缓存在 zip 旁边的 sidecar（离线也能装）；没有 sidecar（比如前端
+ *  *    直接塞进来一个来历不明的路径）就在线重拉元数据比对。
+ *  *  - 配置了发布公钥（YANKDROP_UPDATE_PUBKEY）时，还必须通过 ed25519
+ *  *    签名验证。没有这一层，攻击链是「MITM 同时替换包和哈希」——
+ *  *    sha256 只能证明「你下到的就是元数据描述的那个」，证明不了元数据
+ *  *    本身没被换。
+ *  *
  *  * 步骤（Windows 上运行的 exe 不能被写入，但可以被改名）：
  *  *  1. 从 zip 里取出与当前程序同名的那个文件，写到 exe 旁边的 .new；
  *  *  2. exe → exe.old；
  *  *  3. .new → exe；
- *  *  4. 启动新进程，然后退出当前进程。
+ *  *  4. 启动新进程（带升级等待标记），然后退出当前进程。
  *  *
  *  * 任一步失败都把 .old 改回来。整个过程不碰用户数据（settings/history）。
  * @param {string} zipPath
@@ -64,17 +77,347 @@ export function CancelTransfer() {
 }
 
 /**
+ * ChatAddContact 把一台**已发现**的设备加为好友。
+ * 指纹必填：没有指纹的「好友」既无法验证也无法回信，等于一个错误。
+ * name 为空时用设备当前显示名。
+ * @param {string} fp
+ * @param {string} name
+ * @returns {$CancellablePromise<$models.ChatContactDTO | null>}
+ */
+export function ChatAddContact(fp, name) {
+    return $Call.ByID(3258647271, fp, name).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType1($result);
+    }));
+}
+
+/**
+ * ChatCaptureScreenshot 抓取全部显示器的拼接画面，存为聊天附件并返回信息。
+ * 多显示器时按系统排列横向拼接——聊天场景几乎总是单屏，多屏只是不丢内容。
+ * 
+ * hideSelf 为真时先隐藏本窗口再抓：不藏的话截图正中就是聊天窗口自己，
+ * 用户想截的是「别处」，自己杵在画面里既挡内容又难看。
+ * @param {boolean} hideSelf
+ * @returns {$CancellablePromise<$models.ShotDTO | null>}
+ */
+export function ChatCaptureScreenshot(hideSelf) {
+    return $Call.ByID(855396844, hideSelf).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType3($result);
+    }));
+}
+
+/**
+ * ChatContacts 返回好友列表（已合并在线状态）。
+ * @returns {$CancellablePromise<$models.ChatContactDTO[]>}
+ */
+export function ChatContacts() {
+    return $Call.ByID(3532592563).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType4($result);
+    }));
+}
+
+/**
+ * ChatCreateRoom 发起群聊：本机当主机，拉在线的好友进群。
+ * 每个成员单独投递 invite（一发一连）；失败的成员进 Errors，
+ * 不阻塞其他人入群 —— 之后可以再用 ChatInviteMembers 补拉。
+ * @param {string} name
+ * @param {string[]} memberFPs
+ * @returns {$CancellablePromise<$models.RoomInviteResult | null>}
+ */
+export function ChatCreateRoom(name, memberFPs) {
+    return $Call.ByID(1848209989, name, memberFPs).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType6($result);
+    }));
+}
+
+/**
+ * ChatCropShot 按像素框裁剪一张截图（区域框选的最后一步）。
+ * 
+ * 坐标是**图片像素**，由前端在框选层里换算好传进来；
+ * 这里只负责裁，不做任何屏幕坐标的推算——那正是要避开的地方。
+ * @param {string} path
+ * @param {number} x
+ * @param {number} y
+ * @param {number} w
+ * @param {number} h
+ * @returns {$CancellablePromise<$models.ShotDTO | null>}
+ */
+export function ChatCropShot(path, x, y, w, h) {
+    return $Call.ByID(517489364, path, x, y, w, h).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType3($result);
+    }));
+}
+
+/**
+ * ChatExport 把一个会话导出为 Markdown 或 HTML 存档。
+ * conv 是指纹或房间 ID；format 是 "md" 或 "html"。
+ * 返回写入的文件路径（用户在原生保存对话框里选的）。
+ * @param {string} conv
+ * @param {string} format
+ * @returns {$CancellablePromise<string>}
+ */
+export function ChatExport(conv, format) {
+    return $Call.ByID(3855667000, conv, format);
+}
+
+/**
+ * ChatHistory 返回与某好友的会话记录（最多 limit 条，时间正序）。
+ * @param {string} fp
+ * @param {number} limit
+ * @returns {$CancellablePromise<chat$0.Message[]>}
+ */
+export function ChatHistory(fp, limit) {
+    return $Call.ByID(1221512330, fp, limit).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType8($result);
+    }));
+}
+
+/**
+ * ChatInviteMembers 向已有群加人（主机操作）：更新名册后，
+ * 给**所有**成员重发 invite —— invite 兼名册同步，老人也能看到新人。
+ * @param {string} roomID
+ * @param {string[]} memberFPs
+ * @returns {$CancellablePromise<$models.RoomInviteResult | null>}
+ */
+export function ChatInviteMembers(roomID, memberFPs) {
+    return $Call.ByID(3233617054, roomID, memberFPs).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType6($result);
+    }));
+}
+
+/**
+ * ChatLeaveRoom 退出 / 解散群聊：
+ *   - 成员退出：先给主机发 gleave（主机同步名册），再删本机房间记录；
+ *   - 主机解散：给所有在线成员发 gbye，再删本机房间记录。
+ * 
+ * 会话历史与附件都保留（聊天记录是留档，退群不抹历史）。
+ * @param {string} roomID
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function ChatLeaveRoom(roomID) {
+    return $Call.ByID(777804718, roomID);
+}
+
+/**
+ * ChatOpenFile 用系统默认程序打开一个聊天附件（图片查看器等）。
+ * @param {string} path
+ * @returns {$CancellablePromise<void>}
+ */
+export function ChatOpenFile(path) {
+    return $Call.ByID(4088285476, path);
+}
+
+/**
+ * ChatPullFile 拉取一张收到的大文件卡片指向的文件（接收方点「下载」时调用）。
+ * conv 是会话键（1 对 1 指纹或群房间 ID），msgID 是卡片消息的 ID。
+ * 
+ * 流程：定位卡片 → 找到来源（1 对 1 = 对端；群 = 卡片作者 ActorFP）→
+ * fget 拉取流式落盘（进度推 chat:progress 事件）→ 原地补写消息路径并推事件。
+ * 已经有文件（重复点击 / 发送方本人）时直接返回现有路径，幂等。
+ * @param {string} conv
+ * @param {string} msgID
+ * @returns {$CancellablePromise<string>}
+ */
+export function ChatPullFile(conv, msgID) {
+    return $Call.ByID(4065058903, conv, msgID);
+}
+
+/**
+ * ChatPullRoom 成员向主机补拉缺失消息（Seq > 本机最大 Seq 的部分）。
+ * 返回补到的条数。主机不在线时报错，前端保持按钮可重试。
+ * @param {string} roomID
+ * @returns {$CancellablePromise<number>}
+ */
+export function ChatPullRoom(roomID) {
+    return $Call.ByID(1136779278, roomID);
+}
+
+/**
+ * ChatReact 给一条消息加 / 撤一个表情回应。
+ * conv 是会话键（指纹或房间 ID）。
+ *   - 1 对 1：本机落库 + 直接把 react 帧发给对端；
+ *   - 群聊：本机落库；主机验身份后转发给其他成员，成员发给主机转交。
+ * 
+ * 对端不在线时回应只落本机——回应是锦上添花，不值得为它标红。
+ * @param {string} conv
+ * @param {string} msgID
+ * @param {string} emoji
+ * @param {boolean} on
+ * @returns {$CancellablePromise<$models.ReactEventDTO | null>}
+ */
+export function ChatReact(conv, msgID, emoji, on) {
+    return $Call.ByID(362743541, conv, msgID, emoji, on).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType10($result);
+    }));
+}
+
+/**
+ * ChatReadAttachment 把一个聊天附件读成 base64（图片消息的缩略图渲染用）。
+ * 
+ * 为什么不直接 <img src="file://…">：WebView2 里页面跑在 http://wails.localhost
+ * 这个源上，file:// 的子资源会被拦，图片永远裂开。数据 URL 一次读全。
+ * 上下限与发送对齐：超过 20 MB 的附件不做缩略图（界面点「打开」看原件）。
+ * @param {string} path
+ * @returns {$CancellablePromise<$models.AttachmentDataDTO | null>}
+ */
+export function ChatReadAttachment(path) {
+    return $Call.ByID(3484355071, path).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType12($result);
+    }));
+}
+
+/**
+ * ChatReadShot 读一张截图（前端在框选层里要把它显示出来）。
+ * 
+ * 和 ChatReadAttachment 一样走 base64：WebView2 跑在 http://wails.localhost 上，
+ * file:// 的子资源会被浏览器拦掉，图片永远裂开。
+ * @param {string} path
+ * @returns {$CancellablePromise<$models.AttachmentDataDTO | null>}
+ */
+export function ChatReadShot(path) {
+    return $Call.ByID(1114418250, path).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType12($result);
+    }));
+}
+
+/**
+ * ChatReady 报告聊天能力是否可用（服务已监听）。前端用它决定页面提示。
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function ChatReady() {
+    return $Call.ByID(413915041);
+}
+
+/**
+ * ChatRemoveContact 删除好友。会话历史保留。
+ * @param {string} fp
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function ChatRemoveContact(fp) {
+    return $Call.ByID(3625549710, fp);
+}
+
+/**
+ * ChatRenameContact 给好友改备注名。手动改过的名字不会被设备改名同步覆盖。
+ * @param {string} fp
+ * @param {string} name
+ * @returns {$CancellablePromise<$models.ChatContactDTO | null>}
+ */
+export function ChatRenameContact(fp, name) {
+    return $Call.ByID(2924178712, fp, name).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType1($result);
+    }));
+}
+
+/**
+ * ChatRoomHistory 返回房间会话（房间元数据 + 消息，时间正序）。
+ * @param {string} roomID
+ * @param {number} limit
+ * @returns {$CancellablePromise<$models.RoomThreadDTO | null>}
+ */
+export function ChatRoomHistory(roomID, limit) {
+    return $Call.ByID(285425355, roomID, limit).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType14($result);
+    }));
+}
+
+/**
+ * ChatRooms 返回房间列表。
+ * @returns {$CancellablePromise<$models.RoomDTO[]>}
+ */
+export function ChatRooms() {
+    return $Call.ByID(1323640286).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType16($result);
+    }));
+}
+
+/**
+ * ChatSearch 跨会话搜索消息。conv 为空搜全部会话，否则限定单个会话
+ * （指纹或房间 ID）。fromTS / toTS 是毫秒时间窗（0 = 不限）。
+ * @param {string} query
+ * @param {string} conv
+ * @param {number} fromTS
+ * @param {number} toTS
+ * @returns {$CancellablePromise<chat$0.Message[]>}
+ */
+export function ChatSearch(query, conv, fromTS, toTS) {
+    return $Call.ByID(2960044914, query, conv, fromTS, toTS).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType8($result);
+    }));
+}
+
+/**
+ * ChatSelfFP 返回本机的聊天身份（证书指纹，小写 hex）。
+ * 前端用它判断「这个回应是不是我点的」（回应条上本机的那份可点击撤回）。
+ * @returns {$CancellablePromise<string>}
+ */
+export function ChatSelfFP() {
+    return $Call.ByID(3667398682);
+}
+
+/**
+ * ChatSend 发一条消息（文本 / 图片 / 文件），replyTo 非空时为引用回复。
+ * 
+ * 同步语义：等待对端 ack 才返回定稿消息（ok / failed + 原因）。
+ * 同一时刻只放行一条（sendMu 串行化）：并发发送会让「发出顺序」
+ * 与「对端到达顺序」错位，聊天里乱序比慢半秒刺眼得多。
+ * @param {string} fp
+ * @param {string} addr
+ * @param {string} kind
+ * @param {string} text
+ * @param {string} filePath
+ * @param {string} replyTo
+ * @returns {$CancellablePromise<chat$0.Message | null>}
+ */
+export function ChatSend(fp, addr, kind, text, filePath, replyTo) {
+    return $Call.ByID(3809758168, fp, addr, kind, text, filePath, replyTo).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType17($result);
+    }));
+}
+
+/**
+ * ChatSendRoom 在群里发一条消息（文本 / 图片 / 文件），replyTo 非空时为引用回复。
+ *   - 主机：直接编序、落库、扇出，返回已定稿消息；
+ *   - 成员：发 gmsg 给主机，ack 带回主机分配的 Seq，落库后返回。
+ * 
+ * 同步语义与 1 对 1 一致：等 ack 才定稿；发送中的占位先推给前端。
+ * @param {string} roomID
+ * @param {string} kind
+ * @param {string} text
+ * @param {string} filePath
+ * @param {string} replyTo
+ * @returns {$CancellablePromise<chat$0.Message | null>}
+ */
+export function ChatSendRoom(roomID, kind, text, filePath, replyTo) {
+    return $Call.ByID(3586923723, roomID, kind, text, filePath, replyTo).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType17($result);
+    }));
+}
+
+/**
+ * ChatTogglePin 置顶 / 取消置顶一个会话（好友指纹或房间 ID）。
+ * 返回操作后的状态。
+ * @param {string} conv
+ * @param {boolean} pinned
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function ChatTogglePin(conv, pinned) {
+    return $Call.ByID(274609481, conv, pinned);
+}
+
+/**
  * CheckUpdate 检查是否有新版本。
  * 
  * 三条硬约束：
  * 1. ServerURL 为空 → 直接返回 not-configured，一个包都不发（纯局域网默认）。
  * 2. 失败一律吞掉并返回 offline，绝不弹 toast——「检查更新」失败不该打扰传文件的人。
  * 3. 只 GET 元数据，请求里不带任何本机标识（设备名/IP/对端/统计）。
+ * 4. 明文 http 只对回环/局域网地址放行；公网走 http 视为链路不可信，
+ *    返回 insecure 拒绝拉取（见 update.go 的 plainHTTPAllowed）。
  * @returns {$CancellablePromise<$models.UpdateDTO>}
  */
 export function CheckUpdate() {
     return $Call.ByID(2367906885).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType0($result);
+        return $$createType18($result);
     }));
 }
 
@@ -93,7 +436,7 @@ export function CheckUpdateAsync() {
  */
 export function CleanupPreview(days) {
     return $Call.ByID(4093729732, days).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType1($result);
+        return $$createType19($result);
     }));
 }
 
@@ -108,7 +451,7 @@ export function CleanupPreview(days) {
  */
 export function CleanupReceived(days) {
     return $Call.ByID(2070970139, days).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType1($result);
+        return $$createType19($result);
     }));
 }
 
@@ -141,20 +484,30 @@ export function CopyText(text) {
  */
 export function DescribePaths(paths) {
     return $Call.ByID(589724695, paths).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType3($result);
+        return $$createType21($result);
     }));
 }
 
 /**
  * *
- *  * DownloadUpdate 下载最新版安装包到可执行文件旁边，返回本地路径。
+ *  * DownloadUpdate 下载最新版安装包到本地，返回本地路径。
  *  *
- *  * 放旁边而不是临时目录：替换时要在同一个卷上 rename，跨卷 rename 会退化成
- *  * 「复制 + 删除」，在 Windows 上还可能因为文件被占用失败。
+ *  * 位置优先可执行文件同目录（替换时要在同一个卷上 rename，跨卷 rename 会退化成
+ *  * 「复制 + 删除」，在 Windows 上还可能因为文件被占用失败）；写不进去时
+ *  * （Program Files 安装、无管理员权限）回退到系统临时目录——
+ *  * 否则自动更新永远静默失败，连一句「权限不够」都没有。
  * @returns {$CancellablePromise<string>}
  */
 export function DownloadUpdate() {
     return $Call.ByID(790023797);
+}
+
+/**
+ * ExportDiagnostics 生成诊断报告，返回文件路径供前端「打开所在位置」。
+ * @returns {$CancellablePromise<string>}
+ */
+export function ExportDiagnostics() {
+    return $Call.ByID(4266210514);
 }
 
 /**
@@ -170,6 +523,14 @@ export function ExportHistoryCSV() {
 }
 
 /**
+ * ExportSettings 通过原生保存对话框导出非敏感设置，不包含口令或身份密钥。
+ * @returns {$CancellablePromise<string>}
+ */
+export function ExportSettings() {
+    return $Call.ByID(2613475999);
+}
+
+/**
  * FindInstaller 在本机找可发给同事的安装包 zip。
  * 
  * 查找顺序：可执行文件同目录 → 用户下载目录。只认 zip，且文件名带 yankdrop
@@ -179,7 +540,7 @@ export function ExportHistoryCSV() {
  */
 export function FindInstaller() {
     return $Call.ByID(3468170865).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType4($result);
+        return $$createType22($result);
     }));
 }
 
@@ -198,7 +559,29 @@ export function ForgetTrusted(fingerprint) {
  */
 export function GetAppInfo() {
     return $Call.ByID(2329427111).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType5($result);
+        return $$createType23($result);
+    }));
+}
+
+/**
+ * @returns {$CancellablePromise<$models.AutoDropDTO>}
+ */
+export function GetAutoDrop() {
+    return $Call.ByID(3287276182).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType24($result);
+    }));
+}
+
+/**
+ * GetClientNotices 主动拉一次公告。前端启动时调用它拿缓存之外的即时值。
+ * 
+ * 永不返回错误：公告拉不到不该在界面上变成一次报错弹窗，
+ * 而是「这次没有新公告」——Reason 字段已经把原因说清楚了。
+ * @returns {$CancellablePromise<$models.ClientNoticeFeedDTO>}
+ */
+export function GetClientNotices() {
+    return $Call.ByID(987301764).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType25($result);
     }));
 }
 
@@ -208,7 +591,7 @@ export function GetAppInfo() {
  */
 export function GetLanShare() {
     return $Call.ByID(3743668642).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType6($result);
+        return $$createType26($result);
     }));
 }
 
@@ -218,7 +601,7 @@ export function GetLanShare() {
  */
 export function GetReceiveState() {
     return $Call.ByID(3801450054).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType7($result);
+        return $$createType27($result);
     }));
 }
 
@@ -228,8 +611,16 @@ export function GetReceiveState() {
  */
 export function GetSettings() {
     return $Call.ByID(908291749).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType8($result);
+        return $$createType28($result);
     }));
+}
+
+/**
+ * ImportSettings 选择并校验设置文件，通过 SetSettings 统一应用及落盘。
+ * @returns {$CancellablePromise<void>}
+ */
+export function ImportSettings() {
+    return $Call.ByID(3865351180);
 }
 
 /**
@@ -246,7 +637,7 @@ export function InstallUpdate() {
  */
 export function ListBookmarks() {
     return $Call.ByID(4066219181).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType10($result);
+        return $$createType30($result);
     }));
 }
 
@@ -256,7 +647,7 @@ export function ListBookmarks() {
  */
 export function ListDevices() {
     return $Call.ByID(4098628663).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType12($result);
+        return $$createType32($result);
     }));
 }
 
@@ -266,7 +657,7 @@ export function ListDevices() {
  */
 export function ListHistory() {
     return $Call.ByID(3187141940).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType14($result);
+        return $$createType34($result);
     }));
 }
 
@@ -276,7 +667,7 @@ export function ListHistory() {
  */
 export function ListInterfaces() {
     return $Call.ByID(2331794684).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType16($result);
+        return $$createType36($result);
     }));
 }
 
@@ -286,7 +677,7 @@ export function ListInterfaces() {
  */
 export function ListTrusted() {
     return $Call.ByID(3096859903).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType18($result);
+        return $$createType38($result);
     }));
 }
 
@@ -300,6 +691,27 @@ export function ListTrusted() {
  */
 export function OpenDownloadPage() {
     return $Call.ByID(1185794927);
+}
+
+/**
+ * OpenLogFolder 在文件管理器里打开日志目录。目录不存在时先建出来：
+ * 「打不开文件夹」这种失败比没有日志更让人恼火。
+ * @returns {$CancellablePromise<void>}
+ */
+export function OpenLogFolder() {
+    return $Call.ByID(1351036670);
+}
+
+/**
+ * OpenNoticeLink 用系统浏览器打开公告里的按钮地址。
+ * 
+ * 为什么不让前端 window.open：WebView2 里它常被拦或开在应用内，
+ * 用户看到的是「点了没反应」。走 Browser.OpenURL 才是可靠的系统行为。
+ * @param {string} raw
+ * @returns {$CancellablePromise<void>}
+ */
+export function OpenNoticeLink(raw) {
+    return $Call.ByID(26277304, raw);
 }
 
 /**
@@ -321,6 +733,14 @@ export function PauseTransfer(taskID, paused) {
 }
 
 /**
+ * PickAutoDropDir 选择监听目录，不修改接收目录。
+ * @returns {$CancellablePromise<string>}
+ */
+export function PickAutoDropDir() {
+    return $Call.ByID(818548202);
+}
+
+/**
  * PickDestDir 打开原生目录选择对话框。
  * @returns {$CancellablePromise<string>}
  */
@@ -334,7 +754,7 @@ export function PickDestDir() {
  */
 export function PickFiles() {
     return $Call.ByID(3206578288).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType3($result);
+        return $$createType21($result);
     }));
 }
 
@@ -363,8 +783,19 @@ export function PinBookmark(addr, pinned) {
  */
 export function ProbeAddr(addr, fingerprint) {
     return $Call.ByID(451255693, addr, fingerprint).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType19($result);
+        return $$createType39($result);
     }));
+}
+
+/**
+ * PullClipboardFrom 向指定设备发起剪贴板取回；成功后内容进本机剪贴板。
+ * 方法立即返回，取回在后台执行，结果通过 toast 告知。
+ * @param {string} addr
+ * @param {string} fingerprint
+ * @returns {$CancellablePromise<void>}
+ */
+export function PullClipboardFrom(addr, fingerprint) {
+    return $Call.ByID(1553013559, addr, fingerprint);
 }
 
 /**
@@ -379,6 +810,25 @@ export function ProbeAddr(addr, fingerprint) {
  */
 export function QueueFiles(paths) {
     return $Call.ByID(920440042, paths);
+}
+
+/**
+ * ReadReceivedAttachment 读取一条成功收件历史中实际落盘的图片或 PDF。
+ * 
+ * path 必须同时满足：
+ *   - 出现在 OK=true、direction=recv 的历史记录 Paths 中；
+ *   - 位于该记录的 Dest 目录内；
+ *   - 路径及其父级没有符号链接；
+ *   - 扩展名、文件内容和大小均符合预览白名单。
+ * 
+ * 返回值沿用聊天附件的 base64 DTO，前端可构造 data URL；不会返回本机文件 URL。
+ * @param {string} path
+ * @returns {$CancellablePromise<$models.AttachmentDataDTO | null>}
+ */
+export function ReadReceivedAttachment(path) {
+    return $Call.ByID(1621141078, path).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType12($result);
+    }));
 }
 
 /**
@@ -408,13 +858,17 @@ export function RescanDevices() {
  *  * RespondIncoming 是前端的「接受 / 拒绝」按钮。
  *  *
  *  * remember 为 true 且接受时，把对端指纹写进白名单，之后同一台设备不再询问。
+ *  *
+ *  * picked 是用户勾选的文件序号（空 = 全要）。只在对方声明支持选择性接收时
+ *  * 才有意义；对方是老版本时这一段会被忽略（协议层负责退回全收）。
  * @param {string} id
  * @param {boolean} accept
  * @param {boolean} remember
+ * @param {number[]} picked
  * @returns {$CancellablePromise<void>}
  */
-export function RespondIncoming(id, accept, remember) {
-    return $Call.ByID(857449541, id, accept, remember);
+export function RespondIncoming(id, accept, remember, picked) {
+    return $Call.ByID(857449541, id, accept, remember, picked);
 }
 
 /**
@@ -438,21 +892,43 @@ export function RevealPath(path) {
  */
 export function RotateShareToken() {
     return $Call.ByID(4141058471).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType6($result);
+        return $$createType26($result);
     }));
 }
 
 /**
- * SelfCheck 跑一遍本机网络环境检查，返回逐项结果。
+ * SaveImageFile 把一张图片（base64 或 dataURL）写到临时目录，返回待传清单项。
+ * @param {string} name
+ * @param {string} b64
+ * @returns {$CancellablePromise<$models.FileDTO | null>}
+ */
+export function SaveImageFile(name, b64) {
+    return $Call.ByID(1051189672, name, b64).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType40($result);
+    }));
+}
+
+/**
+ * SelfCheck 跑一遍本机网络环境检查，返回逐项结果（同步全量版）。
  * 
- * 整体耗时控制在 3 秒内：其中 mDNS 探测占 2.5 秒（要真的等一次广播周期），
- * 其余都是本地调用。前端显示 loading，不要让用户以为点坏了。
+ * 整体耗时控制在 3 秒内：其中 mDNS 探测占 2.5 秒（要真的等一次广播周期）。
+ * GUI 走 SelfCheckAsync 流式逐项推送——用户看到的是「逐项亮灯」，
+ * 而不是一个 2.5 秒的黑盒转圈；这个同步版保留给测试与一次性拉取。
  * @returns {$CancellablePromise<$models.CheckDTO[]>}
  */
 export function SelfCheck() {
     return $Call.ByID(2316283006).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType21($result);
+        return $$createType42($result);
     }));
+}
+
+/**
+ * SelfCheckAsync 异步跑一遍检查，每出一项就推一条 app:selfcheck 事件，
+ * 全部完成后推 app:selfcheck-done（快照）。立即返回，不阻塞绑定调用。
+ * @returns {$CancellablePromise<void>}
+ */
+export function SelfCheckAsync() {
+    return $Call.ByID(1246964258);
 }
 
 /**
@@ -477,10 +953,11 @@ export function SendClipboardToLastPeer() {
  * @param {string} addr
  * @param {$models.FileDTO[]} files
  * @param {string} fingerprint
+ * @param {string} note
  * @returns {$CancellablePromise<void>}
  */
-export function SendFiles(addr, files, fingerprint) {
-    return $Call.ByID(3664702565, addr, files, fingerprint);
+export function SendFiles(addr, files, fingerprint, note) {
+    return $Call.ByID(3664702565, addr, files, fingerprint, note);
 }
 
 /**
@@ -488,10 +965,11 @@ export function SendFiles(addr, files, fingerprint) {
  * 指纹从当前已知设备里查：只要广播过 fp，群发也一样会校验对端身份。
  * @param {string[]} addrs
  * @param {$models.FileDTO[]} files
+ * @param {string} note
  * @returns {$CancellablePromise<void>}
  */
-export function SendFilesMany(addrs, files) {
-    return $Call.ByID(2405451298, addrs, files);
+export function SendFilesMany(addrs, files, note) {
+    return $Call.ByID(2405451298, addrs, files, note);
 }
 
 /**
@@ -501,6 +979,26 @@ export function SendFilesMany(addrs, files) {
  */
 export function SendInstaller(addr) {
     return $Call.ByID(3652716250, addr);
+}
+
+/**
+ * *
+ *  * SendInstallerToAll 把安装包直传给所有版本落后的设备。
+ *  *
+ *  * 「发他新版」本来是**逐台**触发的：设备卡上点一下，推给那一台。
+ *  * 但版本碎片治理的真实场景是「这一层楼里有十几台都在旧版本」——
+ *  * 逐台点十几次没人愿意做，于是这项治理实际上没落地。
+ *  *
+ *  * 谁该被推：协议不兼容的（Compatible=false）一定要推；协议兼容但
+ *  * app 版本落后的也推——老版本可能缺少某些能力（比如不支持选择性接收）。
+ *  *
+ *  * 返回成功入队的台数；实际传输结果通过 transfer:start/progress/done 事件推送。
+ * @returns {$CancellablePromise<$models.InstallerBatchDTO>}
+ */
+export function SendInstallerToAll() {
+    return $Call.ByID(397091690).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType43($result);
+    }));
 }
 
 /**
@@ -517,6 +1015,16 @@ export function SendInstaller(addr) {
  */
 export function SendText(addr, text, fingerprint) {
     return $Call.ByID(2177557209, addr, text, fingerprint);
+}
+
+/**
+ * SetDeviceAlias 给指纹设别名。别名留空表示清除该条（恢复显示自报名）。
+ * @param {string} fingerprint
+ * @param {string} name
+ * @returns {$CancellablePromise<void>}
+ */
+export function SetDeviceAlias(fingerprint, name) {
+    return $Call.ByID(3697449658, fingerprint, name);
 }
 
 /**
@@ -542,11 +1050,35 @@ export function SharePathsToPhone(paths) {
 }
 
 /**
+ * ShareSendText 把一段文字推到手机页面（电脑→手机方向）。
+ * 
+ * 手机端顶部出现文字卡，一键复制——验证码、链接这类「在电脑上看到、
+ * 要在手机上用」的内容，以前只能微信文件传输助手绕一圈，这个方向把
+ * 互传闭环补全。手机页在下一轮 /api/info 轮询里取走显示。
+ * @param {string} text
+ * @returns {$CancellablePromise<void>}
+ */
+export function ShareSendText(text) {
+    return $Call.ByID(4288310402, text);
+}
+
+/**
  * ShowMainWindow 把主窗口叫到前台（单实例被二次启动时用）。
  * @returns {$CancellablePromise<void>}
  */
 export function ShowMainWindow() {
     return $Call.ByID(4287765044);
+}
+
+/**
+ * StartAutoDrop 只向已信任且当前发现的目标发送新文件；重启后须重新启用。
+ * @param {string} folder
+ * @param {string} addr
+ * @param {string} fingerprint
+ * @returns {$CancellablePromise<void>}
+ */
+export function StartAutoDrop(folder, addr, fingerprint) {
+    return $Call.ByID(4256010622, folder, addr, fingerprint);
 }
 
 /**
@@ -566,7 +1098,7 @@ export function StartDiscovery() {
  */
 export function StartLanShare() {
     return $Call.ByID(429589882).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType6($result);
+        return $$createType26($result);
     }));
 }
 
@@ -581,6 +1113,24 @@ export function StartLanShare() {
  */
 export function StartReceive() {
     return $Call.ByID(3673037245);
+}
+
+/**
+ * Stats30d 聚合最近 30 天的传输记录。空历史返回全零结构（不是错误）。
+ * @returns {$CancellablePromise<$models.StatsDTO>}
+ */
+export function Stats30d() {
+    return $Call.ByID(118576320).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType44($result);
+    }));
+}
+
+/**
+ * StopAutoDrop 停止监听并取消此监听发起的在途传输。
+ * @returns {$CancellablePromise<void>}
+ */
+export function StopAutoDrop() {
+    return $Call.ByID(270429914);
 }
 
 /**
@@ -617,7 +1167,7 @@ export function StopReceive() {
  */
 export function TakeQueuedFiles() {
     return $Call.ByID(3805845337).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType3($result);
+        return $$createType21($result);
     }));
 }
 
@@ -627,31 +1177,54 @@ export function TakeQueuedFiles() {
  */
 export function VersionInfo() {
     return $Call.ByID(75717212).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType22($result);
+        return $$createType45($result);
     }));
 }
 
 // Private type creation functions
-const $$createType0 = $models.UpdateDTO.createFrom;
-const $$createType1 = $models.CleanupStatDTO.createFrom;
-const $$createType2 = $models.FileDTO.createFrom;
-const $$createType3 = $Create.Array($$createType2);
-const $$createType4 = $models.InstallerDTO.createFrom;
-const $$createType5 = $models.AppInfoDTO.createFrom;
-const $$createType6 = $models.LanShareStateDTO.createFrom;
-const $$createType7 = $models.ReceiveStateDTO.createFrom;
-const $$createType8 = $models.SettingsDTO.createFrom;
-const $$createType9 = $models.BookmarkDTO.createFrom;
-const $$createType10 = $Create.Array($$createType9);
-const $$createType11 = $models.PeerDTO.createFrom;
-const $$createType12 = $Create.Array($$createType11);
-const $$createType13 = $models.HistoryDTO.createFrom;
-const $$createType14 = $Create.Array($$createType13);
-const $$createType15 = $models.InterfaceDTO.createFrom;
+const $$createType0 = $models.ChatContactDTO.createFrom;
+const $$createType1 = $Create.Nullable($$createType0);
+const $$createType2 = $models.ShotDTO.createFrom;
+const $$createType3 = $Create.Nullable($$createType2);
+const $$createType4 = $Create.Array($$createType0);
+const $$createType5 = $models.RoomInviteResult.createFrom;
+const $$createType6 = $Create.Nullable($$createType5);
+const $$createType7 = chat$0.Message.createFrom;
+const $$createType8 = $Create.Array($$createType7);
+const $$createType9 = $models.ReactEventDTO.createFrom;
+const $$createType10 = $Create.Nullable($$createType9);
+const $$createType11 = $models.AttachmentDataDTO.createFrom;
+const $$createType12 = $Create.Nullable($$createType11);
+const $$createType13 = $models.RoomThreadDTO.createFrom;
+const $$createType14 = $Create.Nullable($$createType13);
+const $$createType15 = $models.RoomDTO.createFrom;
 const $$createType16 = $Create.Array($$createType15);
-const $$createType17 = $models.TrustedPeerDTO.createFrom;
-const $$createType18 = $Create.Array($$createType17);
-const $$createType19 = $models.ProbeDTO.createFrom;
-const $$createType20 = $models.CheckDTO.createFrom;
+const $$createType17 = $Create.Nullable($$createType7);
+const $$createType18 = $models.UpdateDTO.createFrom;
+const $$createType19 = $models.CleanupStatDTO.createFrom;
+const $$createType20 = $models.FileDTO.createFrom;
 const $$createType21 = $Create.Array($$createType20);
-const $$createType22 = $Create.Map($Create.Any, $Create.Any);
+const $$createType22 = $models.InstallerDTO.createFrom;
+const $$createType23 = $models.AppInfoDTO.createFrom;
+const $$createType24 = $models.AutoDropDTO.createFrom;
+const $$createType25 = $models.ClientNoticeFeedDTO.createFrom;
+const $$createType26 = $models.LanShareStateDTO.createFrom;
+const $$createType27 = $models.ReceiveStateDTO.createFrom;
+const $$createType28 = $models.SettingsDTO.createFrom;
+const $$createType29 = $models.BookmarkDTO.createFrom;
+const $$createType30 = $Create.Array($$createType29);
+const $$createType31 = $models.PeerDTO.createFrom;
+const $$createType32 = $Create.Array($$createType31);
+const $$createType33 = $models.HistoryDTO.createFrom;
+const $$createType34 = $Create.Array($$createType33);
+const $$createType35 = $models.InterfaceDTO.createFrom;
+const $$createType36 = $Create.Array($$createType35);
+const $$createType37 = $models.TrustedPeerDTO.createFrom;
+const $$createType38 = $Create.Array($$createType37);
+const $$createType39 = $models.ProbeDTO.createFrom;
+const $$createType40 = $Create.Nullable($$createType20);
+const $$createType41 = $models.CheckDTO.createFrom;
+const $$createType42 = $Create.Array($$createType41);
+const $$createType43 = $models.InstallerBatchDTO.createFrom;
+const $$createType44 = $models.StatsDTO.createFrom;
+const $$createType45 = $Create.Map($Create.Any, $Create.Any);
