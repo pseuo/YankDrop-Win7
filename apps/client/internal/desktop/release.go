@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,11 +21,12 @@ import (
 	"time"
 
 	"github.com/yankdrop/client/internal/crash"
-	"github.com/yankdrop/client/internal/discovery"
+	"github.com/yankdrop/client/internal/version"
 )
 
-// CurrentVersion 是本机客户端版本。与 discovery.mDNS 广播的 appv、CLI 版本同源。
-const CurrentVersion = discovery.AppVersion
+// CurrentVersion 是本机客户端版本。单一源在 internal/version（ldflags 注入），
+// mDNS 广播的 appv、CLI 的 version 子命令都指向它。
+var CurrentVersion = version.Version
 
 // releaseMetadata 是服务端 GET /api/client/release 的响应体。
 // 字段与 packages/shared 的 ClientRelease 对齐——只有版本与下载信息。
@@ -35,6 +37,10 @@ type releaseMetadata struct {
 	Notes           string  `json:"notes"`
 	ReleasedAt      *string `json:"releasedAt"`
 	SHA256          *string `json:"sha256"`
+	// Signature 是发布方对安装包 sha256 的 ed25519 签名（hex）。
+	// 客户端配置了发布公钥（YANKDROP_UPDATE_PUBKEY）时必须验证通过，
+	// 自动替换才被允许——见 release_sign.go。
+	Signature *string `json:"signature,omitempty"`
 }
 
 // CheckUpdate 检查是否有新版本。
@@ -43,6 +49,8 @@ type releaseMetadata struct {
 // 1. ServerURL 为空 → 直接返回 not-configured，一个包都不发（纯局域网默认）。
 // 2. 失败一律吞掉并返回 offline，绝不弹 toast——「检查更新」失败不该打扰传文件的人。
 // 3. 只 GET 元数据，请求里不带任何本机标识（设备名/IP/对端/统计）。
+// 4. 明文 http 只对回环/局域网地址放行；公网走 http 视为链路不可信，
+//    返回 insecure 拒绝拉取（见 update.go 的 plainHTTPAllowed）。
 func (s *Service) CheckUpdate() UpdateDTO {
 	out := UpdateDTO{CurrentVersion: CurrentVersion}
 	s.mu.Lock()
@@ -51,6 +59,12 @@ func (s *Service) CheckUpdate() UpdateDTO {
 
 	if server == "" {
 		out.Reason = "not-configured"
+		return out
+	}
+	// 明文 http 的元数据接口：只允许架在回环/局域网里的自建服务端。
+	// 公网域名走 http 等于把「替换安装包」的权力交给链路上的任何人。
+	if strings.HasPrefix(server, "http://") && !plainHTTPAllowed(server) {
+		out.Reason = insecureReason
 		return out
 	}
 	base := strings.TrimRight(server, "/")
@@ -98,6 +112,9 @@ func (s *Service) CheckUpdate() UpdateDTO {
 	if meta.SHA256 != nil {
 		out.SHA256 = strings.ToLower(strings.TrimSpace(*meta.SHA256))
 	}
+	if meta.Signature != nil {
+		out.Signature = strings.TrimSpace(*meta.Signature)
+	}
 	return out
 }
 
@@ -126,10 +143,18 @@ func (s *Service) CheckUpdateAsync() {
 		if !auto || info.DownloadUrl == "" || info.SHA256 == "" {
 			return
 		}
-		if path, err := s.DownloadUpdate(); err == nil {
+		if path, err := s.DownloadUpdate(); err != nil {
+			// 自动下载失败不再静默：老版本这里 `_ = path` 一笔带过，
+			// 用户只看到「说好自动下载，怎么点升级还要重新下一遍」。
+			// 落一条日志（排障用）+ 一条 toast（不打扰但看得见）。
+			slog.Warn("自动下载更新失败", "err", err)
+			s.emit(EventToast, msg(s.currentLang(),
+				"新版自动下载失败，点「立即升级」时会重新下载",
+				"Automatic download failed — \"Install now\" will download again"))
+		} else {
+			slog.Info("更新包已预下载", "path", path)
 			s.emit(EventToast, msg(s.currentLang(), "新版已下载并校验完成：点击提示条即可升级",
 				"New version downloaded and verified — click the banner to install"))
-			_ = path
 		}
 	})
 }
@@ -139,24 +164,30 @@ func (s *Service) CheckUpdateAsync() {
 // 为什么不用 semver 库：客户端版本号是 0.4.0 这种三段数字，
 // 引入一个完整 semver 解析器（还要处理预发布/构建元数据）是过度设计。
 // 这里只做「缺段补 0、逐段比数字」，遇到非数字段按字符串比较兜底。
+//
+// 段数取两边的**最大值**，不再固定截成 3 段：旧实现把第 4 段直接丢掉，
+// 「1.2.3.1」和「1.2.3」会被判相等——服务端用四段表达 hotfix 时，
+// 更新检查永远不触发。缺段按 0 处理，所以 1.2.3 < 1.2.3.1 成立。
 func compareVersion(a, b string) int {
 	parse := func(v string) []string {
 		v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-		parts := strings.Split(v, ".")
-		out := make([]string, 3)
-		for i := range out {
-			if i < len(parts) {
-				out[i] = parts[i]
-			} else {
-				out[i] = "0"
-			}
-		}
-		return out
+		return strings.Split(v, ".")
 	}
 	pa, pb := parse(a), parse(b)
-	for i := range pa {
-		ia, ea := strconv.Atoi(pa[i])
-		ib, eb := strconv.Atoi(pb[i])
+	n := len(pa)
+	if len(pb) > n {
+		n = len(pb)
+	}
+	seg := func(parts []string, i int) string {
+		if i < len(parts) {
+			return parts[i]
+		}
+		return "0"
+	}
+	for i := 0; i < n; i++ {
+		sa, sb := seg(pa, i), seg(pb, i)
+		ia, ea := strconv.Atoi(sa)
+		ib, eb := strconv.Atoi(sb)
 		if ea == nil && eb == nil {
 			if ia != ib {
 				if ia > ib {
@@ -166,8 +197,8 @@ func compareVersion(a, b string) int {
 			}
 			continue
 		}
-		if pa[i] != pb[i] {
-			if pa[i] > pb[i] {
+		if sa != sb {
+			if sa > sb {
 				return 1
 			}
 			return -1

@@ -126,9 +126,12 @@ type SettingsDTO struct {
 	// ConflictPolicy 是同名文件冲突策略：rename（默认，改名保底）/ overwrite（覆盖）/ skip（跳过）。
 	ConflictPolicy string `json:"conflictPolicy,omitempty"`
 	// MinimizeToTray 决定关闭窗口是否缩到托盘而非退出。
-	MinimizeToTray bool `json:"minimizeToTray,omitempty"`
-	// NotifyOnReceive 决定收到文件时是否弹系统通知。
-	NotifyOnReceive bool `json:"notifyOnReceive,omitempty"`
+	// 不用 omitempty：默认值是 true，用户显式关掉（false）是有效信息。
+	// 省略 false 的话，加载端「键存在才覆盖默认值」的逻辑会把它当
+	// 「老配置没有这个键」，重启后悄悄回退成 true——用户关掉的开关静默打开。
+	MinimizeToTray bool `json:"minimizeToTray"`
+	// NotifyOnReceive 决定收到文件时是否弹系统通知。同上，不用 omitempty。
+	NotifyOnReceive bool `json:"notifyOnReceive"`
 	/**
 	 * ServerURL 是可选的服务端地址（如 http://192.168.1.9:8787 或公网域名）。
 	 *
@@ -215,6 +218,30 @@ type SettingsDTO struct {
 	 * 就不再落第二份，记录指向已有那份。与 ConflictPolicy 独立，默认关闭。
 	 */
 	DedupOnReceive bool `json:"dedupOnReceive,omitempty"`
+	/**
+	 * OpenFolderOnReceive 为 true 时，一笔接收完成后自动打开收件目录。
+	 *
+	 * 「收完去哪找」是 AirDrop 之后最高频的下一个动作；对大文件，等下载完
+	 * 再手动翻目录不如直接弹出来。默认关：收件目录本来就可能开着一堆窗口。
+	 */
+	OpenFolderOnReceive bool `json:"openFolderOnReceive,omitempty"`
+	/**
+	 * MaxConcurrentRecv 是同时接收的笔数上限（1-8，默认 1）。
+	 *
+	 * 0.6 的容量 1 是刻意取舍：多笔并发时进度会插来插去。但任务卡模型
+	 * （taskId）已经支持多行，「卡混乱」的前提不再成立。仍默认 1——
+	 * 保守起点，需要的人自己调；改动要求重启接收（端口语义一致）。
+	 */
+	MaxConcurrentRecv int `json:"maxConcurrentRecv,omitempty"`
+	/**
+	 * TransferPassphrase 是可选的传输口令。
+	 *
+	 * 双方设置同一口令后，发送端在 manifest 握手里携带口令派生的 HMAC 证明，
+	 * 接收端核对不上就在开流前拒收——酒店/会议 Wi-Fi 上「不依赖首次信任」
+	 * 的那道闸。存放在 settings.json（0600，与 ServerURL 同级的本机秘密），
+	 * 只在局域网握手时参与计算，永不出网、永不入日志。
+	 */
+	TransferPassphrase string `json:"transferPassphrase,omitempty"`
 	/**
 	 * OnboardingDone 表示「首次运行引导」已完成。
 	 *
@@ -309,11 +336,16 @@ type UpdateDTO struct {
 	// SHA256 是安装包的摘要，来自服务端元数据。非空时客户端下载后会校验，
 	// 不匹配就丢弃；为空则只允许「下载到本地」而不允许自动替换。
 	SHA256 string `json:"sha256,omitempty"`
+	// Signature 是服务端对发布元数据的 ed25519 签名（hex，覆盖 sha256，
+	// 见 verifyReleaseSignature）。客户端配置了发布公钥时必须验证通过
+	// 才允许自动替换——没有它，MITM 可以把包和哈希一起换掉。
+	Signature string `json:"signature,omitempty"`
 	/**
 	 * Reason 说明这次检查为什么没有给出更新：
 	 * - ""            正常比对（HasUpdate 有意义）
 	 * - "not-configured" 没配服务地址，纯局域网模式，静默跳过
 	 * - "offline"       配了但连不上（纯局域网常见），静默跳过
+	 * - "insecure"      配置指向公网明文 http，链路不可信，拒绝拉取
 	 */
 	Reason string `json:"reason,omitempty"`
 }
@@ -345,8 +377,11 @@ type BookmarkDTO struct {
 	Addr        string `json:"addr"`
 	Name        string `json:"name,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
-	LastUsed    int64  `json:"lastUsed"`
-	Pinned      bool   `json:"pinned,omitempty"`
+	// ShortCode 是指纹短码（a1b2-c3d4-e5f6-7890），供界面展示与人工核对。
+	// TOFU 记下的指纹不摆到脸上，就等于没核对过。
+	ShortCode string `json:"shortCode,omitempty"`
+	LastUsed  int64  `json:"lastUsed"`
+	Pinned    bool   `json:"pinned,omitempty"`
 }
 
 // CheckDTO 是「网络自检」的一项结果。
@@ -367,6 +402,8 @@ type LanShareStateDTO struct {
 	// Shared 是当前开放给手机下载的文件数。
 	Shared int    `json:"shared"`
 	Error  string `json:"error,omitempty"`
+	// ExpiresAt 是令牌过期时间（Unix 秒），0 表示未知。前端可据此提示续期。
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
 }
 
 // 事件名常量：前端监听名必须与此完全一致。
@@ -404,6 +441,18 @@ const (
 	// EventOpenFiles 在「右键菜单 / 命令行 --send」把文件塞进待传清单时推送，
 	// 载荷是 []FileDTO；前端据此直接渲染清单，不必再点一次选择文件。
 	EventOpenFiles = "app:open-files"
+	/**
+	 * EventSelfCheck 是自检的流式逐项结果，载荷是单个 CheckDTO。
+	 *
+	 * 旧版 SelfCheck 同步跑完 2.5 秒的 mDNS 探测才一次性返回全部结果，
+	 * 前端只能靠转圈掩盖——其实第一项（接收端状态）在毫秒级就已出结论。
+	 * 流式推送让界面「逐项亮灯」：亮的顺序就是检查的顺序，每一项的延迟
+	 * 都能看到，2.5 秒不再是一整块黑盒。SelfCheck（同步版）保留给测试与
+	 * 一次性拉取场景。
+	 */
+	EventSelfCheck = "app:selfcheck"
+	// EventSelfCheckDone 自检全部完成时推送（载荷是 []CheckDTO 快照）。
+	EventSelfCheckDone = "app:selfcheck-done"
 )
 
 // 同名文件冲突策略的合法取值。

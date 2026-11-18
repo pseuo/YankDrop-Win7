@@ -23,22 +23,60 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yankdrop/client/internal/crash"
 	"github.com/yankdrop/client/internal/discovery"
 	"github.com/yankdrop/client/internal/transfer"
+	"github.com/yankdrop/client/internal/version"
 )
 
-// version 与 discovery.mDNS 广播的 appv 同源，改一处即可。
-const version = discovery.AppVersion
+// cliVersion 是 CLI 展示用的版本号。单一源在 internal/version（ldflags 注入），
+// mDNS 广播的 appv 与 GUI 的 CurrentVersion 都指向它。
+var cliVersion = version.Version
+
+// interrupted 记录「进程是否收到过中断信号」。
+// 退出码约定：用法/参数错误 = 2（flag 包的默认值），业务失败 = 1，
+// 用户取消（Ctrl+C / kill）= 130——脚本可以据此区分「传输真的失败了」
+// 和「用户自己按了中断」，不必去解析错误文案。
+var interrupted atomic.Bool
 
 func main() {
 	// 主 goroutine 的 panic：先上报（若用户开了崩溃上报）再重新抛出，
 	// 保持崩溃语义不变（退出码 / 崩溃日志一个不少）。见 internal/crash。
 	defer crash.Recover("cli")
+
+	// 与各命令的 signal.NotifyContext 并行注册一个监听：NotifyContext 负责
+	// 把 ctx 取消，这里只负责在退出码上留痕。两个监听都会收到信号，互不干扰。
+	sigCh := make(chan os.Signal, 1)
+	// signal.NotifyContext 已经在各命令里把 ctx 接管了；这里再注册一路监听：
+	// ① 标记「用户主动取消」（退出码 130，脚本可区分「传输失败」和「自己按的」）；
+	// ② 第二次中断强制退出——signal.NotifyContext 只取消 ctx，卡在系统调用里
+	//    的清理逻辑可能不响应，二次强退是命令行工具的底线。
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		count := 0
+		for range sigCh {
+			count++
+			if count == 1 {
+				interrupted.Store(true)
+				fmt.Fprintln(os.Stderr, "\n\x1b[33m正在退出……再按一次 Ctrl+C 强制退出\x1b[0m")
+				continue
+			}
+			os.Exit(130)
+		}
+	}()
+
 	if err := run(); err != nil {
+		if interrupted.Load() && errors.Is(err, context.Canceled) {
+			// 用户取消不是故障：文案要说人话（裸的 "context canceled" 只会
+			// 让人以为程序坏了），退出码 130 与 shell 约定一致。
+			fmt.Fprintln(os.Stderr, "\x1b[33m已取消\x1b[0m（收到 Ctrl+C / 中断信号）")
+			os.Exit(130)
+		}
 		fmt.Fprintf(os.Stderr, "\x1b[31m拽不动：\x1b[0m%s\n", err)
 		os.Exit(1)
 	}
@@ -67,7 +105,7 @@ func run() error {
 	case "push":
 		return cmdPush(os.Args[2:])
 	case "version", "-v", "--version":
-		fmt.Printf("yankdrop %s\n", version)
+		fmt.Printf("yankdrop %s\n", cliVersion)
 		return nil
 	case "help", "-h", "--help":
 		usage()
@@ -80,7 +118,7 @@ func run() error {
 
 func usage() {
 	out := os.Stdout
-	fmt.Fprint(out, `拽一下 YankDrop 原生客户端 `+version+`
+	fmt.Fprint(out, `拽一下 YankDrop 原生客户端 `+cliVersion+`
 
 用法：
   同网直连（文件不经过服务器）：
@@ -91,6 +129,7 @@ func usage() {
   跨网中转（走服务器，需要访问令牌）：
     yankdrop login               保存访问令牌（在网页版「设置 → 访问令牌」建）
     yankdrop push <文件...>      上传到服务器，对方打开链接就能取
+                                 中断后加 --resume <接收码> 重跑，已传分片自动跳过
     yankdrop whoami              看看当前令牌是谁、有什么权限
     yankdrop logout              清除本机保存的令牌
 
@@ -166,7 +205,15 @@ func cmdRecv(args []string) error {
 				return nil
 			}
 			fmt.Fprintf(os.Stderr, "\x1b[33m这次没收成：\x1b[0m%s\n", err)
-			// 单次失败不该退出：接收端应当能连续收多个发送方的文件
+			// 单次失败不该退出：接收端应当能连续收多个发送方的文件。
+			// 但**持久性**错误（磁盘满、目录失效、监听异常）在这里会变成
+			// 满速刷屏的死循环——给它 1 秒退避；ctx 取消时立即退出。
+			select {
+			case <-ctx.Done():
+				fmt.Print("\n已停止等待\n")
+				return nil
+			case <-time.After(time.Second):
+			}
 			continue
 		}
 
@@ -349,7 +396,10 @@ func collectFiles(paths []string) ([]transfer.FileEntry, error) {
 			// 目录：递归收集文件，名字保留相对路径以便接收端还原结构
 			err := filepath.Walk(p, func(path string, fi os.FileInfo, walkErr error) error {
 				if walkErr != nil {
-					return walkErr
+					// 单个子项读不了（权限/被占用）不该让整批失败：
+					// 与 expandPaths 同一口径——逐个汇报，能传的照传。
+					fmt.Fprintf(os.Stderr, "\x1b[33m跳过\x1b[0m %s：%v\n", path, walkErr)
+					return nil
 				}
 				if fi.IsDir() {
 					return nil
@@ -407,12 +457,22 @@ func progressPrinter(quiet bool) func(transfer.Progress) {
 			pct = float64(p.BytesDone) / float64(p.BytesTotal) * 100
 		}
 		name := p.FileName
-		if len(name) > 28 {
-			name = "…" + name[len(name)-27:]
+		// 中文名按字节截会把一个汉字劈成两半，终端上就是乱码；按 rune 截。
+		if utf8.RuneCountInString(name) > 28 {
+			name = "…" + truncateTailRunes(name, 27)
 		}
 		fmt.Printf("\r  %5.1f%%  %-28s %s / %s  %s/s   ",
 			pct, name, humanBytes(p.BytesDone), humanBytes(p.BytesTotal), humanBytes(int64(rate)))
 	}
+}
+
+// truncateTailRunes 取字符串末尾 n 个 rune（进度行只展示文件名尾部时用）。
+func truncateTailRunes(s string, n int) string {
+	rs := []rune(s)
+	if len(rs) <= n {
+		return s
+	}
+	return string(rs[len(rs)-n:])
 }
 
 func humanBytes(n int64) string {

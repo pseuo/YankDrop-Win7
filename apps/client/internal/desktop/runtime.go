@@ -215,8 +215,8 @@ func (s *Service) buildTrayMenu(tray *application.SystemTray, lang string) *appl
 	settings := r.settings
 	r.mu.Unlock()
 
-	r.openItem = menu.Add(msg(lang, "打开主窗口", "Open window")).OnClick(func(_ *application.Context) { showWindow() })
-	r.destItem = menu.Add(msg(lang, "打开收件目录", "Open inbox")).OnClick(func(_ *application.Context) {
+	openItem := menu.Add(msg(lang, "打开主窗口", "Open window")).OnClick(func(_ *application.Context) { showWindow() })
+	destItem := menu.Add(msg(lang, "打开收件目录", "Open inbox")).OnClick(func(_ *application.Context) {
 		r.mu.Lock()
 		dest := r.settings.DestDir
 		r.mu.Unlock()
@@ -225,7 +225,6 @@ func (s *Service) buildTrayMenu(tray *application.SystemTray, lang string) *appl
 
 	// 「最近收到」：AirDrop 之后最常见的动作是「刚才那个文件在哪」。
 	recent := menu.AddSubmenu(msg(lang, "最近收到", "Recently received"))
-	r.recentMenu = recent
 	shown := 0
 	all := loadHistory()
 	for i := len(all) - 1; i >= 0 && shown < 8; i-- {
@@ -263,7 +262,7 @@ func (s *Service) buildTrayMenu(tray *application.SystemTray, lang string) *appl
 	clipItem.SetEnabled(lastPeer != "")
 
 	menu.AddSeparator()
-	r.notifyItem = menu.AddCheckbox(msg(lang, "到件通知", "Notify on receive"), settings.NotifyOnReceive).OnClick(func(_ *application.Context) {
+	notifyItem := menu.AddCheckbox(msg(lang, "到件通知", "Notify on receive"), settings.NotifyOnReceive).OnClick(func(_ *application.Context) {
 		s.toggleSetting(func(cur SettingsDTO) SettingsDTO {
 			cur.NotifyOnReceive = !cur.NotifyOnReceive
 			return cur
@@ -271,14 +270,14 @@ func (s *Service) buildTrayMenu(tray *application.SystemTray, lang string) *appl
 	})
 	// 暂停接收：托盘里直接能停，不用把主窗口叫回来找那个按钮。
 	// 排查「为什么没网也能被投递」「开会时不想被打断」都靠它。
-	r.receiveItem = menu.AddCheckbox(msg(lang, "接收文件", "Receive files"), s.isReceiving()).OnClick(func(_ *application.Context) {
+	receiveItem := menu.AddCheckbox(msg(lang, "接收文件", "Receive files"), s.isReceiving()).OnClick(func(_ *application.Context) {
 		if s.isReceiving() {
 			s.StopReceive()
 		} else if err := s.StartReceive(); err != nil {
 			s.emit(EventToast, msg(s.currentLang(), "开启接收失败：", "Couldn't start receiving: ")+err.Error())
 		}
 	})
-	r.autostartItem = menu.AddCheckbox(msg(lang, "开机自启", "Launch at login"), settings.Autostart).OnClick(func(_ *application.Context) {
+	autostartItem := menu.AddCheckbox(msg(lang, "开机自启", "Launch at login"), settings.Autostart).OnClick(func(_ *application.Context) {
 		s.toggleSetting(func(cur SettingsDTO) SettingsDTO {
 			cur.Autostart = !cur.Autostart
 			return cur
@@ -286,7 +285,7 @@ func (s *Service) buildTrayMenu(tray *application.SystemTray, lang string) *appl
 	})
 	// 暂停/恢复手机互传，省得为了一次会议把主窗口翻出来。
 	receiveOn := s.GetLanShare().Active
-	r.lanShareItem = menu.AddCheckbox(msg(lang, "手机互传页面", "Phone transfer page"), receiveOn).OnClick(func(_ *application.Context) {
+	lanShareItem := menu.AddCheckbox(msg(lang, "手机互传页面", "Phone transfer page"), receiveOn).OnClick(func(_ *application.Context) {
 		if s.GetLanShare().Active {
 			_ = s.StopLanShare()
 		} else if _, err := s.StartLanShare(); err != nil {
@@ -297,13 +296,25 @@ func (s *Service) buildTrayMenu(tray *application.SystemTray, lang string) *appl
 	})
 
 	menu.AddSeparator()
-	r.quitItem = menu.Add(msg(lang, "退出", "Quit")).OnClick(func(_ *application.Context) {
+	quitItem := menu.Add(msg(lang, "退出", "Quit")).OnClick(func(_ *application.Context) {
 		if r.app != nil {
 			r.app.Quit()
 		}
 	})
 
+	// 菜单对象的登记必须在锁内：applyRuntimeSettings / syncTrayReceive 会并发
+	// 读这些字段（SetChecked），而 buildTrayMenu 由 refreshTrayRecent 在任意
+	// goroutine 里触发。无锁写 + 有锁读是数据竞争（-race 必报），
+	// 还可能让别的 goroutine 拿到一个「建了一半」的菜单对象去操作。
 	r.mu.Lock()
+	r.openItem = openItem
+	r.destItem = destItem
+	r.recentMenu = recent
+	r.notifyItem = notifyItem
+	r.receiveItem = receiveItem
+	r.autostartItem = autostartItem
+	r.lanShareItem = lanShareItem
+	r.quitItem = quitItem
 	r.menu = menu
 	r.mu.Unlock()
 	return menu

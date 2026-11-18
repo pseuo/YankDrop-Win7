@@ -37,7 +37,7 @@
       <span>拽一下<small>YankDrop</small></span>
     </div>
     <div class="tb-status"><span class="dot"></span><span id="titlebarStatus" data-i18n="titlebar.ready">局域网直传 · 本机就绪</span></div>
-    <div class="tb-addr" id="tbAddr" hidden><b>本机</b><span id="tbAddrVal">—</span></div>
+    <div class="tb-addr" id="tbAddr" hidden><b data-i18n="titlebar.selfAddr">本机</b><span id="tbAddrVal">—</span></div>
 
     <button class="icon-btn theme-quick" id="themeQuickBtn" type="button"
             data-i18n-title="settings.theme" data-i18n-aria="settings.theme" title="主题" aria-label="切换主题">
@@ -204,6 +204,8 @@
           <div class="ts-row">
             <textarea id="textInput" rows="2" data-i18n-placeholder="send.textPlaceholder" placeholder="粘一段话或一个链接，选中设备后点发送。Ctrl+Enter 也能发。" data-i18n-aria="send.textAria" aria-label="要发送的文本"></textarea>
             <button class="mc-btn" id="sendTextBtn" type="button" data-i18n="send.textBtn">发送文本</button>
+            <!-- 取回方向：复制粘贴的另一半。对端只对受信任设备开放剪贴板。 -->
+            <button class="mc-btn ghost" id="pullClipBtn" type="button" data-i18n="send.pullClip" data-i18n-title="send.pullClipHint" title="把对方设备的剪贴板内容拉到本机">取对方剪贴板</button>
           </div>
         </div>
       </section>
@@ -274,6 +276,16 @@
           </div>
         </div>
         <div class="rec-top" id="recTop"></div>
+        <!-- 近 30 天聚合卡片：数据都来自本机 history.jsonl，本机聚合、永不上报。 -->
+        <div class="stats-panel" id="stats30Panel" hidden>
+          <div class="stats">
+            <div class="stat hl"><div class="stat-label" data-i18n="records.statsTitle">近 30 天</div><div class="stat-val" id="st30Bytes">0<small>B</small></div></div>
+            <div class="stat"><div class="stat-label" data-i18n="records.statsOk">成功笔数</div><div class="stat-val" id="st30Count">0</div></div>
+            <div class="stat"><div class="stat-label" data-i18n="records.statsFailLabel">失败笔数</div><div class="stat-val" id="st30Fail">0</div></div>
+            <div class="stat"><div class="stat-label">→</div><div class="stat-val stat-text" id="st30Send">—</div></div>
+            <div class="stat"><div class="stat-label">←</div><div class="stat-val stat-text" id="st30Recv">—</div></div>
+          </div>
+        </div>
         <div class="records glass" id="recordsTable">
           <div class="empty-state" data-i18n="records.empty">还没有传输记录。发送或接收一次文件就会显示在这里。</div>
         </div>
@@ -347,6 +359,10 @@
                 <div class="set-info"><div class="k" data-i18n="settings.autostart">开机自启</div><div class="d" data-i18n="settings.autostartHint">登录后自动在托盘运行，无需手动打开</div></div>
                 <button class="toggle" id="setAutostart" role="switch" aria-checked="false"><span class="knob"></span></button>
               </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.openFolderOnReceive">收完自动打开目录</div><div class="d" data-i18n="settings.openFolderOnReceiveHint">一笔接收完成后自动弹出收件目录</div></div>
+                <button class="toggle" id="setOpenFolderOnReceive" role="switch" aria-checked="false" data-i18n-aria="settings.openFolderOnReceive"><span class="knob"></span></button>
+              </div>
             </div>
           </div>
           <div class="set-group">
@@ -371,6 +387,14 @@
               <div class="set-row">
                 <div class="set-info"><div class="k" data-i18n="settings.port">接收端口</div><div class="d" data-i18n="settings.portHint">固定端口后，复制出去的 IP:端口 重启也不会失效；0 = 每次自动分配</div></div>
                 <input class="set-input set-num" id="setPort" type="number" min="0" max="65535" value="0" data-i18n-aria="settings.portAria" aria-label="接收端口">
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.maxConcurrentRecv">同时接收笔数</div><div class="d" data-i18n="settings.maxConcurrentRecvHint">同时收几笔传输（1-8），每笔一张任务卡；改完会重启接收</div></div>
+                <input class="set-input set-num" id="setMaxConc" type="number" min="1" max="8" step="1" value="1" data-i18n-aria="settings.maxConcurrentRecvAria" aria-label="同时接收笔数">
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.passphrase">传输口令</div><div class="d" data-i18n="settings.passphraseHint">酒店/会议 Wi-Fi 上的额外一道闸：双方设同一口令，对不上就在开流前拒收</div></div>
+                <input class="set-input" id="setPassphrase" type="password" autocomplete="new-password" spellcheck="false" placeholder="留空则不启用" data-i18n-placeholder="settings.passphrasePlaceholder" data-i18n-aria="settings.passphraseAria" aria-label="传输口令">
               </div>
               <div class="set-row">
                 <div class="set-info"><div class="k" data-i18n="settings.fp">本机身份码</div><div class="d" data-i18n="settings.fpHint">对方核对这串指纹即可确认「是你」，换机器就对不上</div></div>
@@ -418,6 +442,10 @@
               <div class="set-row">
                 <div class="set-info"><div class="k" data-i18n="settings.exportDiag">导出诊断报告</div><div class="d" data-i18n="settings.exportDiagHint">保存本机配置与自检结果到本地文件，不含文件名与目录路径</div></div>
                 <button class="path-val" id="btnExportDiag" type="button" style="cursor:pointer" data-i18n="settings.exportDiagBtn">导出</button>
+              </div>
+              <div class="set-row">
+                <div class="set-info"><div class="k" data-i18n="settings.logs">打开日志文件夹</div><div class="d" data-i18n="settings.logsHint">证书、信任库、更新的失败都会落在这里</div></div>
+                <button class="path-val" id="btnOpenLogs" type="button" style="cursor:pointer" data-i18n="settings.logsBtn">打开</button>
               </div>
             </div>
             <div class="checks" id="checks" hidden></div>
@@ -579,7 +607,9 @@
     </div>
   </div>
 
-  <div class="toast" id="toast"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span id="toastMsg" data-i18n="toast.copied">已复制</span></div>
+  <!-- toast：aria-live 让屏幕阅读器也读得到提示（无障碍 P2 项之一）。
+       角色用 status：内容是脚本写入的被动更新，polite 不会打断当前朗读。 -->
+  <div class="toast" id="toast" role="status" aria-live="polite"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg><span id="toastMsg" data-i18n="toast.copied">已复制</span></div>
 </div>
 <script type="module" src="/src/main.js"></script>
 </body>

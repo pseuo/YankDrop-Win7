@@ -91,6 +91,9 @@ func loadSettings() SettingsDTO {
 	_, hasCrashReport := keys["crashReportEnabled"]
 	_, hasPerDeviceDir := keys["perDeviceDir"]
 	_, hasDedupOnReceive := keys["dedupOnReceive"]
+	_, hasOpenFolderOnReceive := keys["openFolderOnReceive"]
+	_, hasMaxConcurrentRecv := keys["maxConcurrentRecv"]
+	_, hasTransferPassphrase := keys["transferPassphrase"]
 
 	if strings.TrimSpace(disk.DeviceName) != "" {
 		s.DeviceName = disk.DeviceName
@@ -177,6 +180,17 @@ func loadSettings() SettingsDTO {
 	}
 	if hasDedupOnReceive {
 		s.DedupOnReceive = disk.DedupOnReceive
+	}
+	// v0.7 新增字段：「收完打开目录」键存在才覆盖（默认关）；
+	// 并发接收数夹在 1..8；传输口令原样读回（settings.json 0600，本机秘密）。
+	if hasOpenFolderOnReceive {
+		s.OpenFolderOnReceive = disk.OpenFolderOnReceive
+	}
+	if hasMaxConcurrentRecv && disk.MaxConcurrentRecv >= 0 && disk.MaxConcurrentRecv <= 8 {
+		s.MaxConcurrentRecv = disk.MaxConcurrentRecv
+	}
+	if hasTransferPassphrase {
+		s.TransferPassphrase = disk.TransferPassphrase
 	}
 	return s
 }

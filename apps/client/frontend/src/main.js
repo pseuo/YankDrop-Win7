@@ -46,6 +46,7 @@ let settings = {
   maxReceiveMB: 0, cleanupDays: 7, language: 'zh',
   trustedOnly: false, dailyQuotaMB: 0, speedLimitMBps: 0, lanShareEnabled: false,
   hotkeyEnabled: false, autoUpdate: false, perDeviceDir: false, dedupOnReceive: false,
+  openFolderOnReceive: false, maxConcurrentRecv: 1, transferPassphrase: '',
 };
 let appInfo = { version: '', protocol: '1', shortCode: '', fingerprint: '' };
 let records = []; // HistoryDTO[]，来自后端持久化
@@ -552,12 +553,20 @@ function renderTasks() {
   });
 }
 
+// batchQueuePaths 记录本批次发出时的待传清单快照（path 集合）。
+// 批次成功后只清这些——传输期间用户拖进来的新文件绝不能陪葬。
+let batchQueuePaths = new Set();
+
 function onTaskStart(dto) {
   if (!dto || !dto.taskId) return;
   if (dto.direction !== 'recv') {
     // 一次点击只应产生一个批次；后端也会拒绝并发批次，这里加个保险。
-    // 第一个 start 到达时清零本批次的统计。
-    if (runningSends() === 0) { batchFailed = 0; batchTargets = 0; }
+    // 第一个 start 到达时清零本批次的统计，并快照待传清单。
+    if (runningSends() === 0) {
+      batchFailed = 0;
+      batchTargets = 0;
+      batchQueuePaths = new Set(queued.map(f => f.path));
+    }
     batchTargets++;
     updateSendCta();
   }
@@ -572,19 +581,26 @@ function onTaskStart(dto) {
 }
 
 // applyProgress 只更新数据，不碰 DOM——批量事件里 N 帧最后只渲染一次。
+// TERMINAL_STATES 是任务的收尾状态：一旦进入，任何后续事件都不能把它拉回 running。
+// 进度帧与 done 事件之间存在真实竞态（后端 done 已发、最后一帧还在跨桥路上），
+// 不设防的话终态任务会被复活成 running——发送按钮永久禁用、任务行永不清理。
+const TERMINAL_STATES = new Set(['done', 'failed', 'canceled']);
+
 function applyProgress(p) {
   if (!p || !p.taskId) return;
   const t0 = upsertTask(p.taskId, { direction: p.direction || 'send' });
   upsertTask(p.taskId, {
     name: p.fileName || t0.name,
     peer: p.peerName || t0.peer,
-    percent: p.percent || 0,
-    done: p.bytesDone || 0,
-    total: p.bytesTotal || t0.total,
-    rate: p.rate || 0,
-    verifying: !!p.verifying,
-    // 用户手动暂停后，后端可能还有最后一帧在路上；别把它当成「已恢复」。
-    state: t0.state === 'paused' ? 'paused' : 'running',
+    // 终态任务不更新数字：进度条/速率停在结果状态，不被迟到帧改写
+    percent: TERMINAL_STATES.has(t0.state) ? t0.percent : (p.percent || 0),
+    done: TERMINAL_STATES.has(t0.state) ? t0.done : (p.bytesDone || 0),
+    total: t0.total || p.bytesTotal || 0,
+    rate: TERMINAL_STATES.has(t0.state) ? 0 : (p.rate || 0),
+    verifying: !TERMINAL_STATES.has(t0.state) && !!p.verifying,
+    // 终态 > 暂停 > 运行：暂停保护沿用旧逻辑，终态保护是这一轮补的。
+    state: TERMINAL_STATES.has(t0.state) ? t0.state
+      : t0.state === 'paused' ? 'paused' : 'running',
   });
 }
 
@@ -626,10 +642,13 @@ function onTaskDone(r) {
     // 这一条已经标成 done/failed，所以 0 就是「整批结束」。
     if (runningSends() === 0) {
       // 全部成功才清空待传清单，失败时保留，方便直接重试。
-      if (batchFailed === 0) {
-        queued = [];
+      // 只清「本批次发出时快照到的那些」：传输期间拖进来的新文件是
+      // 下一步要做的事，批次结束把它们一起丢掉是旧版的真实事故。
+      if (batchFailed === 0 && batchQueuePaths.size) {
+        queued = queued.filter(f => !batchQueuePaths.has(f.path));
         renderQueue();
       }
+      batchQueuePaths = new Set();
       updateSendCta();
       // 群发时逐台「已发送」会刷出 3~5 条重叠的 toast，
       // 真正的结论由后端 endSendBatch 给一句；这里只保留单台的提示。
@@ -649,7 +668,7 @@ function onTaskDone(r) {
   }
 
   renderTasks();
-  loadHistory();
+  scheduleHistoryRefresh();
   // 完成后留 3 秒让人看见结果，再收掉这一行；同批次还有其他任务时不动。
   setTimeout(() => {
     const cur2 = tasks.get(r.taskId);
@@ -658,6 +677,23 @@ function onTaskDone(r) {
       renderTasks();
     }
   }, 3000);
+}
+
+/**
+ * scheduleHistoryRefresh 把「拉一次记录」合并成一帧内的单次请求。
+ *
+ * 旧版每笔传输结束会触发**两次**全量拉取：onTaskDone 自己调一次，
+ * records:changed 事件再调一次——同一条记录被读两遍、列表重渲染两遍。
+ * 现在统一走节流入口：同一批事件（done + records:changed）只拉一次。
+ */
+let historyRefreshQueued = false;
+function scheduleHistoryRefresh() {
+  if (historyRefreshQueued) return;
+  historyRefreshQueued = true;
+  requestAnimationFrame(() => {
+    historyRefreshQueued = false;
+    loadHistory();
+  });
 }
 
 // ─── 记录（本机持久化 JSONL） ───
@@ -728,6 +764,7 @@ function renderRecords() {
     $('recTop').textContent = t('records.topPeers', { send: tally('send'), recv: tally('recv') });
   }
 
+  loadStats30();
   recRows = rows;
   if (!records.length) {
     $('recordsTable').innerHTML = `<div class="empty-state">${t('records.empty')}</div>`;
@@ -744,6 +781,34 @@ function renderRecords() {
 }
 
 /* ───────────────────── 记录列表：虚拟滚动 ───────────────────── */
+
+/**
+ * loadStats30 拉取近 30 天的聚合卡片。
+ * 数据都在 history.jsonl，后端一次聚合，前端只画数字；失败静默——
+ * 统计卡片不是关键路径，不值得为它弹任何提示。
+ */
+async function loadStats30() {
+  if (!api.stats30d) return;
+  try {
+    const st = await api.stats30d();
+    const panel = $('stats30Panel');
+    if (!panel || !st) return;
+    panel.hidden = false;
+    const [bn, bu] = humanBytes(st.bytes || 0).split(' ');
+    $('st30Bytes').innerHTML = `${bn}<small>${bu || 'B'}</small>`;
+    $('st30Count').textContent = String(st.count || 0);
+    $('st30Fail').textContent = String(st.failCount || 0);
+    $('st30Send').textContent = st.topSend || '—';
+    $('st30Recv').textContent = st.topRecv || '—';
+  } catch { /* 静默 */ }
+}
+
+/** fpShortCode 把 64 位指纹压成 4 组短码（与后端 ShortFingerprint 同款展示）。 */
+function fpShortCode(fp) {
+  const s = String(fp || '').toLowerCase();
+  if (s.length < 16) return '';
+  return [0, 4, 8, 12].map(i => s.slice(i, i + 4)).join('-');
+}
 
 /**
  * 记录最多 2000 条。整表塞进 DOM 是 2000 行 × 5 个格子 = 一万个节点，
@@ -812,7 +877,13 @@ function renderRecWindow(force) {
 }
 
 // 行是随时重建的，所以按钮用事件委托，而不是每渲染一次绑一遍。
+// 但委托本身挂在 #recordsTable 上（它不会随 innerHTML 重建而消失），
+// 空态⇄非空态反复切换会反复建壳、反复走到这里——监听叠加成
+// 「点一下、响两下」。标记保证整份文档只绑一次。
+let recActionsBound = false;
 function bindRecActions() {
+  if (recActionsBound) return;
+  recActionsBound = true;
   $('recordsTable').addEventListener('click', async (e) => {
     const btn = e.target.closest('.rec-actions button');
     if (!btn) return;
@@ -866,6 +937,11 @@ function applySettingsToUI() {
   setToggle('setLanShare', !!settings.lanShareEnabled);
   setToggle('setPerDeviceDir', !!settings.perDeviceDir);
   setToggle('setDedup', !!settings.dedupOnReceive);
+  setToggle('setOpenFolderOnReceive', !!settings.openFolderOnReceive);
+  if ($('setMaxConc')) $('setMaxConc').value = String(settings.maxConcurrentRecv || 1);
+  // 口令输入框：正在输入时不回写（否则 saveSettings → applySettingsToUI 会清掉正在敲的字）。
+  const passInput = $('setPassphrase');
+  if (passInput && document.activeElement !== passInput) passInput.value = settings.transferPassphrase || '';
   if ($('setQuota')) $('setQuota').value = String(settings.dailyQuotaMB || 0);
   if ($('setSpeed')) $('setSpeed').value = String(settings.speedLimitMBps || 0);
   if ($('setPort')) $('setPort').value = String(settings.listenPort || 0);
@@ -1200,6 +1276,8 @@ function bindEvents() {
   });
 
   events.onDevicesFound((list) => { devices = list || []; renderDevices(); });
+  events.onSelfCheck?.((c) => appendCheck(c));
+  events.onSelfCheckDone?.((list) => renderChecks(list || []));
   events.onTransferStart(onTaskStart);
   events.onTransferProgress(onTaskProgress);
   if (events.onTransferProgressBatch) events.onTransferProgressBatch(onTaskProgressBatch);
@@ -1210,7 +1288,7 @@ function bindEvents() {
     if (s.state === 'ready') $('titlebarStatus').textContent = t('titlebar.ready');
     if (s.state === 'scanning') $('selfStatus').textContent = t('self.scanning');
   });
-  events.onRecordsChanged(() => loadHistory());
+  events.onRecordsChanged(() => scheduleHistoryRefresh());
   events.onUpdateFound((info) => showUpdate(info));
   events.onIncoming((dto) => showIncoming(dto));
   events.onIncomingCanceled(() => { if (currentIncoming) closeIncoming(); });
@@ -1233,6 +1311,68 @@ function bindEvents() {
         toast(added ? t('queue.added', { n: added }) : t('queue.exists'));
       }
     } catch (e) { toast(t('queue.dropFailed', { msg: e?.message || e })); }
+  });
+
+  // 方向键在设备间移动：设备卡有 tabindex=0、注释里早就写着「方向键导航」，
+  // 但键盘上真的按下去之前它一直不存在——现在补上。焦点不在这张列表时，
+  // ↑/↓ 都落到第一行；到头就停在边界，不会绕圈跳变。
+  $('devices')?.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const rows = [...$('devices').querySelectorAll('.device')];
+    if (!rows.length) return;
+    e.preventDefault();
+    const idx = rows.indexOf(document.activeElement);
+    const next = e.key === 'ArrowDown'
+      ? rows[Math.min(rows.length - 1, idx + 1)]
+      : rows[Math.max(0, idx <= 0 ? 0 : idx - 1)];
+    if (next && next !== document.activeElement) next.focus();
+  });
+
+  // 自检结果区用事件委托绑「添加防火墙规则」：流式追加的行是动态的，
+  // 每渲染一次绑一遍会出现「点一次触发 N 次」的叠加绑定。
+  $('checks')?.addEventListener('click', async e => {
+    const btn = e.target.closest('[data-fix="firewall"]');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      await api.addFirewallRule();
+      toast(t('check.firewallAdded'));
+      runSelfCheck();
+    } catch (err) {
+      toast(t('check.firewallFailed', { msg: errText(err) }));
+      btn.disabled = false;
+    }
+  });
+
+  // 弹层焦点陷阱：Tab 循环锁在弹层内，Esc 的处理已有；打开时焦点落进弹层、
+  // 关闭时还给触发它的元素。四张弹层共用一个实现。
+  ['inviteModal', 'incomingModal', 'shareModal', 'onboardModal'].forEach(id => {
+    const modal = $(id);
+    if (!modal) return;
+    modal.addEventListener('keydown', e => {
+      if (e.key !== 'Tab' || modal.hidden) return;
+      const focusables = [...modal.querySelectorAll(
+        'button:not([hidden]):not([disabled]), input:not([hidden]), select, textarea, a[href], [tabindex="0"]'
+      )].filter(el => el.offsetParent !== null || el === document.activeElement);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      else if (!modal.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    });
+    // 用 MutationObserver 监听 hidden 翻转：打开时抢焦点，关闭时还给原处。
+    let lastFocus = null;
+    new MutationObserver(() => {
+      if (modal.hidden) {
+        if (lastFocus && document.contains(lastFocus)) lastFocus.focus({ preventScroll: true });
+        lastFocus = null;
+      } else if (!lastFocus) {
+        lastFocus = document.activeElement;
+        const target = modal.querySelector('button:not([hidden]), input, [tabindex="0"]');
+        target?.focus({ preventScroll: true });
+      }
+    }).observe(modal, { attributes: true, attributeFilter: ['hidden'] });
   });
 }
 
@@ -1466,6 +1606,39 @@ function bindUI() {
   bindToggle('setAutoUpdate', 'autoUpdate');
   bindToggle('setPerDeviceDir', 'perDeviceDir');
   bindToggle('setDedup', 'dedupOnReceive');
+  bindToggle('setOpenFolderOnReceive', 'openFolderOnReceive');
+
+  // 同时接收笔数：1-8，非法输入夹回边界。后端在值变化时自动重启接收。
+  if ($('setMaxConc')) {
+    $('setMaxConc').addEventListener('change', e => {
+      const v = Math.max(1, Math.min(8, Math.round(Number(e.target.value) || 1)));
+      e.target.value = String(v);
+      saveSettings({ maxConcurrentRecv: v });
+    });
+  }
+  // 传输口令：失焦/回车保存；留空即不启用。
+  if ($('setPassphrase')) {
+    $('setPassphrase').addEventListener('change', e => saveSettings({ transferPassphrase: e.target.value }));
+  }
+
+  // 取对方剪贴板：目标是当前选中的那台；指纹跟着设备走，便于对端校验身份。
+  if ($('pullClipBtn')) {
+    $('pullClipBtn').addEventListener('click', async () => {
+      const list = targets();
+      if (!list.length) { toast(t('send.pickDeviceFirst')); return; }
+      const d = devices.find(x => x.id === list[0].addr);
+      try { await api.pullClipboardFrom(list[0].addr, d?.fingerprint || ''); }
+      catch (e) { toast(t('share.failed', { msg: errText(e) })); }
+    });
+  }
+
+  // 打开日志文件夹：与「打开收件目录」同一个交互模式。
+  if ($('btnOpenLogs')) {
+    $('btnOpenLogs').addEventListener('click', async () => {
+      try { await api.openLogFolder(); }
+      catch (e) { toast(t('share.failed', { msg: errText(e) })); }
+    });
+  }
 
   // 手机互传开关：开/关都走后端（它同时负责起停 HTTP 服务与落盘状态）
   if ($('setLanShare')) {
@@ -1738,11 +1911,16 @@ function renderBookmarks() {
   if (!box || !list) return;
   if (!bookmarks.length) { box.hidden = true; list.innerHTML = ''; return; }
   box.hidden = false;
-  list.innerHTML = bookmarks.map(b => `
-    <span class="bm-chip" data-addr="${esc(b.addr)}" role="button" tabindex="0" title="${esc(b.addr)}">
+  list.innerHTML = bookmarks.map(b => {
+    // 指纹短码直接摆在卡片上：TOFU 记下的「这台设备是谁」要能被肉眼核对，
+    // 藏在 JSON 里的指纹等于没有核对过。
+    const fp = b.shortCode || fpShortCode(b.fingerprint);
+    return `<span class="bm-chip" data-addr="${esc(b.addr)}" role="button" tabindex="0" title="${esc(fp ? `${b.addr} · ${fp}` : b.addr)}">
       ${b.pinned ? '<b class="bm-pin">★</b>' : ''}${esc(b.name || b.addr)}
+      ${fp ? `<span class="mono bm-fp">${esc(fp)}</span>` : ''}
       <button type="button" class="bm-x" data-remove="${esc(b.addr)}" aria-label="${esc(t('send.bmRemoveAria'))}">×</button>
-    </span>`).join('');
+    </span>`;
+  }).join('');
   list.querySelectorAll('.bm-chip').forEach(el => {
     const go = () => {
       $('manualAddr').value = el.dataset.addr;
@@ -1807,27 +1985,42 @@ async function openShareModal() {
 function closeShareModal() { $('shareModal').hidden = true; }
 
 // ─── 网络自检 ───
+// checkRowHTML 抽出来给「流式追加」与「整表渲染」共用，保证两种路径画出同构的行。
+function checkRowHTML(c) {
+  return `<div class="check" data-status="${esc(c.status)}" data-id="${esc(c.id)}">
+    <span class="dot"></span>
+    <div class="check-body">
+      <div class="check-title">${esc(t('check.' + c.id) === 'check.' + c.id ? c.id : t('check.' + c.id))}</div>
+      <div class="check-detail">${esc(c.detail || '')}</div>
+    </div>
+    ${c.action === 'firewall' ? `<button type="button" class="check-fix" data-fix="firewall">${esc(t('check.firewallFix'))}</button>` : ''}
+  </div>`;
+}
+
 function renderChecks(list) {
   const box = $('checks');
   if (!box) return;
   if (!list || !list.length) { box.hidden = true; box.innerHTML = ''; return; }
   box.hidden = false;
-  box.innerHTML = list.map(c => `
-    <div class="check" data-status="${esc(c.status)}">
-      <span class="dot"></span>
-      <div class="check-body">
-        <div class="check-title">${esc(t('check.' + c.id) === 'check.' + c.id ? c.id : t('check.' + c.id))}</div>
-        <div class="check-detail">${esc(c.detail || '')}</div>
-      </div>
-      ${c.action === 'firewall' ? `<button type="button" class="check-fix" data-fix="firewall">${esc(t('check.firewallFix'))}</button>` : ''}
-    </div>`).join('');
-  box.querySelectorAll('[data-fix="firewall"]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      btn.disabled = true;
-      try { await api.addFirewallRule(); toast(t('check.firewallAdded')); runSelfCheck(); }
-      catch (e) { toast(t('check.firewallFailed', { msg: errText(e) })); btn.disabled = false; }
-    });
-  });
+  box.innerHTML = list.map(checkRowHTML).join('');
+}
+
+/**
+ * appendCheck 流式追加一项自检结果。
+ *
+ * 旧版 SelfCheck 同步跑完 2.5 秒的 mDNS 探测才一次性返回，前端只能转圈；
+ * 后端现在逐项推 app:selfcheck 事件，这里每收到一项就「亮一盏灯」——
+ * 第一项（接收端状态）毫秒级就出现，探测的 2.5 秒不再是黑盒。
+ * 同 id 的旧行先移除：自检可以重跑，避免结果叠两份。
+ */
+function appendCheck(c) {
+  if (!c || !c.id) return;
+  const box = $('checks');
+  if (!box) return;
+  if (box.hidden) { box.hidden = false; box.innerHTML = ''; }
+  const esc2 = (window.CSS && CSS.escape) ? CSS.escape(c.id) : c.id;
+  box.querySelectorAll(`.check[data-id="${esc2}"]`).forEach(el => el.remove());
+  box.insertAdjacentHTML('beforeend', checkRowHTML(c));
 }
 
 async function runSelfCheck() {
@@ -1835,9 +2028,16 @@ async function runSelfCheck() {
   const old = btn.textContent;
   btn.disabled = true;
   btn.textContent = t('check.running');
+  // 清空旧结果：亮灯从第一项重新开始，而不是在旧表下面追加。
+  const box = $('checks');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
   try {
-    const list = await api.selfCheck();
-    renderChecks(list || []);
+    if (api.selfCheckAsync) {
+      // 结果经 app:selfcheck / app:selfcheck-done 事件流入 appendCheck/renderChecks
+      await api.selfCheckAsync();
+    } else {
+      renderChecks((await api.selfCheck()) || []);
+    }
   } catch (e) {
     toast(t('share.failed', { msg: errText(e) }));
   } finally {

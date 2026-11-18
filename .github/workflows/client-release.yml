@@ -36,11 +36,20 @@ jobs:
         run: |
           npm ci
           npm run build
+      - name: Sync version into Windows resources
+        working-directory: apps/client
+        # 版本单一源：tag 名（v0.7.0 → 0.7.0）同步进 info.json；
+        # 二进制里的 version.Version 由下一步 ldflags 注入。
+        run: go run ./tools/syncversion -path cmd/yankdrop-gui/build/windows/info.json
       - name: Build GUI binary
         working-directory: apps/client
+        env:
+          YANKDROP_VERSION: ${{ github.ref_name }}
+        shell: pwsh
         run: |
-          go build -trimpath -ldflags "-s -w" -o dist/yankdrop-gui.exe ./cmd/yankdrop-gui
-          go build -trimpath -ldflags "-s -w" -o dist/yankdrop.exe ./cmd/yankdrop
+          $v = $env:YANKDROP_VERSION.TrimStart('v')
+          go build -trimpath -ldflags "-s -w -X github.com/yankdrop/client/internal/version.Version=$v" -o dist/yankdrop-gui.exe ./cmd/yankdrop-gui
+          go build -trimpath -ldflags "-s -w -X github.com/yankdrop/client/internal/version.Version=$v" -o dist/yankdrop.exe ./cmd/yankdrop
 
       - name: Install NSIS
         run: choco install nsis -y --no-progress

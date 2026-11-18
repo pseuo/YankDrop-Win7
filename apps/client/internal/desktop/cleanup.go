@@ -142,7 +142,10 @@ func cleanStaleParts(destDir string) {
 		if d.IsDir() {
 			return nil
 		}
-		if !strings.HasSuffix(strings.ToLower(d.Name()), transfer.PartSuffix()) {
+		lname := strings.ToLower(d.Name())
+		isPart := strings.HasSuffix(lname, transfer.PartSuffix())
+		isMeta := strings.HasSuffix(lname, transfer.PartMetaSuffix())
+		if !isPart && !isMeta {
 			return nil
 		}
 		info, err := d.Info()
@@ -150,6 +153,10 @@ func cleanStaleParts(destDir string) {
 			return nil
 		}
 		_ = os.Remove(p)
+		if isPart {
+			// 残件删了，内容指纹 sidecar 一起删：没有残件它就是孤儿
+			_ = os.Remove(p + transfer.PartMetaSuffix())
+		}
 		return nil
 	})
 }

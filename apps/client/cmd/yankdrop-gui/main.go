@@ -56,6 +56,12 @@ func main() {
 	// 保持崩溃语义不变。GUI 的界面回调 panic 由 Wails 自行处理，
 	// 这里兜的是应用生命周期层面的崩溃。见 internal/crash。
 	defer crash.Recover("gui")
+
+	// 升级重启：必须等旧进程退出（单实例锁释放）后再去拿锁，
+	// 否则新进程会把启动参数转发给旧实例然后自杀，最终零个实例在跑。
+	// 详见 upgrade_wait.go。必须在 application.New（单实例锁在这里获取）之前。
+	waitForUpgradeParent()
+
 	svc := desktop.NewService()
 	// 系统通知 service：到件弹窗 + 点击「打开所在目录」。
 	notifier := notifications.New()

@@ -12,8 +12,12 @@
 package transfer
 
 import (
+	"bufio"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -24,9 +28,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/quic-go/quic-go"
 )
@@ -120,6 +126,36 @@ type control struct {
 	// From 是发送端的设备名（manifest 帧携带），供接收方在确认弹层里显示
 	// 「谁要发东西给你」。老客户端不发这个字段时为空。
 	From string `json:"from,omitempty"`
+	/**
+	 * More 表示「后面还有同类型的续页帧」。
+	 *
+	 * manifest 与 digests 都可能超过单帧的合理体积（几万个小文件时仅文件名
+	 * 就能撑到几 MB）。分页协议：首帧带 More=true，后续同类型帧继续携带，
+	 * 直到 More=false。老客户端不认识 More 字段：JSON 解析会忽略它，
+	 * 于是老发送端永远单帧（小于阈值不分页），老接收端读到分页 manifest
+	 * 时会因「清单总量与逐项之和不一致」明确报错——这是 loud failure，
+	 * 不是静默坏数据，与项目的一贯取舍一致。
+	 */
+	More bool `json:"more,omitempty"`
+	/**
+	 * Auth 是「传输口令」的握手字段（manifest 携带，可选）。
+	 *
+	 * TOFU 解决「是谁」，口令解决「酒店 Wi-Fi 上的陌生人能不能收走这批文件」：
+	 * 发送端设置口令后，接收端必须持有同一口令才能放行，否则在开流之前
+	 * 直接拒收——一个字节都不会发过去。证明是 HMAC 而不是口令本身，
+	 * 且覆盖整个文件清单，防止截断重放。
+	 */
+	Auth *authProof `json:"auth,omitempty"`
+	// Clip 是 clip-res 帧携带的剪贴板文本（取回方向）。
+	Clip string `json:"clip,omitempty"`
+}
+
+// authProof 是传输口令的握手证明。
+type authProof struct {
+	// Salt 是 16 字节随机数的 hex。每次发送都换新盐，同一口令的证明不可重放。
+	Salt string `json:"salt"`
+	// Proof 是 HMAC-SHA256(key, salt‖清单)，key 由口令与盐派生（见 authKey）。
+	Proof string `json:"proof"`
 }
 
 // awaitAsk 是 resume 帧里 Await 的唯一取值。
@@ -138,6 +174,17 @@ var ErrPeerBusy = errors.New("对方正在接收另一笔传输")
  * 更不该在记录里留下一条「接收失败」。
  */
 var ErrProbe = errors.New("连接探测")
+
+/**
+ * ErrClipHandled 标记「这是一次剪贴板取回，不是文件传输」。
+ *
+ * 与 ErrProbe 同一个分流思路：请求已被应答（成功或拒绝），
+ * 不该写历史、不该弹通知、更不该留一条「接收失败」。
+ */
+var ErrClipHandled = errors.New("剪贴板取回")
+
+// ErrAuthRequired 表示对方要求传输口令而本机未设置（或设置得不一致）。
+var ErrAuthRequired = errors.New("对方要求传输口令")
 
 const (
 	ctrlManifest    = "manifest"
@@ -178,6 +225,26 @@ const (
 	 */
 	ctrlPing = "ping"
 	ctrlPong = "pong"
+	/**
+	 * ctrlManifestMore / ctrlDigestsMore 是分页协议的续页帧。
+	 *
+	 * 只在首帧带 More=true 时出现，收端逐页累积，直到 More=false。
+	 * 老客户端永远不会发送它们；新客户端只在「单帧装不下」时才用，
+	 * 常规批次（≤ 每页上限）走的仍是与旧版完全一致的单帧路径。
+	 */
+	ctrlManifestMore = "manifest-more"
+	ctrlDigestsMore  = "digests-more"
+	/**
+	 * ctrlClipReq / ctrlClipRes 是「取回对方剪贴板」的最小握手。
+	 *
+	 * 复用发送文本的同一条信任链（TLS 指纹），但方向相反：发起方只发一个
+	 * 请求帧，接收方把**本机**剪贴板内容放回 clip-res。是否愿意交出剪贴板
+	 * 由接收方决定（桌面层只对白名单设备放行），协议层只负责把请求与答案
+	 * 可靠地送到。老客户端不认识这个帧，会按协议错误挂断——发起端拿到
+	 * 明确的失败信息。
+	 */
+	ctrlClipReq = "clip-req"
+	ctrlClipRes = "clip-res"
 )
 
 // Result 是传输结果。
@@ -298,6 +365,23 @@ type ReceiveOptions struct {
 	 * 的策略，又想让「内容完全相同的重复文件」不占第二份空间。
 	 */
 	Dedup bool
+	/**
+	 * Passphrase 是本机的传输口令。
+	 *
+	 * 只在对方 manifest 带了 Auth 证明时参与校验：算一遍 HMAC 与对端比对，
+	 * 不一致（或本机为空）就在开流之前拒收——错误原因会原样回给发送端。
+	 * 对方没带证明时不做任何事：老发送端没有这个概念，不能因为本机设了
+	 * 口令就把它们全拒了。
+	 */
+	Passphrase string
+	/**
+	 * OnClipRequest 在收到「取回剪贴板」请求时回调，参数是对端指纹
+	 * （TLS 层，不可伪造）。返回剪贴板文本；返回空串表示拒绝或剪贴板没有文本。
+	 *
+	 * 是否交出剪贴板是接收方的决定：桌面层只对白名单设备放行（剪贴板里
+	 * 可能躺着密码与验证码），协议层不替它做这个判断。
+	 */
+	OnClipRequest func(peerFingerprint string) string
 }
 
 // SendOptions 是发送端的可选配置。
@@ -401,6 +485,14 @@ type SendOptions struct {
 	BytesPerSecond int64
 	// Gate 非空时，数据循环在每个分片前都会等闸门放行（用于暂停/继续）。
 	Gate *Gate
+	/**
+	 * Passphrase 非空时，manifest 会携带一张由口令派生的 HMAC 证明。
+	 *
+	 * 接收端必须持有同一口令才能放行（见 ReceiveOptions.Passphrase）。
+	 * 证明覆盖文件清单，且每次发送换新盐：抓到一次握手推不出口令，
+	 * 重放一次握手也会因清单不同而对不上。
+	 */
+	Passphrase string
 }
 
 // partSuffix 是传输中文件的临时后缀。
@@ -415,6 +507,77 @@ const partSuffix = ".ydpart"
 
 // PartSuffix 暴露临时后缀给上层（收件清理与记录过滤要认它）。
 func PartSuffix() string { return partSuffix }
+
+// partMetaSuffix 是 .ydpart 的内容指纹 sidecar 后缀：`X.ydpart.ydmeta`。
+//
+// 里面记录「已写入字节数 + 这部分内容的 sha256」。续传判据必须是内容而不只是
+// 长度：同名异容的残件按长度续传会拼出错位坏文件且照样落盘（见
+// ReceiveWithOptions 里 resumeOffsets 的注释）。sidecar 是纯接收端机制，
+// 不改协议、不要求对端配合；随 Sync 周期更新，转正/丢弃时一并删除。
+const partMetaSuffix = ".ydmeta"
+
+// PartMetaSuffix 暴露 sidecar 后缀给上层（孤儿清扫要认它）。
+func PartMetaSuffix() string { return partMetaSuffix }
+
+// partMeta 是 .ydmeta sidecar 的落盘结构。
+type partMeta struct {
+	Size   int64  `json:"size"`   // 已写入的字节数
+	Digest string `json:"digest"` // 这部分内容的 sha256（小写 hex）
+}
+
+// writePartMeta 把当前写入进度与摘要原子落盘。
+// hasher.Sum() 只读当前状态、不推进它，可以安全地在写入中途调用。
+// 失败不致命：sidecar 缺失或过旧只会让下次续传退化成「从零重来」，
+// 不会写出坏文件——这正是 fail-safe 的方向。
+func writePartMeta(path string, m partMeta) {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return
+	}
+	metaPath := path + partMetaSuffix
+	tmp := metaPath + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, metaPath); err != nil {
+		_ = os.Remove(tmp)
+		_ = os.WriteFile(metaPath, raw, 0o600)
+	}
+}
+
+// verifyPartPrefix 校验 .ydpart 的前 size 字节与 sidecar 记录的 sha256 一致。
+//
+// 以下情况都返回 false（不可信）：
+//   - sidecar 不存在 / 解析失败 / 记录的 size 与残件实际长度不一致；
+//   - 残件实际内容算出的 sha256 与记录不一致（被别的传输写过、或写坏了）；
+//   - 文件读不满 size 字节（被并发截短）。
+//
+// sidecar 记录的是「本机上次自己写进去的内容」，它防的是「拿别的传输的
+// 残件冒充续传起点」；对端文件在两次传输之间被改动这种更刁钻的情况，
+// 由收尾时的逐文件摘要比对兜底。
+func verifyPartPrefix(pp string, size int64) (bool, error) {
+	raw, err := os.ReadFile(pp + partMetaSuffix)
+	if err != nil {
+		return false, err
+	}
+	var m partMeta
+	if err := json.Unmarshal(raw, &m); err != nil || m.Digest == "" {
+		return false, fmt.Errorf("残件指纹文件不可读")
+	}
+	if m.Size != size {
+		return false, fmt.Errorf("残件长度与指纹记录不一致（%d vs %d）", size, m.Size)
+	}
+	f, err := os.Open(pp)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.CopyN(h, f, size); err != nil {
+		return false, fmt.Errorf("读取残件前缀失败：%w", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)) == strings.ToLower(m.Digest), nil
+}
 
 // conflictPlan 是接收前的落盘计划。
 //
@@ -501,7 +664,8 @@ func findDuplicateByContent(destDir, excludeAbs string, size int64, sum string) 
 			continue
 		}
 		name := e.Name()
-		if strings.HasSuffix(name, partSuffix) {
+		if strings.HasSuffix(name, partSuffix) || strings.HasSuffix(name, partMetaSuffix) {
+			// .ydpart 与它的指纹 sidecar 都是传输中间态，不参与内容去重
 			continue
 		}
 		abs := filepath.Join(destDir, name)
@@ -675,7 +839,17 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 	if conn == nil {
 		return Result{}, errors.New("连接已关闭")
 	}
-	defer c.Close()
+	/**
+	 * 关闭码由失败路径设置：正常结束 0；中途失败用 1 + 人话原因。
+	 *
+	 * 只写 error 帧还不够——发送端在灌数据时根本不读控制流，等它写完文件
+	 * 才会来读。若这时连接是被 CloseWithError(0) 关掉的，写侧只会看到
+	 * 「对端正常断开」，后面的文件继续写、继续失败，最后报一句莫名其妙的
+	 * "Application error 0x0"。非零关闭码让 QUIC 层就给出「这不是正常结束」，
+	 * error 帧则把**为什么**说清楚，两层各管各的。
+	 */
+	closeCode, closeReason := quic.ApplicationErrorCode(0), ""
+	defer func() { _ = conn.CloseWithError(closeCode, closeReason) }()
 
 	started := time.Now()
 	policy := normalizeConflictPolicy(opts.ConflictPolicy)
@@ -691,7 +865,7 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 	}
 	ctrlReader := newLineReader(ctrlStream)
 
-	manifest, err := readControl(ctrlReader)
+	manifest, err := readManifest(ctrlReader)
 	if err != nil {
 		return Result{}, fmt.Errorf("读取清单失败：%w", err)
 	}
@@ -705,8 +879,46 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 		}
 		return Result{}, ErrProbe
 	}
+	/**
+	 * 剪贴板取回：请求方只发一个 clip-req 就等着。
+	 *
+	 * 是否交出剪贴板由 opts.OnClipRequest 决定（桌面层只对白名单设备放行）；
+	 * 回答之后按探测连接处理——不写历史、不留记录。空文本即「拒绝或没有
+	 * 文本」，用 Error 字段把原因捎回去，发起端能给出人话提示。
+	 */
+	if manifest.Type == ctrlClipReq {
+		text := ""
+		reason := "对方拒绝了这次取回 / Clipboard pull declined"
+		if opts.OnClipRequest != nil {
+			text = opts.OnClipRequest(peerFP)
+		}
+		if text != "" {
+			reason = ""
+		}
+		_ = writeControl(ctrlStream, control{Type: ctrlClipRes, Clip: text, Error: reason})
+		_ = ctrlStream.Close()
+		select {
+		case <-conn.Context().Done():
+		case <-time.After(500 * time.Millisecond):
+		}
+		return Result{}, ErrClipHandled
+	}
 	if manifest.Type != ctrlManifest {
 		return Result{}, fmt.Errorf("协议错误：期望 %s，收到 %s", ctrlManifest, manifest.Type)
+	}
+
+	/**
+	 * 传输口令：对方 manifest 带了证明，就必须核对。
+	 *
+	 * 在开数据流之前拒绝，一个字节都不用发过去；拒收理由原样回给发送端，
+	 * 它界面上显示的就是「口令不匹配」而不是一句协议黑话。
+	 */
+	if manifest.Auth != nil && !authProofValid(manifest.Auth, opts.Passphrase, manifest.Files) {
+		reason := "传输口令不匹配"
+		if strings.TrimSpace(opts.Passphrase) == "" {
+			reason = "对方要求传输口令，本机没有设置"
+		}
+		return Result{}, rejectAndWait(conn, ctrlStream, reason)
 	}
 
 	// 声明的总量与逐项之和必须一致，否则「限制总量」就成了摆设。
@@ -782,11 +994,20 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 	diskTotal := int64(0)
 
 	/**
-	 * 断点续传：判据是 **.ydpart 的长度**，与同名策略无关。
+	 * 断点续传：判据是 **.ydpart 的长度 + 内容指纹**，与同名策略无关。
 	 *
 	 * 上一版用「目标文件长度」做判据，在默认的改名策略下永远命不中：
 	 * 中断重来时会算成 report (2).pdf，于是从 0 重传，还白留一个残缺文件。
 	 * 换成 .ydpart 之后，改名策略与续传彻底解耦。
+	 *
+	 * 但「只看长度」有个真实的损坏路径：上次传 A.pdf 断了，这次有人发另一份
+	 * 内容不同、恰好也叫 A.pdf 且更小的文件——残件会被当成续传起点，
+	 * 拼出一个「前半是旧内容、后半是新内容」的错位文件，还照样 rename
+	 * 落盘、接收端自报成功。所以续传前必须做**内容校验**：
+	 * receiveIntoFile 在写入过程中把「已写入字节数 + 这部分的 sha256」
+	 * 持久化在 .ydmeta sidecar 里；校验对得上才允许续传，
+	 * 对不上就删残件从零重来（宁可重传，绝不拼坏文件）。
+	 * 没有 sidecar 的残件（老版本留下的）一律视为不可信，同样从零重来。
 	 */
 	resumeOffsets := make(map[int]int64, len(manifest.Files))
 	for i, meta := range manifest.Files {
@@ -802,8 +1023,15 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 		case info.Size() > meta.Size:
 			// 比声明更大说明不是同一份内容（或上次写坏了），删掉重来。
 			_ = os.Remove(pp)
+			_ = os.Remove(pp + partMetaSuffix)
 		case info.Size() > 0:
-			resumeOffsets[i] = info.Size()
+			if ok, _ := verifyPartPrefix(pp, info.Size()); ok {
+				resumeOffsets[i] = info.Size()
+			} else {
+				// 内容对不上：同名异容的旧残件，续传会拼出错位文件
+				_ = os.Remove(pp)
+				_ = os.Remove(pp + partMetaSuffix)
+			}
 		}
 	}
 
@@ -859,30 +1087,43 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 	// reserved 跨整个批次有效：同一批里两个文件可能改成同一个名字。
 	reserved := make(map[string]bool, len(names))
 
+	/**
+	 * failWith 把「传输中途失败」的原因回给对端，再返回错误。
+	 *
+	 * 0.6.1 修了「拒收理由」（清单阶段走 rejectAndWait），但数据阶段的失败
+	 * ——磁盘满、写盘失败、大小不符、协议错乱——此前只是返回错误，对端
+	 * 看到的只有 QUIC 关闭码 0x0（正常关闭的语义）。错误原因永远到不了
+	 * 发送方的界面上。这里先发 error 帧、再用非零码关连接（见函数开头的
+	 * defer），双保险把「为什么失败」送回去。
+	 */
+	failWith := func(format string, args ...any) (Result, error) {
+		reason := fmt.Sprintf(format, args...)
+		failControl(ctrlStream, reason)
+		closeCode, closeReason = 1, reason
+		return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
+			errors.New(reason)
+	}
+
 	for i, meta := range manifest.Files {
 		// 每个文件一条独立流，接收方按开启顺序 Accept
 		stream, err := conn.AcceptStream(ctx)
 		if err != nil {
-			return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-				fmt.Errorf("打开文件流 %d 失败：%w", i, err)
+			return failWith("打开文件流 %d 失败：%v", i, err)
 		}
 
 		begin, err := readControl(ctrlReader)
 		if err != nil {
-			return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-				fmt.Errorf("读取文件头 %d 失败：%w", i, err)
+			return failWith("读取文件头 %d 失败：%v", i, err)
 		}
 		if begin.Type != ctrlFileBegin || begin.Index != i {
-			return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-				fmt.Errorf("协议错误：文件头顺序不符（期望 %d，收到 %s/%d）", i, begin.Type, begin.Index)
+			return failWith("协议错误：文件头顺序不符（期望 %d，收到 %s/%d）", i, begin.Type, begin.Index)
 		}
 
 		// 核对对端实际起点与我们要求的偏移一致，避免拼出错位文件
 		wantOffset := resumeOffsets[i]
 		if begin.Offset != wantOffset {
-			return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-				fmt.Errorf("「%s」续传起点不一致：本机要求从 %d 开始，对端从 %d 开始",
-					names[i], wantOffset, begin.Offset)
+			return failWith("「%s」续传起点不一致：本机要求从 %d 开始，对端从 %d 开始",
+				names[i], wantOffset, begin.Offset)
 		}
 
 		switch {
@@ -898,8 +1139,7 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 				}
 			})
 			if err != nil {
-				return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-					fmt.Errorf("接收「%s」（跳过保存）失败：%w", names[i], err)
+				return failWith("接收「%s」（跳过保存）失败：%v", names[i], err)
 			}
 			digests[i] = sum
 			total += written
@@ -908,8 +1148,7 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 		case meta.Text:
 			content, sum, err := receiveText(stream, meta.Size)
 			if err != nil {
-				return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-					fmt.Errorf("接收文本条目失败：%w", err)
+				return failWith("接收文本条目失败：%v", err)
 			}
 			digests[i] = sum
 			texts = append(texts, content)
@@ -922,8 +1161,7 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 		default:
 			pp := partPath(destDir, names[i])
 			if err := os.MkdirAll(filepath.Dir(pp), 0o755); err != nil {
-				return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-					fmt.Errorf("创建目录失败：%w", err)
+				return failWith("创建目录失败：%v", err)
 			}
 
 			written, sum, err := receiveIntoFile(stream, pp, meta.Size, wantOffset, func(done int64) {
@@ -936,12 +1174,10 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 				}
 			})
 			if err != nil {
-				return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-					fmt.Errorf("接收「%s」失败：%w", names[i], err)
+				return failWith("接收「%s」失败：%v", names[i], err)
 			}
 			if written != meta.Size {
-				return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-					fmt.Errorf("「%s」大小不符：声明 %d，实收 %d", names[i], meta.Size, written)
+				return failWith("「%s」大小不符：声明 %d，实收 %d", names[i], meta.Size, written)
 			}
 
 			digests[i] = sum
@@ -955,6 +1191,7 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 			}
 			if dup != "" {
 				_ = os.Remove(pp)
+				_ = os.Remove(pp + partMetaSuffix)
 				dedupHits++
 				savedPaths = append(savedPaths, dup)
 				total += written - wantOffset
@@ -965,13 +1202,13 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 				reserved[final] = true
 				finalAbs := filepath.Join(destDir, filepath.FromSlash(final))
 				if err := os.MkdirAll(filepath.Dir(finalAbs), 0o755); err != nil {
-					return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-						fmt.Errorf("创建目录失败：%w", err)
+					return failWith("创建目录失败：%v", err)
 				}
 				if err := os.Rename(pp, finalAbs); err != nil {
-					return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-						fmt.Errorf("落盘「%s」失败：%w", names[i], err)
+					return failWith("落盘「%s」失败：%v", names[i], err)
 				}
+				// 残件指纹小文件跟着转正一起消失：它只属于传输中间态。
+				_ = os.Remove(pp + partMetaSuffix)
 				savedPaths = append(savedPaths, finalAbs)
 				total += written - wantOffset
 				diskTotal += written
@@ -980,23 +1217,19 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 
 		end, err := readControl(ctrlReader)
 		if err != nil {
-			return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-				fmt.Errorf("读取文件结束帧 %d 失败：%w", i, err)
+			return failWith("读取文件结束帧 %d 失败：%v", i, err)
 		}
 		if end.Type != ctrlFileEnd || end.Index != i {
-			return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-				fmt.Errorf("协议错误：文件结束帧不符（期望 %d）", i)
+			return failWith("协议错误：文件结束帧不符（期望 %d）", i)
 		}
 	}
 
 	done, err := readControl(ctrlReader)
 	if err != nil {
-		return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-			fmt.Errorf("读取整单结束帧失败：%w", err)
+		return failWith("读取整单结束帧失败：%v", err)
 	}
 	if done.Type != ctrlTransferEnd {
-		return resultOf(manifest, diskTotal, started, false, savedPaths, texts, peerFP),
-			fmt.Errorf("协议错误：期望整单结束，收到 %s", done.Type)
+		return failWith("协议错误：期望整单结束，收到 %s", done.Type)
 	}
 
 	// 回传逐文件摘要，由发送方比对。
@@ -1218,6 +1451,52 @@ func Probe(ctx context.Context, addr, expectedFingerprint string) (time.Duration
 	return time.Since(started), nil
 }
 
+/**
+ * PullClipboard 取回对方的剪贴板内容。
+ *
+ * 请求方只发一个 clip-req 帧；接收方决定是否交出（桌面层只对白名单设备
+ * 放行——剪贴板里可能躺着密码与验证码）。整条通道走与文件传输相同的
+ * TLS + 指纹校验，取回的内容本身就是「对方发的文本」，后续校验天然成立。
+ *
+ * 等应答最多 6 秒：正常情况是一来一回的毫秒级，超时基本等于「对面是旧版
+ * 客户端（不认识这个帧，按协议错误挂断）」或「对面卡死了」。
+ */
+func PullClipboard(ctx context.Context, addr, expectedFingerprint string) (string, error) {
+	conn, err := dialPeer(ctx, addr, expectedFingerprint)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = conn.CloseWithError(0, "") }()
+
+	pctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+
+	stream, err := conn.OpenStreamSync(pctx)
+	if err != nil {
+		return "", fmt.Errorf("打开取回流失败：%w", err)
+	}
+	if err := writeControl(stream, control{Type: ctrlClipReq}); err != nil {
+		return "", fmt.Errorf("发送取回请求失败：%w", err)
+	}
+	msg, err := readControl(newLineReader(stream))
+	if err != nil {
+		return "", fmt.Errorf("对方没有回应取回请求（旧版本不支持这个功能）：%w", err)
+	}
+	if msg.Type == ctrlBusy {
+		return "", fmt.Errorf("%w（%s）", ErrPeerBusy, strings.TrimSpace(msg.Error))
+	}
+	if msg.Type != ctrlClipRes {
+		return "", fmt.Errorf("对方回应异常：%s", msg.Type)
+	}
+	if text := strings.TrimRight(msg.Clip, "\n"); strings.TrimSpace(text) != "" {
+		return text, nil
+	}
+	if msg.Error != "" {
+		return "", errors.New(msg.Error)
+	}
+	return "", errors.New("对方剪贴板没有文本")
+}
+
 func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts SendOptions, onProgress func(Progress)) (Result, error) {
 	conn, err := dialPeer(ctx, addr, opts.ExpectedFingerprint)
 	if err != nil {
@@ -1236,12 +1515,58 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 	}
 	ctrlReader := newLineReader(ctrlStream)
 
+	/**
+	 * 控制帧统一由**一个**读 goroutine 拾取，再按阶段分发到 ctrlCh。
+	 *
+	 * 为什么不能每个阶段各开一个 goroutine 直接读 ctrlReader：resume 等待
+	 * 超时的兼容路径（对端是旧版本、根本不发 resume）会让那个 goroutine 继续
+	 * 挂在 readControl 上，之后「等摘要」的 goroutine 就和它**并发读同一个
+	 * lineReader**——数据竞争、帧被劈成两半，-race 必报。
+	 * 单读者 + 带缓冲通道把竞态连根拔掉：早到的帧不丢，只是等到对应阶段再消费；
+	 * 会话结束时 conn 关闭，读 goroutine 读到错误后自行退出，不泄漏。
+	 */
+	type ctrlMsg struct {
+		msg control
+		err error
+	}
+	ctrlCh := make(chan ctrlMsg, 8)
+	go func() {
+		for {
+			msg, err := readControl(ctrlReader)
+			if err != nil {
+				select {
+				case ctrlCh <- ctrlMsg{err: err}:
+				default:
+				}
+				return
+			}
+			select {
+			case ctrlCh <- ctrlMsg{msg: msg}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
 	var total int64
 	for _, f := range files {
 		total += f.Size
 	}
 
-	if err := writeControl(ctrlStream, control{Type: ctrlManifest, Files: files, Total: total, From: opts.FromName}); err != nil {
+	/**
+	 * 传输口令：设置了口令就生成一张证明放进 manifest。
+	 *
+	 * 每次发送换新盐；证明覆盖文件清单（见 computeAuthProof）。
+	 * 接收端没有口令或口令不对时会在开流之前拒收，
+	 * 发送端从「对方拒绝接收：传输口令不匹配」里得到人话原因。
+	 */
+	var auth *authProof
+	if strings.TrimSpace(opts.Passphrase) != "" {
+		salt := newAuthSalt()
+		auth = &authProof{Salt: salt, Proof: computeAuthProof(salt, opts.Passphrase, files)}
+	}
+
+	if err := writeManifest(ctrlStream, files, total, opts.FromName, auth); err != nil {
 		return Result{}, fmt.Errorf("发送清单失败：%w", err)
 	}
 
@@ -1266,41 +1591,41 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 	resumeOffsets := map[int]int64{}
 	awaitConfirm := false
 	{
-		resumeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		type resumeResult struct {
-			msg control
-			err error
-		}
-		rc := make(chan resumeResult, 1)
-		go func() {
-			msg, err := readControl(ctrlReader)
-			rc <- resumeResult{msg: msg, err: err}
-		}()
-
-		select {
-		case <-resumeCtx.Done():
-			// 对端是旧版本（不发 resume）：按全量传输处理
-			cancel()
-		case r := <-rc:
-			cancel()
-			if r.err == nil && r.msg.Type == ctrlBusy {
-				// 对方正忙：这是可重试的，交一个单独的哨兵给上层决定要不要退避。
-				return Result{}, fmt.Errorf("%w（%s）", ErrPeerBusy, strings.TrimSpace(r.msg.Error))
-			}
-			if r.err == nil && r.msg.Type == ctrlError {
-				// 接收端在开始接数据前就拒了（超限 / 空间不足 / 路径不可用）
-				return Result{}, fmt.Errorf("对方拒绝接收：%s", r.msg.Error)
-			}
-			if r.err == nil && r.msg.Type == ctrlResume {
-				resumeOffsets = r.msg.Offsets
-				awaitConfirm = r.msg.Await == awaitAsk
-				for i, off := range resumeOffsets {
-					// 防御：对端给的偏移超出声明尺寸说明协议错乱，按 0 处理重新传
-					if i < 0 || i >= len(files) || off < 0 || off > files[i].Size {
-						delete(resumeOffsets, i)
-						continue
+		resumeTimer := time.NewTimer(5 * time.Second)
+		defer resumeTimer.Stop()
+	waitResume:
+		for {
+			select {
+			case <-ctx.Done():
+				break waitResume
+			case <-resumeTimer.C:
+				// 对端是旧版本（不发 resume）：按全量传输处理
+				break waitResume
+			case r := <-ctrlCh:
+				if r.err != nil {
+					break waitResume
+				}
+				switch r.msg.Type {
+				case ctrlBusy:
+					// 对方正忙：这是可重试的，交一个单独的哨兵给上层决定要不要退避。
+					return Result{}, fmt.Errorf("%w（%s）", ErrPeerBusy, strings.TrimSpace(r.msg.Error))
+				case ctrlError:
+					// 接收端在开始接数据前就拒了（超限 / 空间不足 / 路径不可用）
+					return Result{}, fmt.Errorf("对方拒绝接收：%s", r.msg.Error)
+				case ctrlResume:
+					resumeOffsets = r.msg.Offsets
+					awaitConfirm = r.msg.Await == awaitAsk
+					for i, off := range resumeOffsets {
+						// 防御：对端给的偏移超出声明尺寸说明协议错乱，按 0 处理重新传
+						if i < 0 || i >= len(files) || off < 0 || off > files[i].Size {
+							delete(resumeOffsets, i)
+							continue
+						}
+						sent += off
 					}
-					sent += off
+					break waitResume
+				default:
+					// 协议外帧：忽略，继续等 resume
 				}
 			}
 		}
@@ -1318,30 +1643,27 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 		if timeout <= 0 {
 			timeout = 3 * time.Minute
 		}
-		dctx, dcancel := context.WithTimeout(ctx, timeout)
-		type decisionResult struct {
-			msg control
-			err error
-		}
-		dc := make(chan decisionResult, 1)
-		go func() {
-			msg, err := readControl(ctrlReader)
-			dc <- decisionResult{msg: msg, err: err}
-		}()
-		select {
-		case <-dctx.Done():
-			dcancel()
-			return Result{}, fmt.Errorf("等待对方确认接收超时")
-		case d := <-dc:
-			dcancel()
-			if d.err != nil {
-				return Result{}, fmt.Errorf("读取对方决定失败：%w", d.err)
-			}
-			if d.msg.Type != ctrlDecision {
-				return Result{}, fmt.Errorf("协议错误：期望接收决定，收到 %s", d.msg.Type)
-			}
-			if !d.msg.Accept {
-				return Result{}, ErrRejected
+		decisionTimer := time.NewTimer(timeout)
+		defer decisionTimer.Stop()
+	waitDecision:
+		for {
+			select {
+			case <-ctx.Done():
+				return Result{}, fmt.Errorf("等待对方确认接收超时")
+			case <-decisionTimer.C:
+				return Result{}, fmt.Errorf("等待对方确认接收超时")
+			case d := <-ctrlCh:
+				if d.err != nil {
+					return Result{}, fmt.Errorf("读取对方决定失败：%w", d.err)
+				}
+				if d.msg.Type != ctrlDecision {
+					// 协议外帧：忽略，继续等决定
+					continue waitDecision
+				}
+				if !d.msg.Accept {
+					return Result{}, ErrRejected
+				}
+				break waitDecision
 			}
 		}
 	}
@@ -1408,42 +1730,57 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 	}
 
 	// 等对端回摘要。给 2 分钟：GB 级文件算 sha256 也要一会儿。
-	digestCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-
-	type readResult struct {
-		msg control
-		err error
-	}
-	ch := make(chan readResult, 1)
-	go func() {
-		msg, err := readControl(ctrlReader)
-		ch <- readResult{msg: msg, err: err}
-	}()
+	// 期间到达的 error 帧说明接收端**中途失败**（磁盘满、写盘失败、大小不符）：
+	// 必须把真实原因带回给发送方，而不是让它看到一句 "Application error 0x0"。
+	digestTimer := time.NewTimer(2 * time.Minute)
+	defer digestTimer.Stop()
 
 	res := Result{FileCount: len(files), TotalBytes: sent, PeerFingerprint: peerFP}
 
-	select {
-	case <-digestCtx.Done():
-		// 对端没回摘要（可能算得慢或已退出）：字节已送达，但一致性未证实
-		res.Duration = time.Since(started)
-		return res, nil
-	case r := <-ch:
-		res.Duration = time.Since(started)
-		if r.err != nil || r.msg.Type != ctrlDigests {
+	var gotDigests control
+waitDigest:
+	for {
+		select {
+		case <-ctx.Done():
+			digestTimer.Stop()
+			res.Duration = time.Since(started)
 			return res, nil
+		case <-digestTimer.C:
+			// 对端没回摘要（可能算得慢或已退出）：字节已送达，但一致性未证实
+			res.Duration = time.Since(started)
+			return res, nil
+		case r := <-ctrlCh:
+			if r.err != nil {
+				res.Duration = time.Since(started)
+				return res, nil
+			}
+			switch r.msg.Type {
+			case ctrlDigests:
+				gotDigests = r.msg
+				break waitDigest
+			case ctrlError:
+				// 接收端中途失败：继续等一拍看有没有摘要是没意义的（它已经不收了），
+				// 直接把原因报给发送方。错误帧比 QUIC 关闭码先到是常态，
+				// 先到后到都拦得住（统一读者不丢帧）。
+				return Result{}, fmt.Errorf("对方接收失败：%s", r.msg.Error)
+			default:
+				// 协议外帧：忽略，继续等摘要
+			}
 		}
+	}
+	res.Duration = time.Since(started)
+	{
 		var mismatches []int
 		for i := range files {
-			theirs, ok := r.msg.Digests[i]
+			theirs, ok := gotDigests.Digests[i]
 			if !ok || theirs != localDigests[i] {
 				mismatches = append(mismatches, i)
 			}
 		}
 		res.Verified = len(mismatches) == 0
 		res.Mismatches = mismatches
-		return res, nil
 	}
+	return res, nil
 }
 
 /**
@@ -1493,6 +1830,12 @@ func sendFileFrom(ctx context.Context, w io.Writer, path string, startAt int64, 
 			if err := ctx.Err(); err != nil {
 				return "", startAt, err
 			}
+			// 暂停门禁必须接进这个循环：GB 级文件的续传校验是一段纯磁盘 IO，
+			// 不接入的话用户点「暂停」后界面会无响应几十秒（闸门只拦数据循环）。
+			// gate.Wait 同时覆盖取消：ctx 结束时立即返回。
+			if err := gate.Wait(ctx); err != nil {
+				return "", startAt, err
+			}
 			want := int64(len(prefixBuf))
 			if remain := startAt - hashed; remain < want {
 				want = remain
@@ -1515,23 +1858,18 @@ func sendFileFrom(ctx context.Context, w io.Writer, path string, startAt int64, 
 
 	var sent = startAt
 	/*
-	 * 限速时把每次读取缩小到「约 100ms 的数据量」。
+	 * 分片大小按限速档位选，而不是一律 bps/10。
 	 *
-	 * 直接用 1 MiB 分片 + 事后等待是不行的：1 MiB 在 1 MB/s 的限速下要睡 1 秒，
-	 * 而单次等待如果被截断（为了「取消要快」），实际速率就会远超设定值
-	 * （截到 250ms → 4 倍速）。缩小读取粒度之后，每次只需睡 ~100ms，
-	 * 既精确又能在取消时最多等 100ms 就退出。
+	 * 旧版把每片缩到「约 100ms 的数据量」来保证取消响应，但撞上了两个真实约束：
+	 *  - Windows 定时器粒度 ~15.6ms：低速时每片睡 100ms，误差最高 15%；
+	 *  - 高速时 100ms 的数据量远超 1MiB 分片上限，每次睡 <0.1ms，
+	 *    实际睡的是一整个定时器周期——10240 MB/s 实际只能跑到 ~70 MB/s。
+	 *
+	 * 现在按档位放大分片（低速 ~330ms 一片、高速最大 8MiB 一片），
+	 * 配合 rateLimiter 里「小于 2ms 的等待直接跳过」，误差压到 ~3% 以内，
+	 * 高速档不再被定时器钳死；取消响应仍在亚秒级（见 Gate.Wait）。
 	 */
-	bufSize := ChunkSize
-	if bps > 0 {
-		bufSize = int(bps / 10)
-		if bufSize < 4096 {
-			bufSize = 4096
-		}
-		if bufSize > ChunkSize {
-			bufSize = ChunkSize
-		}
-	}
+	bufSize := limiterBufSize(bps)
 	buf := make([]byte, bufSize)
 	// 限速器只统计「真正上网的字节」，续传前缀不算进来，否则一上来就要睡很久。
 	lim := newRateLimiter(bps)
@@ -1576,15 +1914,21 @@ func sendFileFrom(ctx context.Context, w io.Writer, path string, startAt int64, 
  * 不引 golang.org/x/time/rate：这里只需要一个单调的平均速率，不需要突发桶；
  * 多一个依赖换来的只是更漂亮的 API。
  *
- * 每次等待不再截断：调用方已把分片缩到「约 100ms 的数据量」，
- * 所以单次等待天然就是百毫秒级，取消最多等这么久。
- * （旧版把等待截到 250ms，代价是低速限速形同虚设：1 MB/s 变成 4 MB/s。）
+ * 等待策略是「调度表 + 容忍带」：每次按累计字节数算出理想耗时，
+ * 落后调度不足 2ms 时直接跳过等待（微睡一次的成本是一整个定时器周期，
+ * 不睡反而更准），落后多了再睡满差额。长期平均速率由调度表保证，
+ * 短时突发被 QUIC 流控窗口吸收。
  */
 type rateLimiter struct {
 	bps     int64
 	start   time.Time
 	written int64
 }
+
+// skipWaitUnder 是「不值得睡一次定时器」的等待时长下限。
+// Windows 上 time.Sleep 的实际粒度约 15.6ms，睡 2ms 实际睡 15ms+，
+// 反而把速率压低一个数量级；跳过它，差额由下一次一起还。
+const skipWaitUnder = 2 * time.Millisecond
 
 func newRateLimiter(bps int64) *rateLimiter {
 	if bps <= 0 {
@@ -1599,8 +1943,35 @@ func (r *rateLimiter) wait(n int64) {
 	}
 	r.written += n
 	want := time.Duration(float64(r.written) / float64(r.bps) * float64(time.Second))
-	if ahead := want - time.Since(r.start); ahead > 0 {
+	if ahead := want - time.Since(r.start); ahead >= skipWaitUnder {
 		time.Sleep(ahead)
+	}
+}
+
+// limiterBufSize 按限速档位选择数据分片大小。
+//
+// 低速档：每片 ~330ms 的数据量，单次睡眠长，定时器粒度误差 ≤ ~3%
+//（旧版 100ms 一片时误差 ~15%）；下限 32 KiB 保证极低速（<96 KB/s）不至于
+// 一片塞太久。高速档：8 MiB 一片，减少睡眠次数，配合容忍带让
+// 10240 MB/s 的档位真正跑得起来。
+func limiterBufSize(bps int64) int {
+	if bps <= 0 {
+		return ChunkSize
+	}
+	switch {
+	case bps >= 512<<20:
+		return 8 << 20
+	case bps >= 100<<20:
+		return ChunkSize
+	default:
+		n := int(bps / 3)
+		if n < 32<<10 {
+			n = 32 << 10
+		}
+		if n > ChunkSize {
+			n = ChunkSize
+		}
+		return n
 	}
 }
 
@@ -1628,10 +1999,12 @@ func writeStreamToFile(r io.Reader, path string, expected int64, onChunk func(in
  *    注意这里没有用 O_APPEND：O_APPEND 会强制每次写都回到文件末尾，
  *    而我们需要先读前缀算摘要、再定位写，混用会写错位置。
  *
- * 3. **分段 Sync**。每 32 MiB fsync 一次，把「已落盘但还在页缓存」的窗口压小。
+ * 3. **分段 Sync + sidecar 指纹**。每 32 MiB fsync 一次，把「已落盘但还在页缓存」
+ *    的窗口压小；同时在 .ydmeta sidecar 里记下「已写入字节数 + 这部分的 sha256」。
  *    不做 Sync 的话，进程被 kill 后文件长度可能是 0 或短于实际写入量，
  *    下次续传就会从一个偏小的偏移重新要数据（无害但白传）；做了 Sync，
- *    最坏情况是重传最近 32 MiB。
+ *    最坏情况是重传最近 32 MiB。sidecar 则让下一次续传能**校验内容**，
+ *    同名异容的残件不会被误当成续传起点（见 verifyPartPrefix）。
  */
 func receiveIntoFile(
 	r io.Reader,
@@ -1700,6 +2073,9 @@ func receiveIntoFile(
 				if err := f.Sync(); err != nil {
 					return received, "", fmt.Errorf("落盘失败：%w", err)
 				}
+				// Sync 落定后同步更新 sidecar：此刻 hasher 的状态恰好覆盖
+				// [0, received)，Sum() 拿到的就是这部分内容的 sha256。
+				writePartMeta(path, partMeta{Size: received, Digest: hex.EncodeToString(hasher.Sum(nil))})
 				sinceSync = 0
 			}
 		}
@@ -1714,6 +2090,10 @@ func receiveIntoFile(
 	if err := f.Sync(); err != nil {
 		return received, "", fmt.Errorf("落盘失败：%w", err)
 	}
+	// 收尾时也写一份 sidecar：进程若在「已收完、还没改名」的窗口里挂掉，
+	// 下次启动仍能凭指纹确认这份残件是完整的，直接按 offset==expected 续传
+	// （实收 0 字节）后照常转正，而不是把已经传完的 GB 级文件整个删掉重来。
+	writePartMeta(path, partMeta{Size: received, Digest: hex.EncodeToString(hasher.Sum(nil))})
 
 	// 尺寸校验放在这里而不是调用方：调用方拿到 received 之后还要判断，
 	// 但两者不一致时错误信息需要带上 expected，只有这里同时知道两个值。
@@ -1725,6 +2105,55 @@ func receiveIntoFile(
 }
 
 /* ─────────────── 控制帧读写 ─────────────── */
+
+// manifestPageFiles 是 manifest 分页的每页文件数。
+//
+// 512 个文件的 JSON（含路径）约 50~100 KB，远小于任何一层的缓冲与协议上限；
+// 而常规批次（≤512 个文件）永远走单帧路径，与旧版完全兼容。
+// 「几万个小文件的单批 manifest 直接超限报错」从此只存在于历史记录里。
+const manifestPageFiles = 512
+
+// authKey 由口令与盐派生 HMAC 密钥。域分隔符防止不同用途的派生互相串线。
+func authKey(saltHex, passphrase string) []byte {
+	h := sha256.Sum256([]byte("yankdrop-pw-v1|" + saltHex + "|" + passphrase))
+	return h[:]
+}
+
+// computeAuthProof 计算传输口令的握手证明。
+//
+// 证明覆盖 salt 与整个文件清单（名字 + 声明大小）：改一个文件名、换一批
+// 文件，证明就对不上。中间的 0x1f 分隔符避免「a.txt + 12b」与「a.tx + t12b」
+// 这类拼接歧义。
+func computeAuthProof(saltHex, passphrase string, files []FileEntry) string {
+	mac := hmac.New(sha256.New, authKey(saltHex, passphrase))
+	_, _ = mac.Write([]byte(saltHex))
+	for _, f := range files {
+		_, _ = mac.Write([]byte(f.Name))
+		_, _ = mac.Write([]byte{0})
+		_, _ = mac.Write([]byte(strconv.FormatInt(f.Size, 10)))
+		_, _ = mac.Write([]byte{0x1f})
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// authProofValid 用接收方的口令核对发送方的证明。常量时间比较。
+func authProofValid(proof *authProof, passphrase string, files []FileEntry) bool {
+	if proof == nil || proof.Salt == "" || proof.Proof == "" || passphrase == "" {
+		return false
+	}
+	want := computeAuthProof(proof.Salt, passphrase, files)
+	return subtle.ConstantTimeCompare([]byte(want), []byte(strings.ToLower(proof.Proof))) == 1
+}
+
+// newAuthSalt 生成 16 字节随机盐的 hex。rand 失败时退化为时间戳：
+// 口令握手在没有系统熵的环境里退化为「防错不防敌」，比直接失败可用。
+func newAuthSalt() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}
 
 // writeControl 写一行 JSON。用换行分隔而不是长度前缀：
 // 控制帧很小，换行分隔更省事，也方便用眼睛调试。
@@ -1750,38 +2179,118 @@ func readControl(r *lineReader) (control, error) {
 	return msg, nil
 }
 
-// lineReader 按字节读出一行，不依赖 bufio.Scanner（后者有 64KB 上限且行为不一致）。
+/**
+ * writeManifest 把（可能很大的）文件清单发给对端。
+ *
+ * ≤ manifestPageFiles 时与旧版完全一致：单帧 manifest。
+ * 超过时分页：首帧 More=true + 第一页，续页帧 ctrlManifestMore，
+ * 最后一页 More=false。接收端在回 resume 之前会把所有页读完，
+ * 因此发送端发完所有页才进入「等 resume」——时序没有第二种。
+ */
+func writeManifest(w io.Writer, files []FileEntry, total int64, from string, auth *authProof) error {
+	if len(files) <= manifestPageFiles {
+		return writeControl(w, control{Type: ctrlManifest, Files: files, Total: total, From: from, Auth: auth})
+	}
+	for start := 0; start < len(files); start += manifestPageFiles {
+		end := start + manifestPageFiles
+		if end > len(files) {
+			end = len(files)
+		}
+		page := files[start:end]
+		more := end < len(files)
+		var err error
+		if start == 0 {
+			err = writeControl(w, control{Type: ctrlManifest, Files: page, Total: total, From: from, Auth: auth, More: more})
+		} else {
+			err = writeControl(w, control{Type: ctrlManifestMore, Files: page, More: more})
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+/**
+ * readManifest 读完整份清单：manifest 帧之后，只要 More=true 就继续收
+ * 同类型续页帧。旧版发送端永远单帧，这个循环一次都不会转。
+ */
+func readManifest(r *lineReader) (control, error) {
+	first, err := readControl(r)
+	if err != nil {
+		return control{}, err
+	}
+	if first.Type != ctrlManifest {
+		return first, nil // 交给调用方按「期望 manifest」报错（探测/忙/错误帧都在这条路上）
+	}
+	files := first.Files
+	for first.More {
+		page, err := readControl(r)
+		if err != nil {
+			return control{}, fmt.Errorf("读取清单续页失败：%w", err)
+		}
+		if page.Type != ctrlManifestMore {
+			return control{}, fmt.Errorf("协议错误：期望清单续页，收到 %s", page.Type)
+		}
+		files = append(files, page.Files...)
+		first.More = page.More
+	}
+	first.Files = files
+	return first, nil
+}
+
+// lineReader 按行读控制帧。
+//
+// 旧实现逐字节 Read：1 MB 的 manifest 就是 100 万次小读取，每次都穿过
+// QUIC 流的接收路径，纯开销。现在用 bufio.Reader 批量预读（32 KB 一批），
+// 热路径只在缓冲耗尽时真正碰流；行拼接仍在我们自己的缓冲里做，
+// 因为不用 bufio.Scanner——它有 64KB 行上限，且把换行策略藏在内部。
 type lineReader struct {
-	r   io.Reader
+	br  *bufio.Reader
 	buf []byte
 }
 
+// maxControlFrame 是单帧读取上限：防御对端异常或恶意输入把内存吃穿。
+// 16 MiB 约够 19 万个文件的摘要帧；再大的清单应当分页（见 writeManifest）。
+const maxControlFrame = 16 << 20
+
 func newLineReader(r io.Reader) *lineReader {
-	return &lineReader{r: r, buf: make([]byte, 0, 512)}
+	return &lineReader{br: bufio.NewReaderSize(r, 32*1024), buf: make([]byte, 0, 512)}
 }
 
 func (l *lineReader) ReadLine() ([]byte, error) {
-	tmp := make([]byte, 1)
+	l.buf = l.buf[:0]
 	for {
-		n, err := l.r.Read(tmp)
-		if n > 0 {
-			if tmp[0] == '\n' {
-				out := l.buf
-				l.buf = make([]byte, 0, 512)
-				return out, nil
-			}
-			l.buf = append(l.buf, tmp[0])
-			// 控制帧不该超过 1MB，超了说明协议错乱，直接失败而不是吃内存
-			if len(l.buf) > 1<<20 {
+		chunk, err := l.br.ReadSlice('\n')
+		if len(chunk) > 0 {
+			if len(l.buf)+len(chunk) > maxControlFrame {
 				return nil, errors.New("控制帧过大，协议可能已错乱")
 			}
+			l.buf = append(l.buf, chunk...)
 		}
-		if err != nil {
-			if errors.Is(err, io.EOF) && len(l.buf) > 0 {
-				out := l.buf
-				l.buf = nil
+		switch {
+		case err == nil:
+			// ReadSlice 返回 nil 错误时 chunk 以 '\n' 结尾：去掉行尾换行（容忍 \r\n）
+			line := l.buf
+			if n := len(line); n > 0 && line[n-1] == '\n' {
+				line = line[:n-1]
+			}
+			if n := len(line); n > 0 && line[n-1] == '\r' {
+				line = line[:n-1]
+			}
+			out := make([]byte, len(line))
+			copy(out, line)
+			return out, nil
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue // 行比缓冲长：继续累积，直到见换行或超限
+		case errors.Is(err, io.EOF):
+			if len(l.buf) > 0 {
+				out := make([]byte, len(l.buf))
+				copy(out, l.buf)
 				return out, nil
 			}
+			return nil, io.EOF
+		default:
 			return nil, err
 		}
 	}
@@ -1866,18 +2375,58 @@ func sanitizeRelPath(raw string) string {
 	return strings.Join(clean, "/")
 }
 
+// windowsReservedNames 是 Windows 的保留设备名（不区分大小写）。
+// 「CON.txt」这类「保留名 + 扩展名」在 Windows 上同样是保留的。
+var windowsReservedNames = map[string]bool{
+	"con": true, "prn": true, "aux": true, "nul": true,
+	"com1": true, "com2": true, "com3": true, "com4": true, "com5": true,
+	"com6": true, "com7": true, "com8": true, "com9": true,
+	"lpt1": true, "lpt2": true, "lpt3": true, "lpt4": true, "lpt5": true,
+	"lpt6": true, "lpt7": true, "lpt8": true, "lpt9": true,
+}
+
 func sanitizeFilename(s string) string {
 	bad := []string{"<", ">", ":", `"`, "|", "?", "*", "\x00"}
 	for _, b := range bad {
 		s = replaceAll(s, b, "_")
 	}
 	if len(s) > 200 {
-		s = s[:200]
+		// 截断按字节预算、逐 rune 累加（与 lanshare.sanitizeName 同一套口径）：
+		// 按字节直接切会把一个汉字劈成两半，落盘后就是一个非法 UTF-8 的名字，
+		// Windows 与手机上都显示成方框。
+		s = truncateUTF8Budget(s, 200)
+	}
+	// Windows 会把尾随的点与空格剥掉：`report. ` 存盘变成 `report`，
+	// 续传判据、冲突改名、去重比对都会跟着错位，还可能被用来构造
+	// 「看起来不同、实际同名」的路径。统一剥掉，让两端判定一致。
+	s = strings.TrimRight(s, ". ")
+	// 保留设备名（CON / NUL / COM1 …）不能直接落盘：Windows 上 os.OpenFile
+	// 会把它们解析成设备而不是文件，写入的内容凭空消失。前缀一个下划线
+	// 让它变成普通文件名；同目录下与「_CON」的冲突由改名机制兜底。
+	if stem := strings.ToLower(s); windowsReservedNames[stem] {
+		s = "_" + s
+	} else if i := strings.LastIndex(s, "."); i > 0 && windowsReservedNames[strings.ToLower(s[:i])] {
+		s = "_" + s
 	}
 	if s == "" {
 		s = "file"
 	}
 	return s
+}
+
+// truncateUTF8Budget 在字节预算内按 rune 边界截断，绝不产出非法 UTF-8。
+func truncateUTF8Budget(s string, budget int) string {
+	if len(s) <= budget {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if b.Len()+utf8.RuneLen(r) > budget {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func replaceAll(s, old, new string) string {

@@ -124,6 +124,11 @@ export const api = {
   findInstaller:  () => bridge.call('FindInstaller'),
   sendInstaller:  (addr) => bridge.call('SendInstaller', addr),
   openDownloadPage: () => bridge.call('OpenDownloadPage'),
+  /* 新增：剪贴板取回 / 日志文件夹 / 近 30 天统计 / 流式自检 */
+  pullClipboardFrom: (addr, fp) => bridge.call('PullClipboardFrom', addr, fp || ''),
+  openLogFolder:  () => bridge.call('OpenLogFolder'),
+  stats30d:       () => bridge.call('Stats30d'),
+  selfCheckAsync: () => bridge.call('SelfCheckAsync'),
 };
 
 // ─── 事件订阅 ───
@@ -141,6 +146,9 @@ export const events = {
   onIncoming:       (h) => bridge.on('transfer:incoming', h),
   onIncomingCanceled:(h)=> bridge.on('transfer:incoming-canceled', h),
   onOpenFiles:      (h) => bridge.on('app:open-files', h),
+  /* 流式自检：逐项推送 + 完成快照 */
+  onSelfCheck:      (h) => bridge.on('app:selfcheck', h),
+  onSelfCheckDone:  (h) => bridge.on('app:selfcheck-done', h),
 };
 
 // ─── 原生文件拖放 ───
@@ -314,13 +322,6 @@ const mock = {
       case 'StopLanShare':  mockShare = { active: false }; return Promise.resolve();
       case 'GetLanShare':   return Promise.resolve(mockShare);
       case 'SharePathsToPhone': return Promise.resolve((args[0] || []).length);
-      case 'SelfCheck': return Promise.resolve([
-        { id: 'listen', status: 'ok', detail: '正在 192.168.1.23:45888 上等待投递' },
-        { id: 'mdns', status: 'ok', detail: '听到 2 台设备在广播' },
-        { id: 'iface', status: 'warn', detail: '有 2 块网卡（Wi-Fi / Ethernet），对方连不上时先在设置里换一块试试' },
-        { id: 'disk', status: 'ok', detail: '可用空间 128.4 GB' },
-        { id: 'firewall', status: 'warn', action: 'firewall', detail: '没找到 YankDrop 的防火墙规则（预览模式）' },
-      ]);
       case 'AddFirewallRule': return Promise.resolve();
       case 'PauseTransfer': return Promise.resolve();
       case 'RotateShareToken':
@@ -336,6 +337,40 @@ const mock = {
       case 'ExportHistoryCSV': return Promise.resolve('C:/Users/demo/yankdrop-history.csv');
       case 'InstallUpdate':
       case 'DownloadUpdate': return Promise.reject(new Error('yd:update-failed|preview mode'));
+      // 新增能力：预览模式给可交互的假实现，方便验收 UI。
+      case 'PullClipboardFrom': fire('app:toast', '预览模式：已取回对方剪贴板（模拟）'); return Promise.resolve();
+      case 'OpenLogFolder': fire('app:toast', '预览模式：将打开日志文件夹'); return Promise.resolve();
+      case 'Stats30d': {
+        const day = 86400, now = Math.floor(Date.now() / 1000);
+        return Promise.resolve({
+          days: 30, bytes: 3.6 * 1024 ** 3, count: 27, sentBytes: 2.1 * 1024 ** 3, recvBytes: 1.5 * 1024 ** 3,
+          failCount: 2, topSend: '会议室 · 投影 PC', topRecv: '前台的小米笔记本',
+          perDay: Array.from({ length: 30 }, (_, i) => Math.max(0, Math.round(Math.sin(i / 3) * 3e8 + (i % 7 === 0 ? 2e8 : 0)))),
+          now,
+        });
+      }
+      case 'SelfCheck': return Promise.resolve([
+        { id: 'listen', status: 'ok', detail: '正在 192.168.1.23:45888 上等待投递' },
+        { id: 'mdns', status: 'ok', detail: '听到 2 台设备在广播' },
+        { id: 'iface', status: 'warn', detail: '有 2 块网卡（Wi-Fi / Ethernet），对方连不上时先在设置里换一块试试' },
+        { id: 'disk', status: 'ok', detail: '可用空间 128.4 GB' },
+        { id: 'firewall', status: 'warn', action: 'firewall', detail: '没找到 YankDrop 的防火墙规则（预览模式）' },
+      ]);
+      case 'SelfCheckAsync': {
+        // 预览模式也走流式：逐项延迟推出，验收「逐项亮灯」的效果。
+        const items = [
+          { id: 'listen', status: 'ok', detail: '正在 192.168.1.23:45888 上等待投递' },
+          { id: 'mdns', status: 'ok', detail: '听到 2 台设备在广播' },
+          { id: 'iface', status: 'warn', detail: '有 2 块网卡（Wi-Fi / Ethernet），对方连不上时先在设置里换一块试试' },
+          { id: 'disk', status: 'ok', detail: '可用空间 128.4 GB' },
+          { id: 'firewall', status: 'warn', action: 'firewall', detail: '没找到 YankDrop 的防火墙规则（预览模式）' },
+        ];
+        items.forEach((c, i) => setTimeout(() => {
+          fire('app:selfcheck', c);
+          if (i === items.length - 1) fire('app:selfcheck-done', items);
+        }, 150 * (i + 1)));
+        return Promise.resolve();
+      }
       default: return Promise.resolve();
     }
   },

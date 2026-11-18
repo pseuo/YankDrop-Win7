@@ -43,11 +43,28 @@ npm run client:gui:dev     # 前端热更新（vite :5173）
 
 ## 已知边界 / 待办
 
-1. **设置未持久化**：`SetSettings` 目前只存内存，重启丢失。下一步落盘到 `os.UserConfigDir()/yankdrop/settings.json`。
+1. **Win7 出包**：需打包 WebView2 Runtime **109 固定版**（110+ 不支持 Win7），前端自动静态玻璃降级。
 2. **窗口最小化/最大化/关闭**：macOS 隐藏自绘控件用系统 traffic light；Windows/Linux 走 `Runtime.Window.*`。
-3. **Win7 出包**：需打包 WebView2 Runtime **109 固定版**（110+ 不支持 Win7），前端自动静态玻璃降级。
-4. **`cmd/yankdrop` CLI 当前无法单独编译**：`main.go` 有未提交改动引用了尚未实现的 `cmdLogin/cmdLogout/cmdWhoami/cmdPush`（PAT/登录工作进行中）。这与 GUI 无关——GUI 是独立入口 `cmd/yankdrop-gui`，已验证可编译运行。
-5. **安装包/签名**：NSIS 安装包需本机装 `makensis`（当前未装）；MSIX 需签名证书。当前交付便携 zip + 跨平台脚本，安装包待 CI 接入。
+3. **安装包/签名**：NSIS 安装包在 release CI 中自动产出（tag 触发，见 `.github/workflows/client-release.yml`）；MSIX 需签名证书，当前交付便携 zip + 未签名 NSIS。
+
+> 历史备注（均已解决，留作时间线）：设置持久化（settings.json 原子落盘）、
+> CLI 编译（`cmd/yankdrop` 已实现 send/recv/list/login/logout/whoami/push 全套，
+> `push` 支持 `--resume` 断点续传）曾列于此，现全部落地。
+
+## 版本单一源
+
+版本号收敛到 `internal/version`（`var Version`，ldflags 可覆盖）：
+
+- mDNS 广播 appv、CLI `version` 子命令、GUI 更新检查、诊断报告全部引用它；
+- release CI 按 tag 注入：`-X github.com/yankdrop/client/internal/version.Version=$tag`；
+- Windows 资源 `info.json` 由 `go run ./tools/syncversion` 同步（CI 用 `-check` 校验一致性）；
+- 此前「mdns.go 0.6.0 / README 0.6.2 / info.json 0.1.0 / 产物 v0.3.0」四处打架的问题由此终结。
+
+## 日志
+
+`internal/logging`：slog + 轮转文件（单文件 5 MB、保留 7 份），落盘
+`%AppData%/yankdrop/logs/`。设置页有「打开日志文件夹」入口。只记事件与错误，
+不记文件名与对端设备名——排障需要的是「哪一步失败、为什么」。
 
 ---
 

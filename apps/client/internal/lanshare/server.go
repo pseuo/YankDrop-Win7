@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -45,6 +46,10 @@ type Options struct {
 	DeviceName string
 	// MaxBytes 是单个文件上限，0 表示不限。
 	MaxBytes int64
+	// TokenTTL 是令牌的有效期，0 表示默认 24 小时。
+	// 二维码会被拍照、转发、投屏，令牌不该永远有效——过期后必须
+	// 回桌面端重新扫码，这是「链接泄露」最便宜的止血方式。
+	TokenTTL time.Duration
 	// OnUpload 在某个文件收完后回调（路径、字节数）——用于写历史与弹通知。
 	OnUpload func(path string, bytes int64)
 	// OnText 收到一段文本时回调（写剪贴板）。
@@ -66,15 +71,31 @@ type Server struct {
 	srv  *http.Server
 	port int
 
-	mu     sync.Mutex
+	// issuedAt 是令牌的签发时刻，TokenTTL 到期后一切请求都被拒。
+	issuedAt time.Time
+
+	mu sync.Mutex
+	// shared 是开放给手机下载的文件列表。
 	shared []SharedFile
 	// uploads 是「正在上传」的计数，防止一台手机开 20 个并发把磁盘写满。
 	uploads int
+	// urlTokenUsed 记录「URL 里的 ?t= 是否已被兑换过」。
+	//
+	// 一次性语义：第一次带 ?t= 的请求把它兑换成 HttpOnly Cookie，之后
+	// 这个查询参数立即作废——转发出去的链接（群里、大屏照片里）在第一次
+	// 打开后就不再是钥匙。页面本身靠 Cookie 继续工作，不受影响。
+	urlTokenUsed bool
 }
+
+// defaultTokenTTL 是令牌的默认有效期。
+const defaultTokenTTL = 24 * time.Hour
 
 // New 创建服务（不监听）。
 func New(opts Options) *Server {
-	return &Server{opts: opts}
+	if opts.TokenTTL <= 0 {
+		opts.TokenTTL = defaultTokenTTL
+	}
+	return &Server{opts: opts, issuedAt: time.Now()}
 }
 
 // Start 在 addr 上监听并开始服务，返回实际端口。
@@ -103,7 +124,46 @@ func (s *Server) Start(addr string) (int, error) {
 	go func() {
 		_ = s.srv.Serve(ln)
 	}()
+	// 启动时清扫孤儿 .ydpart / .ydmeta：上传写盘途中进程被杀的话，半截残件
+	// 会一直占地方。QUIC 路径有 cleanStaleParts，这里必须同样有——否则
+	// 「收件目录出现的文件一定完整」的承诺对 HTTP 路径不成立：
+	// 残件叫 `X.ydpart`，用户不会点开它，但磁盘空间在漏。
+	go cleanOrphanParts(s.opts.DestDir)
 	return s.port, nil
+}
+
+// partOrphanTTL 是孤儿 .ydpart 的保留期：超过它还没被上传续上，就认为
+// 那次上传不会再来了。与 QUIC 侧的 partFileTTL 同一量级。
+const partOrphanTTL = 7 * 24 * time.Hour
+
+// cleanOrphanParts 只扫 DestDir 顶层，删除超过保留期的 .ydpart / .ydmeta。
+// 不递归：上传只会落在顶层；条目数有上限，不为一堆孤儿文件拖住启动。
+func cleanOrphanParts(dest string) {
+	if dest == "" {
+		return
+	}
+	cutoff := time.Now().Add(-partOrphanTTL)
+	entries, err := os.ReadDir(dest)
+	if err != nil {
+		return
+	}
+	for i, e := range entries {
+		if i >= 20000 {
+			return
+		}
+		if e.IsDir() {
+			continue
+		}
+		name := strings.ToLower(e.Name())
+		if !strings.HasSuffix(name, ".ydpart") && !strings.HasSuffix(name, ".ydmeta") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dest, e.Name()))
+	}
 }
 
 // Port 返回实际监听端口。
@@ -147,11 +207,36 @@ func (s *Server) Shared() []SharedFile {
 	return out
 }
 
-// guard 做三件事：只认同网、校验令牌、加一层与内容无关的响应头。
+// guard 做五件事：只认同网、校验令牌（含过期）、拦跨站发起的请求、
+// 一次性兑换 URL 令牌、加一层与内容无关的响应头。
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isPrivateRemote(r.RemoteAddr) {
 			http.Error(w, "forbidden: LAN only", http.StatusForbidden)
+			return
+		}
+		// 令牌过期：一切请求（含 Cookie 路径）都拒。页面上的 XHR 会拿到
+		// 403，手机主人需要回桌面端重新扫码——这是刻意的，过期令牌
+		// 「继续可用到自然结束」会让有效期形同虚设。
+		if time.Since(s.issuedAt) > s.opts.TokenTTL {
+			http.Error(w, "forbidden: token expired", http.StatusForbidden)
+			return
+		}
+		/**
+		 * Sec-Fetch-Site 挡「驱动式」请求。
+		 *
+		 * 场景：同网段的恶意网页里放一句 `<a href="http://ip:port/d/f1">`，
+		 * 用户点一下（顶层导航）就悄悄下载了你开放的文件——顶层导航
+		 * 会带上 Cookie，没有这一层就防不住。现代浏览器都发这个头：
+		 *   - same-origin：本页面自己发起的请求（正常路径）；
+		 *   - none：地址栏直接输入 / 书签（正常）；
+		 *   - cross-site / same-site：别的网站发起的（一律拒绝）。
+		 * 老浏览器不发这个头：缺少头时放行——防线对准现代浏览器，
+		 * 不为旧 Safari 把整个页面弄坏。
+		 */
+		if site := r.Header.Get("Sec-Fetch-Site"); site != "" &&
+			site != "same-origin" && site != "none" {
+			http.Error(w, "forbidden: cross-site request", http.StatusForbidden)
 			return
 		}
 		/**
@@ -172,10 +257,21 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "+
 				"connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
-		// 二维码里的 token 走 query，落一次 Cookie 后续请求就不用再带。
+		// 二维码里的 token 走 query，兑换成 Cookie 后续请求就不用再带。
+		// 「一次性」：兑换过一次后，?t= 立即作废——转发出去的链接在第一次
+		// 打开后不再是钥匙（Cookie 只在第一部手机上）。
 		if q := r.URL.Query().Get("t"); q != "" {
-			if !s.tokenOK(q) {
-				http.Error(w, "forbidden: bad token", http.StatusForbidden)
+			s.mu.Lock()
+			used := s.urlTokenUsed
+			if !used && s.tokenOK(q) {
+				s.urlTokenUsed = true
+				used = false // 本次放行
+			} else {
+				used = true
+			}
+			s.mu.Unlock()
+			if used {
+				http.Error(w, "forbidden: token used or bad", http.StatusForbidden)
 				return
 			}
 			http.SetCookie(w, &http.Cookie{
@@ -184,6 +280,10 @@ func (s *Server) guard(next http.Handler) http.Handler {
 				Path:     "/",
 				HttpOnly: true,
 				SameSite: http.SameSiteLaxMode,
+				// Cookie 与令牌同寿命：过期后浏览器自己丢掉，不给「半死令牌」留尾巴。
+				// 用 __Host- 前缀需要 Secure 属性，而这个页面跑在局域网明文 http 上，
+				// Secure Cookie 会被浏览器拒收——所以用普通名字 + HttpOnly + Lax。
+				MaxAge: int(s.opts.TokenTTL / time.Second),
 			})
 			next.ServeHTTP(w, r)
 			return
@@ -304,8 +404,17 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		copyErr = errors.New("too large")
 	}
 	if copyErr != nil {
+		// 清理残件后区分「超限」（413，手机端按提示改小）与「写盘失败」
+		//（500，通用文案）。旧版把 io.Copy 的 OS 错误原文回给客户端——
+		// 那里面可能有路径、权限、磁盘拓扑信息，给浏览器另一端的人看
+		// 属于信息泄漏；给用户看也是一句英文技术黑话。
 		_ = os.Remove(part)
-		writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": copyErr.Error()})
+		if s.opts.MaxBytes > 0 && written > s.opts.MaxBytes {
+			writeJSONStatus(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "too large"})
+			return
+		}
+		slog.Warn("手机上传写盘失败", "name", name, "err", copyErr)
+		writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": "upload failed"})
 		return
 	}
 	if err := os.Rename(part, final); err != nil {
@@ -437,6 +546,19 @@ func sanitizeName(raw string) string {
 	raw = strings.Trim(raw, " .")
 	if raw == "" || raw == "." || raw == ".." {
 		return ""
+	}
+	// Windows 保留设备名（CON/NUL/COM1…，含「保留名 + 扩展名」组合）：
+	// 直接落盘时 os.OpenFile 会把它解析成设备而不是文件，写入的内容凭空消失。
+	// 前缀一个下划线让它变成普通文件名。
+	stem := raw
+	if i := strings.LastIndex(stem, "."); i > 0 {
+		stem = stem[:i]
+	}
+	switch strings.ToLower(stem) {
+	case "con", "prn", "aux", "nul",
+		"com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+		"lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9":
+		raw = "_" + raw
 	}
 	/**
 	 * 截断要按字节预算、按 rune 边界切。

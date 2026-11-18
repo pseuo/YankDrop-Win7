@@ -11,6 +11,8 @@ package desktop
 
 import (
 	"time"
+
+	"github.com/yankdrop/client/internal/crash"
 )
 
 // progressFlushInterval 是合并窗口。100ms 与前端之前的 120ms 节流基本等价，
@@ -37,7 +39,7 @@ func (s *Service) submitProgress(dto ProgressDTO) {
 	s.hubLatest[dto.TaskID] = dto
 	if !s.hubFlush {
 		s.hubFlush = true
-		go s.flushProgress()
+		crash.Guard("progress-flush", s.flushProgress)
 	}
 	s.hubMu.Unlock()
 }

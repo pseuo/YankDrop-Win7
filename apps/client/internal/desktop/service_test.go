@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yankdrop/client/internal/discovery"
+	"github.com/yankdrop/client/internal/logging"
 )
 
 // TestSyncPeersDropsOfflineDevices 锁住「设备只增不删」这个旧 bug。
@@ -21,6 +22,9 @@ func TestSyncPeersDropsOfflineDevices(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
+	// NewService 会经 logging.Init 打开 <tmp>/yankdrop/logs/yankdrop.log；
+	// Windows 上不关掉它，t.TempDir 的清理就会失败。
+	t.Cleanup(logging.Close)
 
 	s := NewService()
 	// 模拟「对方关机了，mDNS 里已经没有它」
@@ -38,6 +42,9 @@ func TestSyncPeersKeepsOnlineDevice(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
+	// NewService 会经 logging.Init 打开 <tmp>/yankdrop/logs/yankdrop.log；
+	// Windows 上不关掉它，t.TempDir 的清理就会失败。
+	t.Cleanup(logging.Close)
 
 	s := NewService()
 	s.syncPeers([]discovery.Peer{{
@@ -56,6 +63,9 @@ func TestTrustedRoundTrip(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
+	// NewService 会经 logging.Init 打开 <tmp>/yankdrop/logs/yankdrop.log；
+	// Windows 上不关掉它，t.TempDir 的清理就会失败。
+	t.Cleanup(logging.Close)
 
 	const fp = "A1B2C3D4E5F60718293A4B5C6D7E8F90"
 	if isTrusted(fp) {
@@ -89,6 +99,9 @@ func TestStartReceiveDoesNotDeadlock(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
+	// NewService 会经 logging.Init 打开 <tmp>/yankdrop/logs/yankdrop.log；
+	// Windows 上不关掉它，t.TempDir 的清理就会失败。
+	t.Cleanup(logging.Close)
 
 	s := NewService()
 	s.settings.ListenPort = 0 // 随机端口，别撞上本机正在跑的实例
@@ -113,6 +126,9 @@ func TestStartDiscoveryDoesNotDeadlock(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
+	// NewService 会经 logging.Init 打开 <tmp>/yankdrop/logs/yankdrop.log；
+	// Windows 上不关掉它，t.TempDir 的清理就会失败。
+	t.Cleanup(logging.Close)
 
 	s := NewService()
 	t.Cleanup(s.StopDiscovery)
@@ -153,6 +169,9 @@ func TestCleanupCandidatesIgnoresUnrecordedFiles(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
+	// NewService 会经 logging.Init 打开 <tmp>/yankdrop/logs/yankdrop.log；
+	// Windows 上不关掉它，t.TempDir 的清理就会失败。
+	t.Cleanup(logging.Close)
 
 	dest := t.TempDir()
 	// 收件目录里有一个用户自己的文件，但没有历史记录

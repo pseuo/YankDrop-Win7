@@ -30,6 +30,28 @@ jobs:
         run: go vet ./internal/... ./cmd/yankdrop ./cmd/yankdrop-gui
       - name: unit tests (short)
         run: go test -short ./internal/... ./cmd/yankdrop ./cmd/yankdrop-gui
+      - name: version single-source check
+        # info.json 的 file_version 必须与 internal/version 一致：
+        # 版本常量散落曾经让 mDNS 广播 0.6.0、资源文件 0.1.0 同时为真。
+        run: go run ./tools/syncversion -check -path cmd/yankdrop-gui/build/windows/info.json
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: apps/client/frontend/package-lock.json
+      - name: build frontend
+        working-directory: apps/client/frontend
+        run: |
+          npm ci
+          # 构建本身含 esbuild 解析（未导出符号/语法错误即失败）；
+          # 语法之外用 node --check 再兜一层 mock 桥与词典文件。
+          node --check src/wails.js && node --check src/i18n.js && node --check src/main.js
+          npm run build
 
   race:
     runs-on: ubuntu-latest
@@ -68,7 +90,9 @@ jobs:
           CGO_ENABLED: '0'
         run: |
           mkdir -p dist
-          go build -trimpath -ldflags "-s -w" -o "dist/yankdrop-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./cmd/yankdrop
+          # CI 构建注入 CI_BUILD 标记版本，避免与本地默认值混淆；
+          # 正式版本号由 release 流程按 tag 注入（见 client-release.yml）。
+          go build -trimpath -ldflags "-s -w -X github.com/yankdrop/client/internal/version.Version=0.0.0-ci" -o "dist/yankdrop-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./cmd/yankdrop
       - uses: actions/upload-artifact@v4
         with:
           name: yankdrop-${{ matrix.goos }}-${{ matrix.goarch }}

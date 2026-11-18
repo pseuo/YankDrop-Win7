@@ -25,6 +25,8 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -39,6 +41,11 @@ var (
 	certVal    tls.Certificate
 	certPrint  string
 	certLoaded bool
+	// certPersistErr 记录「证书生成后写盘失败」的原因。
+	// 写盘失败 = 每次启动都重新生成 = 指纹每次都变 = 所有对端的 TOFU
+	// 记录、白名单、地址簿身份全部失效，而界面上一片绿。必须把这件事
+	// 暴露出去（见 CertificatePersistError），不能静默降级。
+	certPersistErr error
 )
 
 const (
@@ -90,8 +97,21 @@ func loadOrCreateCert() {
 		}
 		certVal = generateCert()
 		certPrint = FingerprintOfDER(certVal.Certificate[0])
-		persistCert(certVal)
+		certPersistErr = persistCert(certVal)
 	})
+}
+
+// CertificatePersistError 返回证书持久化失败的原因（成功返回空串）。
+//
+// 桌面层在启动时检查它并弹提示：静默失败的后果是「每次重启，在别人眼里
+// 你都是一台新设备」——白名单失效、确认弹窗天天弹、地址簿身份码对不上，
+// 而用户只会觉得「这软件怎么老问我要不要收文件」。可见性本身就是修复。
+func CertificatePersistError() string {
+	loadOrCreateCert()
+	if certPersistErr == nil {
+		return ""
+	}
+	return certPersistErr.Error()
 }
 
 func loadCertFromDisk() (tls.Certificate, string, bool) {
@@ -121,33 +141,39 @@ func loadCertFromDisk() (tls.Certificate, string, bool) {
 	return c, FingerprintOfDER(c.Certificate[0]), true
 }
 
-func persistCert(c tls.Certificate) {
+func persistCert(c tls.Certificate) error {
 	dir := configDir()
 	if dir == "" {
-		return
+		return errors.New("无法确定用户配置目录，证书无法持久化")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
+		return fmt.Errorf("创建配置目录失败：%w", err)
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Certificate[0]})
 	keyDER, err := x509.MarshalECPrivateKey(c.PrivateKey.(*ecdsa.PrivateKey))
 	if err != nil {
-		return
+		return fmt.Errorf("序列化私钥失败：%w", err)
 	}
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	writeAtomic(filepath.Join(dir, certFileName), certPEM)
-	writeAtomic(filepath.Join(dir, keyFileName), keyPEM)
+	if err := writeAtomic(filepath.Join(dir, certFileName), certPEM); err != nil {
+		return fmt.Errorf("写入证书失败：%w", err)
+	}
+	if err := writeAtomic(filepath.Join(dir, keyFileName), keyPEM); err != nil {
+		return fmt.Errorf("写入私钥失败：%w", err)
+	}
+	return nil
 }
 
-func writeAtomic(path string, data []byte) {
+func writeAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return
+		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
-		_ = os.WriteFile(path, data, 0o600)
+		return os.WriteFile(path, data, 0o600)
 	}
+	return nil
 }
 
 func generateCert() tls.Certificate {

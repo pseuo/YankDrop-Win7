@@ -29,6 +29,7 @@ const DICT = {
     'self.online': '在线 · 可被发现',
     'self.receiving': '接收中 · 可被发现',
     'titlebar.ready': '局域网直传 · 本机就绪',
+    'titlebar.selfAddr': '本机',
     'titlebar.preview': '浏览器预览模式 · Mock 数据',
     'win.minimise': '最小化',
     'win.maximise': '最大化',
@@ -119,7 +120,9 @@ const DICT = {
 
     'transfer.opening': '正在打通…',
     'transfer.incoming': '对方已开始发送…',
-    'transfer.eta': '计算剩余时间',
+    // transfer.eta 只定义一次（见下方「剩余 {eta}」）：
+    // 旧表里这里曾有一份 '计算剩余时间' 的重复条目，后者的键会覆盖前者，
+    // 前一份是永远不会被读到的死条目。
     'transfer.done': '已完成',
     'transfer.recvProgress': '已收 {done} / {total}',
     'transfer.sendProgress': '已传 {done} / {total}',
@@ -451,6 +454,26 @@ const DICT = {
     'settings.exportDiagBtn': '导出',
     'settings.exportDiagDone': '诊断报告已导出到：\n{path}\n\n现在打开所在目录吗？',
     'settings.exportDiagFailed': '导出诊断报告失败：{msg}',
+    'settings.logs': '打开日志文件夹',
+    'settings.logsHint': '证书、信任库、更新的失败都会落在这里，报障时比截图有用',
+    'settings.logsBtn': '打开',
+    'settings.passphrase': '传输口令',
+    'settings.passphraseHint': '酒店/会议 Wi-Fi 上的额外一道闸：双方设同一口令，对不上的投递在开流前直接拒收。留空 = 不启用',
+    'settings.passphraseAria': '传输口令（双方一致才生效）',
+    'settings.passphrasePlaceholder': '留空则不启用口令',
+    'settings.maxConcurrentRecv': '同时接收笔数',
+    'settings.maxConcurrentRecvHint': '同时收几笔传输（1-8）。多笔时任务卡各自一行、互不干扰；改完会重启接收',
+    'settings.maxConcurrentRecvAria': '同时接收笔数',
+    'settings.openFolderOnReceive': '收完自动打开目录',
+    'settings.openFolderOnReceiveHint': '一笔接收完成后自动弹出收件目录，省掉「去哪找」',
+
+    'send.pullClip': '取对方剪贴板',
+    'send.pullClipHint': '把对方设备的剪贴板内容拉到本机（对方只对受信任设备开放）',
+
+    'records.statsTitle': '近 30 天',
+    'records.statsOk': '成功笔数',
+    'records.statsFailLabel': '失败笔数',
+    'records.statsEmpty': '近 30 天还没有传输',
 
     // ── 更新 ──
     'update.install': '立即升级',
@@ -500,6 +523,7 @@ const DICT = {
     'self.online': 'Online · discoverable',
     'self.receiving': 'Receiving · discoverable',
     'titlebar.ready': 'LAN direct · ready',
+    'titlebar.selfAddr': 'This device',
     'titlebar.preview': 'Browser preview · mock data',
     'win.minimise': 'Minimise',
     'win.maximise': 'Maximise',
@@ -590,7 +614,7 @@ const DICT = {
 
     'transfer.opening': 'Connecting…',
     'transfer.incoming': 'Incoming…',
-    'transfer.eta': 'estimating time',
+    // transfer.eta 只在下方定义一次（'{eta} left'）；这里的旧副本是死条目。
     'transfer.done': 'Done',
     'transfer.recvProgress': 'Received {done} / {total}',
     'transfer.sendProgress': 'Sent {done} / {total}',
@@ -922,6 +946,26 @@ const DICT = {
     'settings.exportDiagBtn': 'Export',
     'settings.exportDiagDone': 'Diagnostics exported to:\n{path}\n\nOpen the containing folder now?',
     'settings.exportDiagFailed': 'Could not export diagnostics: {msg}',
+    'settings.logs': 'Open the log folder',
+    'settings.logsHint': 'Certificate, trust-store and update failures all land here — far more useful than a screenshot',
+    'settings.logsBtn': 'Open',
+    'settings.passphrase': 'Transfer passphrase',
+    'settings.passphraseHint': 'An extra gate for hotel/conference Wi-Fi: both sides set the same passphrase; mismatched drops are declined before any byte flows. Empty = disabled',
+    'settings.passphraseAria': 'Transfer passphrase (must match on both sides)',
+    'settings.passphrasePlaceholder': 'Leave empty to disable',
+    'settings.maxConcurrentRecv': 'Simultaneous receives',
+    'settings.maxConcurrentRecvHint': 'How many transfers to receive at once (1-8). Each gets its own task row; changing this restarts the receiver',
+    'settings.maxConcurrentRecvAria': 'Simultaneous receives',
+    'settings.openFolderOnReceive': 'Open folder after receiving',
+    'settings.openFolderOnReceiveHint': 'Pop up the inbox when a transfer finishes — no more digging for files',
+
+    'send.pullClip': 'Pull their clipboard',
+    'send.pullClipHint': 'Bring the other device\'s clipboard here (they only share with trusted devices)',
+
+    'records.statsTitle': 'Last 30 days',
+    'records.statsOk': 'Succeeded',
+    'records.statsFailLabel': 'Failed',
+    'records.statsEmpty': 'No transfers in the last 30 days',
 
     // ── Updates ──
     'update.install': 'Install now',

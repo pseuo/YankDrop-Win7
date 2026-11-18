@@ -196,6 +196,15 @@ func csvEscape(s string) string {
 	return string(out)
 }
 
+// maxHistoryLineBytes 是单行记录的读取上限（32 MB）。
+//
+// 为什么不能像 bufio.Scanner 那样给 1 MB：一次「接收数千个文件」的记录里
+// paths 数组就能超过 1 MB。Scanner 撞上行长上限后 Scan() 直接返回 false，
+// **后面所有行都读不到了**——不仅界面少记录，compactHistory 还会拿这个
+// 残缺的结果整文件重写，把上限之后的所有历史物理删除，全程无报错。
+// 32 MB 的上限只为防住「文件被写坏后一行膨胀到吃内存」这种病态情况。
+const maxHistoryLineBytes = 32 << 20
+
 // loadHistory 读取全部记录，跳过坏行，只保留最新的 maxHistoryLines 条（按文件顺序）。
 func loadHistory() []HistoryDTO {
 	p, err := historyPath()
@@ -209,23 +218,40 @@ func loadHistory() []HistoryDTO {
 	defer func() { _ = f.Close() }()
 
 	all := make([]HistoryDTO, 0)
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
+	// 不用 bufio.Scanner：它的 1MB 行长上限会让「超长行之后的所有记录」
+	// 静默消失（见 maxHistoryLineBytes 注释）。bufio.Reader.ReadBytes 没有
+	// 行长限制，超限行只丢弃该行本身，不牵连其他记录。
+	r := bufio.NewReaderSize(f, 64*1024)
+	for {
+		line, readErr := r.ReadBytes('\n')
+		trimmed := trimLineBreak(line)
+		if len(trimmed) > maxHistoryLineBytes {
+			trimmed = nil // 病态行：跳过，不解析
 		}
-		var rec HistoryDTO
-		if err := json.Unmarshal(line, &rec); err != nil {
-			continue // 坏行跳过，不牵连其他记录
+		if len(trimmed) > 0 {
+			var rec HistoryDTO
+			if err := json.Unmarshal(trimmed, &rec); err == nil {
+				all = append(all, rec)
+			}
 		}
-		all = append(all, rec)
+		if readErr != nil {
+			// EOF 或读错误：读到多少算多少，与 Scanner 的语义一致
+			break
+		}
 	}
 	if len(all) > maxHistoryLines {
 		all = all[len(all)-maxHistoryLines:]
 	}
 	return all
+}
+
+// trimLineBreak 去掉行尾的 \n 与 \r\n（ReadBytes 会把分隔符带回来）。
+func trimLineBreak(line []byte) []byte {
+	n := len(line)
+	for n > 0 && (line[n-1] == '\n' || line[n-1] == '\r') {
+		n--
+	}
+	return line[:n]
 }
 
 // clearHistory 清空记录（删除文件；下次 append 会重建）。

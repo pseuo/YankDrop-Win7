@@ -33,10 +33,22 @@ var ErrUnauthorized = errors.New("未登录或登录已失效")
 type Client struct {
 	baseURL string
 	http    *http.Client
+	// stream 是「长传输专用」客户端：与 http 共用 CookieJar 与重定向策略，
+	// 但**不带整体超时**。http.Client.Timeout 覆盖的是「从发请求到读完 body
+	// 全过程」，注释里写「下载不走 Timeout」救不了它——只要挂在同一个
+	// Client 上，30 秒一到，正在下载的大文件、正在上传的 8 MiB 分片统统被掐断。
+	// 超时语义在这些路径上交给调用方的 context。
+	stream *http.Client
 
 	mu           sync.RWMutex
 	accessToken  string
 	tokenExpires time.Time
+	// tokenGen 在每次成功 applyAuth 时 +1。并发 401 时靠它判断
+	// 「我排队等锁的这会儿，是不是已经有别人刷新过了」——刷新令牌是
+	// 一次性的（服务端轮换），两个人各刷一次必然互相顶掉，用户被假性登出。
+	tokenGen uint64
+	// refreshMu 串行化刷新：同一时刻只有一个 goroutine 真正发 /refresh 请求。
+	refreshMu sync.Mutex
 }
 
 // Options 配置客户端。
@@ -61,20 +73,28 @@ func New(opts Options) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("创建 cookie jar 失败：%w", err)
 	}
-	return &Client{
+	redirectPolicy := func(req *http.Request, via []*http.Request) error {
+		// 不自动跟随重定向到别的 host：避免把 Authorization 头带到别处
+		if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	c := &Client{
 		baseURL: strings.TrimRight(opts.BaseURL, "/"),
 		http: &http.Client{
-			Jar:     jar,
-			Timeout: opts.Timeout,
-			// 不自动跟随重定向到别的 host：避免把 Authorization 头带到别处
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-					return http.ErrUseLastResponse
-				}
-				return nil
-			},
+			Jar:           jar,
+			Timeout:       opts.Timeout,
+			CheckRedirect: redirectPolicy,
 		},
-	}, nil
+	}
+	// stream 与 http 同 jar / 同重定向策略，只去掉整体超时：
+	// 大文件下载与分片上传的时长由调用方 context 决定（见 stream 字段注释）。
+	c.stream = &http.Client{
+		Jar:           jar,
+		CheckRedirect: redirectPolicy,
+	}
+	return c, nil
 }
 
 // AccessToken 返回当前访问令牌（调试用）。
@@ -187,6 +207,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 // 为什么不重试更多次：401 说明身份真的没了，刷新一次是合理的「顺带纠正」，
 // 循环重试只会在服务端出问题时变成放大器。
 func (c *Client) call(ctx context.Context, method, path string, body any, out any) error {
+	wantGen := c.tokenGeneration()
 	err := c.do(ctx, method, path, body, out)
 	if err == nil {
 		return nil
@@ -196,7 +217,7 @@ func (c *Client) call(ctx context.Context, method, path string, body any, out an
 		return err
 	}
 	// 局域网通行证请求等场景没有刷新令牌，刷新会失败并返回 401，这是预期
-	if refreshErr := c.Refresh(ctx); refreshErr != nil {
+	if refreshErr := c.RefreshOnce(ctx, wantGen); refreshErr != nil {
 		return ErrUnauthorized
 	}
 	return c.do(ctx, method, path, body, out)
@@ -223,7 +244,11 @@ func (c *Client) applyAuth(r authResponse) {
 	if t, err := time.Parse(time.RFC3339, r.AccessTokenExpires); err == nil {
 		exp = t
 	}
-	c.setToken(r.AccessToken, exp)
+	c.mu.Lock()
+	c.accessToken = r.AccessToken
+	c.tokenExpires = exp
+	c.tokenGen++ // 代数 +1：并发刷新路径靠它判断「别人已经刷过了」
+	c.mu.Unlock()
 }
 
 // Register 注册并登录。
@@ -254,6 +279,13 @@ func (c *Client) Login(ctx context.Context, email, password string) (User, error
 
 // Refresh 用 Cookie 里的刷新令牌换新的访问令牌。
 func (c *Client) Refresh(ctx context.Context) error {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	return c.refreshLocked(ctx)
+}
+
+// refreshLocked 执行刷新，调用方必须已持有 refreshMu。
+func (c *Client) refreshLocked(ctx context.Context) error {
 	var out authResponse
 	// 用 do 而非 call：刷新本身再 401 就没救了，不能递归
 	if err := c.do(ctx, http.MethodPost, "/api/auth/refresh", nil, &out); err != nil {
@@ -261,6 +293,30 @@ func (c *Client) Refresh(ctx context.Context) error {
 	}
 	c.applyAuth(out)
 	return nil
+}
+
+// RefreshOnce 带并发保护的刷新：wantGen 是**这次 401 之前**的令牌代数。
+//
+// 为什么不能人人直接 Refresh：并发 401 时多个 goroutine 各自发 /refresh，
+// 而服务端刷新令牌是轮换的（旧的用一次即作废）——先到的人拿到新令牌，
+// 其余人的刷新请求全部 401，然后各自报 ErrUnauthorized，用户被假性登出。
+// 正确做法是排队：拿到锁后先看令牌代数有没有变，变过说明排队期间
+// 别人已经替这批 401 刷过了，直接复用结果；没变才真正发请求。
+func (c *Client) RefreshOnce(ctx context.Context, wantGen uint64) error {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	if c.tokenGeneration() != wantGen {
+		// 排队期间已经有人刷新成功，当前令牌对我们这次 401 就是新的
+		return nil
+	}
+	return c.refreshLocked(ctx)
+}
+
+// tokenGeneration 返回当前令牌代数（调用方须持有 refreshMu 或 mu）。
+func (c *Client) tokenGeneration() uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.tokenGen
 }
 
 // Logout 注销当前会话。
@@ -403,7 +459,9 @@ func (c *Client) PutPart(ctx context.Context, code string, fileIndex, part int, 
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 
-		res, err := c.http.Do(req)
+		// 走 stream 客户端：8 MiB 分片在 <270KB/s 的链路上要 30 秒以上，
+		// 挂在带整体超时的 http 客户端上必被掐断（见 stream 字段注释）。
+		res, err := c.stream.Do(req)
 		if err != nil {
 			lastErr = fmt.Errorf("上传分片失败：%w", err)
 			continue
@@ -425,9 +483,9 @@ func (c *Client) PutPart(ctx context.Context, code string, fileIndex, part int, 
 			msg = envelope.Error.Message
 		}
 
-		// 401 单独处理：刷新一次再继续
+		// 401 单独处理：并发保护地刷新一次再继续（见 RefreshOnce）
 		if res.StatusCode == http.StatusUnauthorized {
-			if refreshErr := c.Refresh(ctx); refreshErr != nil {
+			if refreshErr := c.RefreshOnce(ctx, c.tokenGeneration()); refreshErr != nil {
 				return ErrUnauthorized
 			}
 			continue
@@ -463,9 +521,10 @@ func (c *Client) DownloadFile(ctx context.Context, code string, fileIndex int, d
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	// 下载不走 http.Client.Timeout：大文件耗时可能远超默认超时，
-	// 超时语义交给调用方的 context
-	res, err := c.http.Do(req)
+	// 走 stream 客户端（无整体超时）：大文件耗时可能远超默认超时，
+	// 超时语义交给调用方的 context。此前挂在带 Timeout 的 http 客户端上，
+	// 注释里说「不走 Timeout」实际上救不了——30 秒一到整条下载被掐断。
+	res, err := c.stream.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("下载失败：%w", err)
 	}

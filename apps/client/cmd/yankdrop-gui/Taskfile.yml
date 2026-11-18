@@ -44,6 +44,12 @@ tasks:
     cmds:
       - task: windows:install:msix:tools
 
+  sync:version:
+    summary: Syncs internal/version into build/windows/info.json (run before packaging)
+    dir: ../..
+    cmds:
+      - go run ./tools/syncversion
+
   setup:docker:
     summary: Builds Docker image for cross-compilation (~800MB download)
     cmds:

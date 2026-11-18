@@ -29,12 +29,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/grandcat/zeroconf"
+	"github.com/yankdrop/client/internal/version"
 )
 
 // ServiceType 是 mDNS 服务类型。改它等于换协议，必须与版本号一起动。
@@ -49,9 +52,10 @@ const ProtocolVersion = "1"
  *
  * 刻意与 Compatible 分开：兼容只看协议号 ver，appv 只是展示用的提示信息。
  * 版本旧但协议相同仍能互通（不该拦），协议不同才真正不能传。
- * 与 CLI / desktop.CurrentVersion 保持一致。
+ * 它只是 version.Version 的别名：版本单一源在 internal/version，
+ * 构建时由 ldflags 注入，这里跟着走，不再单独维护常量。
  */
-const AppVersion = "0.6.0"
+var AppVersion = version.Version
 
 /**
  * PeerTTL 是「多久没再听到这台设备就认为它下线」。
@@ -142,7 +146,16 @@ func sanitizeTXT(s string) string {
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "=", "-")
 	if len(s) > 60 {
-		s = s[:60]
+		// 按字节预算、rune 边界截断：中文设备名按字节切会把一个汉字劈成两半，
+		// 解析端拿到非法 UTF-8，界面上显示成一串乱码方框。
+		var b strings.Builder
+		for _, r := range s {
+			if b.Len()+utf8.RuneLen(r) > 60 {
+				break
+			}
+			b.WriteRune(r)
+		}
+		s = b.String()
 	}
 	if s == "" {
 		return "yankdrop"
@@ -194,6 +207,21 @@ func Browse(ctx context.Context) (*Browser, error) {
 			}
 			_, existed := b.peers[peer.Instance]
 			b.peers[peer.Instance] = peer
+			/**
+			 * 按指纹归并改名残留：同一台设备改名（或换了端口重启）会带着
+			 * **同一个证书指纹**以新实例名重新出现。mDNS 的 goodbye 包
+			 * 本可以清掉旧实例名，但 zeroconf v1.0.0 在库里就把 TTL=0 的
+			 * 记录过滤掉了（client.go: `if e.TTL == 0 { delete... }`），
+			 * 我们收不到——旧条目只能靠这里按指纹清掉，否则设备列表里
+			 * 会挂着两张指向同一台机器的卡片。
+			 */
+			if peer.Fingerprint != "" {
+				for inst, old := range b.peers {
+					if inst != peer.Instance && old.Fingerprint == peer.Fingerprint {
+						delete(b.peers, inst)
+					}
+				}
+			}
 			b.mu.Unlock()
 
 			// 只在「新出现」时发事件，避免反复刷新同一个对端把 UI 刷爆。
@@ -229,16 +257,11 @@ func peerFromEntry(entry *zeroconf.ServiceEntry) (Peer, bool) {
 		return Peer{}, false
 	}
 
-	// 优先 IPv4：家用/办公网里 IPv6 常常只有链路本地地址，
-	// 且跨网段不可达，拿它拨号会失败得莫名其妙
-	var host string
-	if len(entry.AddrIPv4) > 0 {
-		host = entry.AddrIPv4[0].String()
-	} else if len(entry.AddrIPv6) > 0 {
-		host = entry.AddrIPv6[0].String()
-	} else if entry.HostName != "" {
-		host = strings.TrimSuffix(entry.HostName, ".")
-	} else {
+	// 挑「本机最可能拨得通」的地址（见 pickDialHost）：优先 IPv4，且优先
+	// 与本机某块网卡**同子网**的那个——多网卡机器上 AddrIPv4[0] 常常是
+	// Docker/WSL 的网段，对端在那个网段里根本不可达。
+	host := pickDialHost(entry)
+	if host == "" {
 		return Peer{}, false
 	}
 
@@ -407,6 +430,101 @@ func (b *Browser) Close() {
 	b.mu.Unlock()
 
 	b.cancel()
+}
+
+// pickDialHost 从公告条目里挑一个「本机最可能拨得通」的地址字符串。
+//
+// 修掉的两个真实问题：
+//  1. **盲取 AddrIPv4[0]**：顺序由系统决定，多网卡机器上第一个常是
+//     Docker/WSL/VPN 的网段——对端在宣告里报了多个地址，应挑与本机
+//     同子网的（同子网 = 二层直达，中间没有路由器）。
+//  2. **IPv6 回退地址不可拨号**：`fe80::1` 直接拼进 host:port 会变成
+//     `fe80::1:47901` 这种歧义串，必须带方括号；且优先选全局单播，
+//     链路本地地址跨网卡基本不可达。
+// IPv4/IPv6 都没有时退回 HostName（记录里的 A 记录由系统解析）。
+func pickDialHost(entry *zeroconf.ServiceEntry) string {
+	if len(entry.AddrIPv4) > 0 {
+		if host := pickIPv4Host(entry.AddrIPv4); host != "" {
+			return host
+		}
+	}
+	if len(entry.AddrIPv6) > 0 {
+		if ip := pickIPv6Host(entry.AddrIPv6); ip != nil {
+			// IPv6 拨号地址必须是 [addr]:port 的形式，缺方括号解析必错
+			return "[" + ip.String() + "]"
+		}
+	}
+	if entry.HostName != "" {
+		return strings.TrimSuffix(entry.HostName, ".")
+	}
+	return ""
+}
+
+// localIPv4Nets 返回本机各「已启用」网卡的非回环 IPv4 网段。
+// 候选地址落在其中之一 ⇒ 与本机同子网，可达性最好。
+func localIPv4Nets() []*net.IPNet {
+	var out []*net.IPNet
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return out
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsUnspecified() {
+				continue
+			}
+			out = append(out, &net.IPNet{IP: ip4, Mask: ipNet.Mask})
+		}
+	}
+	return out
+}
+
+// pickIPv4Host 优先同子网，其次私网地址，最后退回第一个候选。
+func pickIPv4Host(candidates []net.IP) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	nets := localIPv4Nets()
+	for _, c := range candidates {
+		for _, n := range nets {
+			if n.Contains(c) {
+				return c.String()
+			}
+		}
+	}
+	for _, c := range candidates {
+		if c.IsPrivate() && !c.IsLinkLocalUnicast() {
+			return c.String()
+		}
+	}
+	return candidates[0].String()
+}
+
+// pickIPv6Host 优先全局单播，其次任意非回环地址。
+func pickIPv6Host(candidates []net.IP) net.IP {
+	for _, c := range candidates {
+		if !c.IsLinkLocalUnicast() && !c.IsLoopback() && !c.IsUnspecified() {
+			return c
+		}
+	}
+	for _, c := range candidates {
+		if !c.IsLoopback() && !c.IsUnspecified() {
+			return c
+		}
+	}
+	return nil
 }
 
 // ErrNoPeer 是「没找到任何对端」的语义化错误。

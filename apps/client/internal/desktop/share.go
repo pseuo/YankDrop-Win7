@@ -18,21 +18,36 @@ import (
 )
 
 type lanShare struct {
-	mu    sync.Mutex
-	srv   *lanshare.Server
-	url   string
-	port  int
-	token string
+	mu      sync.Mutex
+	srv     *lanshare.Server
+	url     string
+	port    int
+	token   string
+	expires time.Time // 令牌过期时间（Unix 秒暴露给 DTO）；到点后 lanshare 侧拒绝一切请求
+	// stopTimer 是「到点自动停服」的定时器，StopLanShare 时停掉。
+	stopTimer *time.Timer
 }
 
-// shareToken 生成一次性访问令牌（16 字节 hex，够长且能塞进二维码）。
-func shareToken() string {
-	b := make([]byte, 16)
+// shareTokenTTL 是手机互传令牌的有效期。
+//
+// 「一次性」名不副实的问题必须诚实处理：旧令牌永不过期，二维码被拍照、
+// 转发到群里之后，几个月后仍然能上传文件 / 下载共享 / 注入剪贴板。
+// 固定有效期 + 手动轮换（RotateShareToken）是同一信任等级下的务实解。
+// 有效期到了之后所有请求 403，桌面层收到 OnExpired 自动停服并提示。
+const shareTokenTTL = 4 * time.Hour
+
+// shareToken 生成访问令牌（32 字节 hex = 256 位熵，塞得进二维码）。
+//
+// 随机源不可用时**必须失败**，而不是像旧版那样退化成时间戳——
+// UnixNano 只有约 44 位熵，且可预测（知道大概什么时候开的页面就能枚举）。
+// 令牌是这个页面唯一的身份凭据，熵坍缩等于开门揖盗。
+// rand.Reader 来自操作系统 CSPRNG，失败意味着系统级异常，fail closed。
+func shareToken() (string, error) {
+	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		// rand 不可用时退化为时间戳：局域网临时页面，不值得因此拒绝对外服务。
-		return fmt.Sprintf("%x", time.Now().UnixNano())
+		return "", fmt.Errorf("生成访问令牌失败（系统随机源不可用）：%w", err)
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b), nil
 }
 
 // StartLanShare 开启手机互传页面。
@@ -62,12 +77,21 @@ func (s *Service) StartLanShare() (LanShareStateDTO, error) {
 		addr = fmt.Sprintf(":%d", listen+1)
 	}
 
-	sh := &lanShare{token: shareToken()}
+	token, err := shareToken()
+	if err != nil {
+		// fail closed：令牌生成不了就绝不对外开服务。
+		return LanShareStateDTO{Error: err.Error()}, err
+	}
+	sh := &lanShare{token: token, expires: time.Now().Add(shareTokenTTL)}
 	srv := lanshare.New(lanshare.Options{
 		DestDir:    dest,
 		Token:      sh.token,
 		DeviceName: name,
 		MaxBytes:   int64(maxMB) * 1024 * 1024,
+		// 有效期交给 lanshare 侧强制（过期即 403）；桌面侧用定时器在到点时
+		// 自动停服并提示——用户需要的动作是「重新生成二维码」（RotateShareToken），
+		// 不是「页面还开着但所有请求都被拒」。
+		TokenTTL: shareTokenTTL,
 		OnUpload: func(path string, bytes int64) {
 			s.onPhoneUpload(path, bytes)
 		},
@@ -85,6 +109,17 @@ func (s *Service) StartLanShare() (LanShareStateDTO, error) {
 	}
 	sh.srv = srv
 	sh.port = actual
+	// 到点自动停服 + 提示（lanshare 侧此刻起也在拒绝一切请求）。
+	// 定时器在 StopLanShare 时停掉，避免「关了开关，4 小时后突然冒一条提示」。
+	stopTimer := time.AfterFunc(shareTokenTTL, func() {
+		if s.GetLanShare().Active {
+			s.emit(EventToast, msg(normalizeLanguage(s.settings.Language),
+				"手机互传二维码已过期（4 小时），已自动停止；重新开启即可换新码",
+				"The phone-share QR code expired (4h) — the page was stopped; turn it back on for a new code"))
+			_ = s.StopLanShare()
+		}
+	})
+	sh.stopTimer = stopTimer
 
 	ip, _ := selectLANIP(preferred)
 	sh.url = fmt.Sprintf("http://%s:%d/?t=%s", ip, actual, sh.token)
@@ -110,8 +145,13 @@ func (s *Service) StopLanShare() error {
 	settings := s.settings
 	s.mu.Unlock()
 
-	if sh != nil && sh.srv != nil {
-		sh.srv.Stop()
+	if sh != nil {
+		if sh.stopTimer != nil {
+			sh.stopTimer.Stop()
+		}
+		if sh.srv != nil {
+			sh.srv.Stop()
+		}
 	}
 	_ = persistSettings(settings)
 	return nil
@@ -155,6 +195,7 @@ func (s *Service) lanShareStateLocked() LanShareStateDTO {
 	return LanShareStateDTO{
 		Active: true, URL: s.share.url, Port: s.share.port,
 		Token: s.share.token, Shared: shared,
+		ExpiresAt: s.share.expires.Unix(),
 	}
 }
 

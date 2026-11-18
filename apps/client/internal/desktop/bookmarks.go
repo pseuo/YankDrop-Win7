@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yankdrop/client/internal/transfer"
 )
 
 const bookmarkFileName = "bookmarks.json"
@@ -143,7 +145,11 @@ func (s *Service) ListBookmarks() []BookmarkDTO {
 	for _, it := range list {
 		out = append(out, BookmarkDTO{
 			Addr: it.Addr, Name: it.Name, Fingerprint: it.Fingerprint,
-			LastUsed: it.LastUsed, Pinned: it.Pinned,
+			// ShortCode 是指纹短码（a1b2-c3d4-…）：TOFU 记下的那台设备的
+			// 「脸」。界面上把它摆出来，用户才能真的去核对——TOFO 信任模型
+			// 成立的前提是「首次指纹真的被看过」，而不是藏在 JSON 里。
+			ShortCode: transfer.ShortFingerprint(it.Fingerprint),
+			LastUsed:  it.LastUsed, Pinned: it.Pinned,
 		})
 	}
 	return out

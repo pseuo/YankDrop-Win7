@@ -36,6 +36,7 @@ import {
   RELAY_CHUNK_SIZE,
   type OpenApiWhoAmI,
   type PatScope,
+  type RelayStatus,
   type StorageRefSnapshot,
   type Transfer,
 } from '@yankdrop/shared';
@@ -267,6 +268,27 @@ export async function openApiRoutes(app: FastifyInstance) {
     }
 
     return { ok: true, file: state };
+  });
+
+  /* ── 续传快照（CLI push --resume 的依据） ── */
+  /**
+   * 与前台 /api/relay/:code/status 同一个语义：客户端本地不存任何进度，
+   * 每次都以服务端存储为准，换机器、重装客户端、中断重跑都能接着传。
+   * 只有发送方可以读（分片布局属于发送方的账本，不给收件侧）。
+   */
+  app.get('/api/v1/relay/:code/status', {
+    preHandler: [requirePat, scope('upload:relay')],
+  }, async (req): Promise<RelayStatus> => {
+    const { code } = parseParams(CodeParams, req.params);
+
+    const record = await repos.transfers.findByCode(code);
+    if (!record) throw Errors.notFound('接收码无效或已失效');
+    if (record.senderId !== req.pat!.userId) {
+      throw Errors.forbidden('只有发送方可以读取续传快照');
+    }
+
+    const relay = await relayOr503(record.storageRef);
+    return relay.status(record);
   });
 
   /* ── 完成上传（校验齐片） ── */

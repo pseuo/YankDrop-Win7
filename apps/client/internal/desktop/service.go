@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/yankdrop/client/internal/crash"
 	"github.com/yankdrop/client/internal/discovery"
+	"github.com/yankdrop/client/internal/logging"
 	"github.com/yankdrop/client/internal/transfer"
 )
 
@@ -50,6 +52,10 @@ type Service struct {
 	// 发现循环
 	browseCancel context.CancelFunc
 	browsing     bool
+	// browseDone 在发现循环真正退出时关闭。RescanDevices「先停再起」时
+	// 靠它确定旧循环已经收尾，而不是 sleep 120ms 赌时序——旧循环的同步
+	// 周期是 200ms，sleep 120ms 有相当概率撞上「两个 browser 同时写 peers」。
+	browseDone chan struct{}
 
 	// 接收循环
 	recvCancel context.CancelFunc
@@ -108,6 +114,39 @@ type Service struct {
 	// 高频调用，每次都读整个 history.jsonl 太贵；这里在启动与每笔传输后刷新。
 	peerMu    sync.RWMutex
 	peerStats map[string]peerActivity
+
+	// quotaMu / quotaReserved 是每日配额的「已批准未落账」预留。
+	// 配额判断在接收开始时读一次 receivedToday（历史文件），落账在结束时
+	// appendHistory。并发接收（MaxConcurrentRecv > 1）时两笔都看同一个旧值，
+	// 配额就被并发绕过（TOCTOU）。预留把「在途批次的总字节」计入判断，
+	// 判断、预留、释放都在同一把锁下。
+	quotaMu       sync.Mutex
+	quotaReserved map[string]int64
+}
+
+// reserveQuota 记一笔「正在接收、尚未落账」的预留；返回释放函数。
+func (s *Service) reserveQuota(taskID string, bytes int64) func() {
+	s.quotaMu.Lock()
+	s.quotaReserved[taskID] = bytes
+	s.quotaMu.Unlock()
+	return func() { s.releaseQuota(taskID) }
+}
+
+func (s *Service) releaseQuota(taskID string) {
+	s.quotaMu.Lock()
+	delete(s.quotaReserved, taskID)
+	s.quotaMu.Unlock()
+}
+
+// reservedQuotaBytes 返回当前在途批次的预留总量。
+func (s *Service) reservedQuotaBytes() int64 {
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	var sum int64
+	for _, v := range s.quotaReserved {
+		sum += v
+	}
+	return sum
 }
 
 // peerActivity 是一台对端的活跃度摘要，从 history.jsonl 聚合而来。
@@ -118,6 +157,11 @@ type peerActivity struct {
 
 // NewService 构造服务。
 func NewService() *Service {
+	// 日志先行：后面所有组件（证书、信任库、更新、接收循环）的失败
+	// 都要有地方落字。CLI 不经过这个构造函数，终端本身就是它的日志。
+	logging.Init()
+	slog.Info("服务构造", "version", CurrentVersion, "os", runtime.GOOS)
+
 	settings := loadSettings()
 	// 崩溃上报的开关与去向随设置载入（默认关；ServerURL 空 = 纯局域网不发）
 	crash.Configure(crash.Config{
@@ -174,11 +218,11 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 	s.ctxMu.Unlock()
 
 	// 应用退出时清理后台循环
-	go func() {
+	crash.Guard("lifecycle-watcher", func() {
 		<-ctx.Done()
 		s.StopDiscovery()
 		s.StopReceive()
-	}()
+	})
 
 	// 系统主题变化 → 推送给前端（供「跟随系统」主题）
 	s.app.Event.OnApplicationEvent(events.Common.ThemeChanged, func(_ *application.ApplicationEvent) {
@@ -194,7 +238,20 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 		s.emit(EventToast, msg(s.currentLang(), "自动开启接收失败：", "Couldn't start receiving automatically: ")+err.Error())
 	}
 
+	// 证书持久化失败必须在启动时就喊出来：后果是「每次重启，在别人眼里
+	// 你都是一台新设备」（TOFU 全失效），静默下去用户只会困惑。
+	if persistErr := transfer.CertificatePersistError(); persistErr != "" {
+		s.emit(EventToast, msg(s.currentLang(),
+			"警告：设备证书未能持久化，重启后设备指纹会变化，对端将无法记住你：",
+			"Warning: the device certificate couldn't be persisted — the fingerprint will change on restart and peers won't recognize you: ")+persistErr)
+		slog.Warn("证书持久化失败", "err", persistErr)
+	}
+
 	s.emit(EventAppStatus, StatusDTO{State: "ready"})
+
+	// 清掉上一轮升级的残留（exe.old/.new、没装完的 zip）。
+	// 必须在新进程里做：exe.old 被旧进程占着时删不掉，旧进程退出才有机会。
+	crash.Guard("update-artifact-cleanup", cleanupStaleUpdateArtifacts)
 
 	// 手机互传页面：设置里开着就自动拉起（它和接收端是两个独立端口）。
 	s.ensureShareOnStartup()
@@ -214,13 +271,17 @@ func (s *Service) StartDiscovery() error {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(s.ensureCtx())
+	done := make(chan struct{})
 	s.browseCancel = cancel
+	s.browseDone = done
 	s.browsing = true
 	s.mu.Unlock()
 
 	s.emit(EventAppStatus, StatusDTO{State: "scanning", Message: "正在搜索局域网设备"})
 
-	go func() {
+	crash.Guard("discovery", func() {
+		// done 最后关闭：RescanDevices 等它确认「旧循环已退出、不再写 peers」。
+		defer close(done)
 		browser, err := discovery.Browse(ctx)
 		if err != nil {
 			s.emit(EventToast, msg(s.currentLang(), "无法搜索局域网：", "Couldn't search the LAN: ")+err.Error())
@@ -243,7 +304,7 @@ func (s *Service) StartDiscovery() error {
 				s.syncPeers(browser.Set())
 			}
 		}
-	}()
+	})
 	return nil
 }
 
@@ -257,11 +318,23 @@ func (s *Service) setBrowsing(v bool) {
 func (s *Service) StopDiscovery() {
 	s.mu.Lock()
 	cancel := s.browseCancel
+	done := s.browseDone
 	s.browseCancel = nil
+	s.browseDone = nil
 	s.browsing = false
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	// 等 goroutine 真正退出（有上限）：调用方紧接着 StartDiscovery 时，
+	// 两个 browser 同时写 peers 的竞态必须在这次调用里关掉，而不是靠
+	// 调用方 sleep 赌时序。
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			// 兜底：mDNS 回调卡死时不阻塞调用方（监听已由 cancel 触发关闭）
+		}
 	}
 }
 
@@ -273,14 +346,13 @@ func (s *Service) StopDiscovery() {
  * 这里改成「先停再起」，并清空已知设备，让用户看到一次真实的重扫。
  */
 func (s *Service) RescanDevices() error {
+	// StopDiscovery 现在会等旧循环真正退出（不再靠 sleep 120ms 赌时序——
+	// 旧循环的同步周期是 200ms，sleep 是赌不赢的）。
 	s.StopDiscovery()
 	s.mu.Lock()
 	s.peers = make(map[string]PeerDTO)
 	s.mu.Unlock()
 	s.emit(EventDevicesFound, []PeerDTO{})
-
-	// 等旧循环真正退出，避免两个 browser 同时写 peers
-	time.Sleep(120 * time.Millisecond)
 	return s.StartDiscovery()
 }
 
@@ -387,7 +459,9 @@ func (s *Service) PickFiles() ([]FileDTO, error) {
 	if err != nil {
 		return nil, err
 	}
-	return expandPaths(sel)
+	files, skipped, err := expandPaths(sel)
+	s.warnSkipped(skipped)
+	return files, err
 }
 
 /**
@@ -401,7 +475,9 @@ func (s *Service) DescribePaths(paths []string) ([]FileDTO, error) {
 	if len(paths) == 0 {
 		return nil, errCode(ErrCodeNoFiles)
 	}
-	return expandPaths(paths)
+	files, skipped, err := expandPaths(paths)
+	s.warnSkipped(skipped)
+	return files, err
 }
 
 /**
@@ -412,7 +488,8 @@ func (s *Service) DescribePaths(paths []string) ([]FileDTO, error) {
  * 清单里已经躺着那些文件，用户只需要选一台设备。
  */
 func (s *Service) QueueFiles(paths []string) (int, error) {
-	files, err := expandPaths(paths)
+	files, skipped, err := expandPaths(paths)
+	s.warnSkipped(skipped)
 	if err != nil {
 		return 0, err
 	}
@@ -450,21 +527,33 @@ func (s *Service) ShowMainWindow() {
 }
 
 // expandPaths 把文件与目录（递归）展开成 FileDTO 列表，目录保留相对结构。
-func expandPaths(paths []string) ([]FileDTO, error) {
+//
+// 返回的 skipped 是「为什么没进去」的逐文件汇报。旧版对 Stat 失败的文件
+// 静默 continue、对 Walk 中途出错却整批失败——两个口径互相矛盾，而且
+// 用户永远不知道「我明明拖了 5 个文件，怎么只进来 4 个」。现在统一成
+// 「能传的照传、进不去的说清楚为什么」，与 CLI 的 collectFiles 同一口径。
+func expandPaths(paths []string) ([]FileDTO, []skippedFile, error) {
 	out := make([]FileDTO, 0, len(paths))
+	var skipped []skippedFile
 	for _, p := range paths {
 		info, err := os.Stat(p)
 		if err != nil {
+			skipped = append(skipped, skippedFile{Path: p, Reason: err.Error()})
 			continue
 		}
 		if !info.IsDir() {
 			out = append(out, FileDTO{Name: info.Name(), Path: p, Size: info.Size()})
 			continue
 		}
-		// 目录递归展开，保留相对结构（与 CLI collectFiles 一致）
+		// 目录递归展开，保留相对结构（与 CLI collectFiles 一致）。
+		// 单个子项读不了（权限/被占用）只汇报该项，不让整批失败。
 		err = filepath.Walk(p, func(path string, fi os.FileInfo, walkErr error) error {
-			if walkErr != nil || fi.IsDir() {
-				return walkErr
+			if walkErr != nil {
+				skipped = append(skipped, skippedFile{Path: path, Reason: walkErr.Error()})
+				return nil
+			}
+			if fi.IsDir() {
+				return nil
 			}
 			rel, e := filepath.Rel(filepath.Dir(p), path)
 			if e != nil {
@@ -474,13 +563,50 @@ func expandPaths(paths []string) ([]FileDTO, error) {
 			return nil
 		})
 		if err != nil {
-			return nil, err
+			return nil, skipped, err
 		}
 	}
 	if len(out) == 0 {
-		return nil, errCodeDetail(ErrCodeNoFiles, "unreadable paths")
+		if len(skipped) > 0 {
+			return nil, skipped, errCodeDetail(ErrCodeNoFiles, skipped[0].Path+": "+skipped[0].Reason)
+		}
+		return nil, skipped, errCode(ErrCodeNoFiles)
 	}
-	return out, nil
+	return out, skipped, nil
+}
+
+// skippedFile 是「一个没进待传清单的路径 + 原因」。
+// 汇总成 toast 给用户：宁可一句话交代，也不让人对着少了一半的清单猜。
+type skippedFile struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// warnSkipped 把 skipped 汇总成一条 toast（最多点名 3 个，其余报总数）。
+func (s *Service) warnSkipped(skipped []skippedFile) {
+	if len(skipped) == 0 {
+		return
+	}
+	lang := s.currentLang()
+	const maxNamed = 3
+	parts := make([]string, 0, maxNamed)
+	for i, sf := range skipped {
+		if i >= maxNamed {
+			break
+		}
+		parts = append(parts, filepath.Base(sf.Path))
+	}
+	detail := strings.Join(parts, "、")
+	if len(skipped) > maxNamed {
+		detail = fmt.Sprintf(msg(lang, "%s 等 %d 个", "%s and %d more"), detail, len(skipped))
+	}
+	s.emit(EventToast, fmt.Sprintf(msg(lang,
+		"有 %d 个路径没能加入待传清单：%s（可在日志中查看原因）",
+		"%d path(s) couldn't join the queue: %s (see logs for details)"),
+		len(skipped), detail))
+	for _, sf := range skipped {
+		slog.Warn("路径未加入待传清单", "path", sf.Path, "reason", sf.Reason)
+	}
 }
 
 /* ───────────────────────── 发送 ───────────────────────── */
@@ -542,6 +668,7 @@ func (s *Service) sendTo(addrs []string, files []FileDTO, fingerprints map[strin
 	s.mu.Lock()
 	name := s.settings.DeviceName
 	speedMB := s.settings.SpeedLimitMBps
+	passphrase := s.settings.TransferPassphrase
 	base := s.ensureCtx()
 	s.mu.Unlock()
 
@@ -556,7 +683,7 @@ func (s *Service) sendTo(addrs []string, files []FileDTO, fingerprints map[strin
 	ctx, cancel := context.WithCancel(base)
 	h := s.addActive(cancel)
 
-	go func() {
+	crash.Guard("send-batch", func() {
 		defer s.dropActive(h)
 		defer cancel()
 		defer s.endSend()
@@ -569,7 +696,7 @@ func (s *Service) sendTo(addrs []string, files []FileDTO, fingerprints map[strin
 		for _, addr := range clean {
 			wg.Add(1)
 			peer := s.peerDisplayName(addr)
-			go func(addr, peer string) {
+			crash.Guard("send-peer", func() {
 				defer wg.Done()
 				if ctx.Err() != nil {
 					return
@@ -597,11 +724,18 @@ func (s *Service) sendTo(addrs []string, files []FileDTO, fingerprints map[strin
 					FromName:            name,
 					BytesPerSecond:      int64(speedMB) * 1024 * 1024,
 					Gate:                gate,
+					Passphrase:          passphrase,
 				}, s.progressEmitter(taskID, "send", peer, len(files)))
 
 				// 手动直连成功后把对端指纹记下来（TOFU）：下次连不上真身就握手失败。
+				// 写盘失败必须让用户知道：否则下一次直连会**静默退化为不校验**
+				// （地址簿里没有指纹 = 无从核对），防冒充的承诺悄悄失效。
 				if err == nil && manual && res.PeerFingerprint != "" {
-					_ = s.BookmarkAddr(addr, "", res.PeerFingerprint)
+					if bmErr := s.BookmarkAddr(addr, "", res.PeerFingerprint); bmErr != nil {
+						s.emit(EventToast, msg(s.currentLang(),
+							"警告：设备指纹未能写入地址簿，下次直连将无法校验这台设备：",
+							"Warning: couldn't save the peer fingerprint — identity checks for this address will be skipped next time: ")+bmErr.Error())
+					}
 				}
 
 				dto := ResultDTO{
@@ -656,12 +790,12 @@ func (s *Service) sendTo(addrs []string, files []FileDTO, fingerprints map[strin
 				s.emit(EventRecordsChanged, nil)
 				// 托盘里的「发给 <上次那台>」标签要跟着更新。
 				s.refreshTrayRecent()
-			}(addr, peer)
+			})
 		}
 
 		wg.Wait()
 		s.endSendBatch(okCount, failed, len(clean))
-	}()
+	})
 	return nil
 }
 
@@ -727,6 +861,12 @@ func (s *Service) SendText(addr, text, fingerprint string) error {
 	if len(text) > 1<<20 {
 		return errCode(ErrCodeTextTooLong)
 	}
+	// 忙碌门禁：与 sendTo 同一套 beginSend/endSend。没有它，批次传输进行中
+	// 点「发文本」或按热键会起第二笔并发传输，进度事件互相覆盖——
+	// 正是 sendTo 当年修掉的那个 bug 从另一条路径又漏了进来。
+	if !s.beginSend() {
+		return errCode(ErrCodeBusy)
+	}
 	name := fmt.Sprintf("剪贴板-%s.txt", time.Now().Format("20060102-150405"))
 	tmp := filepath.Join(os.TempDir(), "yankdrop-text-"+newRecordID()+".txt")
 	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
@@ -734,10 +874,10 @@ func (s *Service) SendText(addr, text, fingerprint string) error {
 	}
 
 	// 临时文件延时清理：只用于喂数据流，没有保留价值。
-	go func() {
+	crash.Guard("text-tmp-cleanup", func() {
 		time.Sleep(10 * time.Minute)
 		_ = os.Remove(tmp)
-	}()
+	})
 
 	info, err := os.Stat(tmp)
 	if err != nil {
@@ -747,16 +887,25 @@ func (s *Service) SendText(addr, text, fingerprint string) error {
 
 	s.mu.Lock()
 	self := s.settings.DeviceName
+	passphrase := s.settings.TransferPassphrase
 	base := s.ensureCtx()
 	s.lastPeer = addr
 	s.mu.Unlock()
+
+	// 手动直连的地址没有 mDNS 广播的指纹时，退化为「地址簿里记住的那个」：
+	// 与 sendTo 完全同一套 TOFU 语义——第一次连没有可信来源，之后每次都核对。
+	manual := fingerprint == ""
+	if manual {
+		fingerprint = peekBookmarkFingerprint(addr)
+	}
 
 	ctx, cancel := context.WithCancel(base)
 	h := s.addActive(cancel)
 	taskID := s.nextTaskID()
 	peer := s.peerDisplayName(addr)
 
-	go func() {
+	crash.Guard("send-text", func() {
+		defer s.endSend()
 		defer s.dropActive(h)
 		defer cancel()
 		s.emit(EventTransferStart, StartDTO{
@@ -764,8 +913,17 @@ func (s *Service) SendText(addr, text, fingerprint string) error {
 			FileCount: 1, TotalBytes: int64(len(text)), Text: true,
 		})
 		res, err := transfer.SendWithOptions(ctx, addr, entries, transfer.SendOptions{
-			ExpectedFingerprint: fingerprint, FromName: self,
+			ExpectedFingerprint: fingerprint, FromName: self, Passphrase: passphrase,
 		}, s.progressEmitter(taskID, "send", peer, 1))
+
+		// TOFU：手动直连成功后记住对端指纹，写盘失败要告警（见 sendTo 同路径）。
+		if err == nil && manual && res.PeerFingerprint != "" {
+			if bmErr := s.BookmarkAddr(addr, "", res.PeerFingerprint); bmErr != nil {
+				s.emit(EventToast, msg(s.currentLang(),
+					"警告：设备指纹未能写入地址簿，下次直连将无法校验这台设备：",
+					"Warning: couldn't save the peer fingerprint — identity checks for this address will be skipped next time: ")+bmErr.Error())
+			}
+		}
 
 		dto := ResultDTO{
 			TaskID: taskID, OK: err == nil, Mode: "lan", Direction: "send", FileCount: 1,
@@ -782,7 +940,7 @@ func (s *Service) SendText(addr, text, fingerprint string) error {
 			Verified: res.Verified, OK: err == nil, Error: dto.Error, Paths: []string{tmp},
 		})
 		s.emit(EventRecordsChanged, nil)
-	}()
+	})
 	return nil
 }
 
@@ -891,9 +1049,13 @@ func (s *Service) StartReceive() error {
 	dest := s.settings.DestDir
 	port := s.settings.ListenPort
 	preferred := s.settings.PreferredInterface
+	maxConc := s.settings.MaxConcurrentRecv
 	s.mu.Unlock()
+	if maxConc < 1 {
+		maxConc = 1 // 0/负值按「单笔」处理：保守默认，语义见 SettingsDTO.MaxConcurrentRecv
+	}
 
-	go func() {
+	crash.Guard("receive-loop", func() {
 		// done 最后关闭：StopReceive 靠它确认「监听已关、在途连接已收尾」，
 		// 否则紧接着的 StartReceive 会撞 EADDRINUSE。
 		defer close(done)
@@ -904,6 +1066,7 @@ func (s *Service) StartReceive() error {
 		}
 		server, err := listenWithRetry(addr, port > 0)
 		if err != nil {
+			slog.Error("接收监听失败", "port", port, "err", err)
 			s.emit(EventToast, msg(s.currentLang(), "无法启动接收：", "Couldn't start the receiver: ")+err.Error())
 			s.setReceiving(false)
 			return
@@ -914,6 +1077,7 @@ func (s *Service) StartReceive() error {
 		adv, err := discovery.Advertise(instance, name, actualPort, transfer.CertificateFingerprint())
 		if err != nil {
 			_ = server.Close()
+			slog.Error("mDNS 广播失败", "port", actualPort, "err", err)
 			s.emit(EventToast, msg(s.currentLang(), "无法广播自己：", "Couldn't announce this device: ")+err.Error())
 			s.setReceiving(false)
 			return
@@ -922,6 +1086,7 @@ func (s *Service) StartReceive() error {
 
 		if err := os.MkdirAll(dest, 0o755); err != nil {
 			_ = server.Close()
+			slog.Error("接收目录不可用", "err", err)
 			s.emit(EventToast, msg(s.currentLang(), "接收目录不可用：", "Receive folder is unusable: ")+err.Error())
 			s.setReceiving(false)
 			return
@@ -935,12 +1100,15 @@ func (s *Service) StartReceive() error {
 			InterfaceName: iface, Message: "正在等人投递",
 			Fingerprint: transfer.ShortFingerprint(transfer.CertificateFingerprint()),
 		})
+		slog.Info("接收端就绪", "port", actualPort, "maxConcurrent", maxConc)
 
 		// 清掉上次中断留下的、已经不会再续传的临时文件（后台进行，不挡首屏）。
-		go cleanStaleParts(dest)
+		crash.Guard("clean-stale-parts", func() { cleanStaleParts(dest) })
 
 		var wg sync.WaitGroup
-		busy := make(chan struct{}, 1)
+		// 并发接收的容量来自设置（默认 1）。满员时立刻回「忙」，
+		// 对端 5 秒拿不到 resume 就会退化成硬灌——所以宁可拒，也不排队。
+		busy := make(chan struct{}, maxConc)
 
 		// done 关闭前必须等所有在途连接收尾；顺序见 defer 栈（LIFO）。
 		defer wg.Wait()
@@ -952,6 +1120,7 @@ func (s *Service) StartReceive() error {
 				if ctx.Err() != nil {
 					return
 				}
+				slog.Warn("接收 Accept 失败", "err", accErr)
 				s.emit(EventToast, msg(s.currentLang(), "接收出错：", "Receive error: ")+accErr.Error())
 				// Accept 在监听正常时不该失败；给它 100ms 避免错误路径空转。
 				select {
@@ -972,12 +1141,12 @@ func (s *Service) StartReceive() error {
 				 * 完全无感。用户事后问「他刚说发了，我怎么没收到」时，
 				 * 界面上至少留下过一句「谁试过、被请去重试」。
 				 */
-				go func(c *transfer.Conn) {
+				crash.Guard("reject-busy", func() {
 					lang := s.currentLang()
-					peer := c.RejectBusy(ctx, msg(lang,
+					peer := conn.RejectBusy(ctx, msg(lang,
 						"对方正在接收另一笔传输，请稍后再发",
 						"This device is receiving another transfer — try again in a moment"))
-					c.Close()
+					conn.Close()
 					if peer == "" {
 						peer = msg(lang, "有人", "Someone")
 					}
@@ -985,19 +1154,19 @@ func (s *Service) StartReceive() error {
 						"「%s」想发东西给你，但你正在接收另一笔，已请对方稍后重试",
 						"%s tried to send while you were receiving another transfer — asked them to retry"),
 						peer))
-				}(conn)
+				})
 				continue
 			}
 
 			wg.Add(1)
-			go func(c *transfer.Conn) {
+			crash.Guard("receive-conn", func() {
 				defer wg.Done()
 				defer func() { <-busy }()
-				defer c.Close()
-				s.handleReceiveConn(ctx, c, dest)
-			}(conn)
+				defer conn.Close()
+				s.handleReceiveConn(ctx, conn, dest)
+			})
 		}
-	}()
+	})
 	return nil
 }
 
@@ -1044,7 +1213,33 @@ func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn,
 	 * 「准备中…」再跳），以及探测连接（ctrlPing）根本走不到这一步——
 	 * 界面上不会为一次「测试连接」闪出一条假任务。
 	 */
+	started := false
+	// quotaRelease 在配额启用时由 OnStart 设置，收尾统一释放。
+	var quotaRelease func()
+	defer func() {
+		if quotaRelease != nil {
+			quotaRelease()
+		}
+	}()
+	/**
+	 * 哑连接看门狗：握手后不开流（也不发清单）的连接不能无限占住接收槽。
+	 *
+	 * QUIC 的 keepalive（20s）会让这种连接永远不过空闲超时，而接收槽
+	 * 是从 Accept 一直握到 ReceiveWithOptions 返回的——一台故障设备
+	 * （或蓄意的资源耗尽）就能让所有真实发送方被拒「对方忙」。
+	 * 正常传输几百毫秒内就会读到清单并触发 OnStart，30 秒的余量
+	 * 只会命中真正的哑连接。超时后取消这一笔，槽位随即释放。
+	 */
+	watchdog := time.AfterFunc(30*time.Second, func() { tcancel() })
+
 	opts.OnStart = func(fileCount int, totalBytes int64) {
+		started = true
+		watchdog.Stop() // 清单到了：哑连接看门狗解除
+		// 配额预留：这一批「已批准未落账」的字节从此计入判断，
+		// 并发接收的第二笔会看到它，不再双读同一个旧值（TOCTOU）。
+		if totalBytes > 0 {
+			quotaRelease = s.reserveQuota(taskID, totalBytes)
+		}
 		s.emit(EventTransferStart, StartDTO{
 			TaskID: taskID, Direction: "recv", FileCount: fileCount, TotalBytes: totalBytes,
 		})
@@ -1053,9 +1248,22 @@ func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn,
 	// 对端名要等 manifest 才拿得到，进度事件先不带；done 事件会补上。
 	res, err := conn.ReceiveWithOptions(tctx, dest, opts,
 		s.progressEmitter(taskID, "recv", "", 0))
+	watchdog.Stop()
 
 	// 探测连接：不写历史、不弹提示、不发事件。
 	if errors.Is(err, transfer.ErrProbe) {
+		return
+	}
+
+	if !started {
+		/**
+		 * 清单都没读到：哑连接（被看门狗取消）或发送方在握手后立刻消失。
+		 *
+		 * 这里绝不能发 done——start 从来没发过，事件流的约定是
+		 * 「每个 start 有且只有一个收尾」，凭空发 done 会让前端闪出一条
+		 * 没头没尾的「已取消」任务行。写一条 debug 级日志即可。
+		 */
+		slog.Debug("接收连接未进入传输阶段", "task", taskID, "err", err)
 		return
 	}
 
@@ -1122,6 +1330,11 @@ func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn,
 	})
 	s.notifyIncoming(res.FileCount, firstSavedName(res.SavedPaths), dest, res.PeerName, textOnly, res.Texts)
 
+	// 「收完自动打开收件目录」：设置里打开后，到件即弹目录，省掉「去哪找」。
+	if !textOnly && s.openFolderOnReceive() {
+		openInFileManager(dest)
+	}
+
 	fileName := firstSavedName(res.SavedPaths)
 	if textOnly {
 		fileName = "剪贴板文本"
@@ -1156,6 +1369,7 @@ func (s *Service) receiveOptions(dest string) transfer.ReceiveOptions {
 	quotaMB := s.settings.DailyQuotaMB
 	perDeviceDir := s.settings.PerDeviceDir
 	dedup := s.settings.DedupOnReceive
+	passphrase := s.settings.TransferPassphrase
 	lang := normalizeLanguage(s.settings.Language)
 	s.mu.Unlock()
 
@@ -1169,7 +1383,9 @@ func (s *Service) receiveOptions(dest string) transfer.ReceiveOptions {
 		 * 设成 0，而 0 在协议里的意思是「不限」，配额会瞬间变成永远不拦。
 		 * 所以「用尽」必须走独立的 RejectReason，宁可多一个字段。
 		 */
-		remain := int64(quotaMB)*1024*1024 - receivedToday()
+		// 预留也要减掉：并发接收时另一笔「已批准未落账」的字节同样占额度，
+		// 否则两笔同时起，都按「历史里还没有记录」算，配额被并发绕过。
+		remain := int64(quotaMB)*1024*1024 - receivedToday() - s.reservedQuotaBytes()
 		switch {
 		case remain <= 0:
 			reject = msg(lang,
@@ -1187,6 +1403,7 @@ func (s *Service) receiveOptions(dest string) transfer.ReceiveOptions {
 		MaxBytes:       limit,
 		RejectReason:   reject,
 		Dedup:          dedup,
+		Passphrase:     passphrase,
 		FreeSpace:      func() int64 { return freeSpace(dest) },
 		OnText: func(text string) {
 			// 文本直接进剪贴板：这是「发一句话给旁边同事」最自然的落点，
@@ -1195,6 +1412,26 @@ func (s *Service) receiveOptions(dest string) transfer.ReceiveOptions {
 				s.app.Clipboard.SetText(text)
 			}
 			s.emit(EventToast, msg(lang, "收到一段文本，已放进剪贴板", "Got a text snippet — copied to your clipboard"))
+		},
+		/**
+		 * 剪贴板取回：只对白名单设备放行。
+		 *
+		 * 剪贴板里可能躺着密码、验证码、没发出去的草稿——把它交给
+		 * 「同网段任何一台设备」是过分慷慨的。指纹来自 TLS 层不可伪造，
+		 * 白名单里的设备都是用户显式「记住」过的；不在名单里一律拒绝，
+		 * 发起端会看到明确的「对方拒绝了这次取回」。
+		 */
+		OnClipRequest: func(peerFingerprint string) string {
+			if !isTrusted(peerFingerprint) || s.app == nil {
+				slog.Info("剪贴板取回被拒绝（对端不在白名单）", "fp", transfer.ShortFingerprint(peerFingerprint))
+				return ""
+			}
+			text, ok := s.app.Clipboard.Text()
+			if !ok || strings.TrimSpace(text) == "" {
+				return ""
+			}
+			s.emit(EventToast, msg(lang, "已把剪贴板内容发给受信任的设备", "Clipboard shared with a trusted device"))
+			return text
 		},
 	}
 
@@ -1275,6 +1512,21 @@ func (s *Service) askIncoming(ctx context.Context, offer transfer.Offer) bool {
 	ch := make(chan bool, 1)
 
 	s.mu.Lock()
+	if s.pending != nil {
+		/**
+		 * 已有一个投递在等用户决定：明确拒掉这一个，而不是顶掉上一个。
+		 *
+		 * pending 是单槽。旧版直接覆盖会让前一个请求的 ch 永远等不到回答，
+		 * 发送方干等 2 分钟后被静默拒收——两头都不知道发生过什么。
+		 * 多槽排队会牵动前端弹层交互，先把「顶掉」改成「明确拒绝」：
+		 * 本机弹一句提示，发送方得到拒收结论，可以稍后重发。
+		 */
+		s.mu.Unlock()
+		s.emit(EventToast, msg(s.currentLang(),
+			"已拒收来自「"+offerName(offer)+"」的投递：另一个投递请求正在等你确认",
+			"Declined a drop from \""+offerName(offer)+"\": another request is waiting for your answer"))
+		return false
+	}
 	s.pending = &pendingIncoming{id: id, peerName: offer.PeerName, peerFP: offer.PeerFingerprint, ch: ch}
 	base := s.ensureCtx() // ctx 由 ctxMu 保护，持 s.mu 时读它必须走这里
 	s.mu.Unlock()
@@ -1303,7 +1555,7 @@ func (s *Service) askIncoming(ctx context.Context, offer transfer.Offer) bool {
 	defer timer.Stop()
 
 	quit := make(chan struct{})
-	go func() {
+	crash.Guard("incoming-watcher", func() {
 		var done <-chan struct{}
 		if base != nil {
 			done = base.Done()
@@ -1313,7 +1565,7 @@ func (s *Service) askIncoming(ctx context.Context, offer transfer.Offer) bool {
 		case <-ctx.Done():
 		}
 		close(quit)
-	}()
+	})
 
 	select {
 	case ok := <-ch:
@@ -1505,6 +1757,15 @@ func (s *Service) SetSettings(v SettingsDTO) error {
 	if v.CleanupDays < 0 || v.CleanupDays > 3650 {
 		v.CleanupDays = cur.CleanupDays
 	}
+	// 并发接收数：0 按「单笔」语义放行（存 0 = 默认单笔），有效域 0..8。
+	if v.MaxConcurrentRecv < 0 || v.MaxConcurrentRecv > 8 {
+		v.MaxConcurrentRecv = cur.MaxConcurrentRecv
+	}
+	// 传输口令只做长度上限与空白裁剪：它是本机秘密，允许任意可见字符。
+	v.TransferPassphrase = strings.TrimSpace(v.TransferPassphrase)
+	if len(v.TransferPassphrase) > 128 {
+		return errCodeDetail(ErrCodeNameEmpty, "passphrase too long")
+	}
 	// 语言：未知值回落到当前语言，空值按默认中文处理。
 	// 不做 trim 之外的猜测——把 "en-US" 猜成 "en" 只会让以后加地区变麻烦。
 	if !validLanguage(v.Language) {
@@ -1535,8 +1796,10 @@ func (s *Service) SetSettings(v SettingsDTO) error {
 	}
 
 	// 端口或设备名变了，广播/监听都要重建，否则界面上写的地址是假的。
+	// 并发接收数变了同理：信号量容量在 StartReceive 时定格，必须重建。
 	// StopReceive 现在会等监听真正关闭（不再靠 sleep 赌时序）。
-	if receiving && (prev.ListenPort != v.ListenPort || prev.DeviceName != v.DeviceName) {
+	if receiving && (prev.ListenPort != v.ListenPort || prev.DeviceName != v.DeviceName ||
+		prev.MaxConcurrentRecv != v.MaxConcurrentRecv) {
 		s.StopReceive()
 		if err := s.StartReceive(); err != nil {
 			s.emit(EventToast, msg(s.currentLang(), "重启接收失败：", "Couldn't restart the receiver: ")+err.Error())
@@ -1727,14 +1990,21 @@ func (s *Service) GetAppInfo() AppInfoDTO {
 func (s *Service) emit(name string, data any) {
 	if s.app != nil {
 		s.app.Event.Emit(name, data)
+	} else {
+		/**
+		 * app 未就绪时事件只能被静默丢弃——这在「启动早期」是正常的，
+		 * 但如果是持续出现（例如弹层回调在窗口创建前触发），前端就永远
+		 * 收不到。落一条 Debug 日志，排障时至少能回答「事件发了吗」。
+		 */
+		slog.Debug("事件丢弃（app 未就绪）", "event", name)
 	}
 	// 传输记录变化后，异步重算设备活跃度并推一帧设备快照。
 	// 异步是为了避免某些调用点持着 s.mu 时触发这里的锁，造成自锁。
 	if name == EventRecordsChanged {
-		go func() {
+		crash.Guard("peer-stats", func() {
 			s.refreshPeerStats()
 			s.refreshPeersAliases()
-		}()
+		})
 	}
 }
 

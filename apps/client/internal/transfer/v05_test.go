@@ -15,6 +15,8 @@ package transfer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -37,11 +39,16 @@ func TestResumeFromPartFileUnderRenamePolicy(t *testing.T) {
 		t.Fatalf("读取源文件失败：%v", err)
 	}
 
-	// 上一次传输中断，留下 .ydpart（内容是正确的真实前缀）
+	// 上一次传输中断，留下 .ydpart（内容是正确的真实前缀）。
+	// 新机制下，上次会话还会随写入进度留下 .ydmeta 内容指纹（writePartMeta）：
+	// 没有指纹的残件会被判为「不可信」而从零重传——那是防「同名异容残件
+	// 按长度续传拼出错位文件」的校验，所以模拟上次会话必须把指纹一起补上。
 	part := filepath.Join(dstDir, "big.bin"+PartSuffix())
 	if err := os.WriteFile(part, raw[:offset], 0o644); err != nil {
 		t.Fatalf("预置 .ydpart 失败：%v", err)
 	}
+	prefixHash := sha256.Sum256(raw[:offset])
+	writePartMeta(part, partMeta{Size: offset, Digest: hex.EncodeToString(prefixHash[:])})
 	// 同时放一个同名旧文件，确保走「改名」分支而不是覆盖
 	if err := os.WriteFile(filepath.Join(dstDir, "big.bin"), []byte("OLD CONTENT"), 0o644); err != nil {
 		t.Fatalf("预置同名文件失败：%v", err)

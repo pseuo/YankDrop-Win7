@@ -17,7 +17,6 @@ package main
 // 找不到对端就如实报错，并告诉他「可以用 push」——选不选由他决定。
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -28,6 +27,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yankdrop/client/internal/api"
 	"github.com/yankdrop/client/internal/pat"
@@ -60,7 +60,7 @@ func cmdLogin(args []string) error {
 		raw = strings.TrimSpace(os.Getenv(pat.EnvToken))
 	}
 	if raw == "" {
-		fmt.Print("访问令牌（粘贴后回车；输入不回显）：")
+		fmt.Print("访问令牌（粘贴后回车）：")
 		line, err := readSecret()
 		if err != nil {
 			return err
@@ -122,15 +122,6 @@ func cmdLogin(args []string) error {
 	return nil
 }
 
-/** readSecret 读一行输入（不依赖 golang.org/x/term：少一个依赖，多一层可控） */
-func readSecret() (string, error) {
-	reader := bufio.NewReader(os.Stdin)
-	line, err := reader.ReadString('\n')
-	if err != nil && line == "" {
-		return "", fmt.Errorf("读取输入失败：%w", err)
-	}
-	return strings.TrimSpace(line), nil
-}
 
 /* ─────────────── logout ─────────────── */
 
@@ -187,6 +178,9 @@ func cmdPush(args []string) error {
 	note := fs.String("note", "", "附一句话给对方（≤200 字）")
 	keep := fs.Int("keep", 0, "保留小时数（1/3/6/12/24/36/48/168；0 = 用服务端默认档）")
 	quiet := fs.Bool("quiet", false, "不打印进度")
+	// 断点续传：中断的那次会打印接收码，带上它重跑，服务端已有的分片直接跳过。
+	// GB 级文件失败重跑时，「从头再来」与「从断点继续」是两种完全不同的体验。
+	resume := fs.String("resume", "", "续传：填中断那次打印的接收码，已传的分片不重传")
 
 	/* flag 与文件混排：`push a.txt --note "第三版"` 是最自然的写法 */
 	flagArgs, paths, err := splitFlagArgs(args, pushValueFlags, pushBoolFlags)
@@ -228,27 +222,64 @@ func cmdPush(args []string) error {
 
 	fmt.Printf("准备走服务器中转 %d 个文件 · %s\n", len(entries), humanBytes(total))
 
-	// 建单：文件清单里的 path 保留相对结构，接收端才能还原目录
-	metas := make([]api.FileMeta, 0, len(entries))
-	for _, e := range entries {
-		metas = append(metas, api.FileMeta{
-			Name: api.BaseName(e.Name),
-			Size: e.Size,
-			// 服务端只用 mime 做展示与黑名单判定，探测失败时退回通用二进制类型，
-			// 不为一个展示字段引入 MIME 数据库依赖
-			Mime: detectMime(e.Name),
-			// path 保留相对结构：接收端打包下载时据此还原目录
-			Path: e.Name,
-		})
-	}
+	// 断点续传：先拉服务端快照，核对文件清单一致才接着传。
+	// 清单不一致（改过文件、换了目录）时明确报错，而不是悄悄拼出一份错位的数据。
+	resumeCode := strings.TrimSpace(*resume)
+	skipParts := map[int]map[int]bool{} // 文件序号 → 已落盘分片集合
+	var transfer api.Transfer
+	if resumeCode != "" {
+		st, err := client.RelayStatusOf(ctx, resumeCode)
+		if err != nil {
+			return fmt.Errorf("拉取续传快照失败（接收码 %s）：%w", resumeCode, err)
+		}
+		if len(st.Files) != len(entries) {
+			return fmt.Errorf(
+				"接收码 %s 里有 %d 个文件，与本次的 %d 个不一致，无法续传；去掉 --resume 重新建单即可",
+				resumeCode, len(st.Files), len(entries))
+		}
+		for i, sf := range st.Files {
+			if sf.Name != api.BaseName(entries[i].Name) || sf.Size != entries[i].Size {
+				return fmt.Errorf("「%s」与接收码 %s 里的第 %d 个文件（%s，%d 字节）不一致，无法续传",
+					entries[i].Name, resumeCode, i+1, sf.Name, sf.Size)
+			}
+		}
+		done := 0
+		for i, sf := range st.Files {
+			parts := api.ReceivedPartsOf(sf)
+			if len(parts) > 0 {
+				skipParts[i] = parts
+			}
+			done += len(parts)
+		}
+		transfer.Code = resumeCode
+		if done > 0 {
+			fmt.Printf("续传 \x1b[36m%s\x1b[0m：服务端已有 %d 个分片，将直接跳过\n", resumeCode, done)
+		} else {
+			fmt.Printf("续传 \x1b[36m%s\x1b[0m：服务端还没有分片，从头开始\n", resumeCode)
+		}
+	} else {
+		// 建单：文件清单里的 path 保留相对结构，接收端才能还原目录
+		metas := make([]api.FileMeta, 0, len(entries))
+		for _, e := range entries {
+			metas = append(metas, api.FileMeta{
+				Name: api.BaseName(e.Name),
+				Size: e.Size,
+				// 服务端只用 mime 做展示与黑名单判定，探测失败时退回通用二进制类型，
+				// 不为一个展示字段引入 MIME 数据库依赖
+				Mime: detectMime(e.Name),
+				// path 保留相对结构：接收端打包下载时据此还原目录
+				Path: e.Name,
+			})
+		}
 
-	transfer, err := client.CreateTransfer(ctx, api.CreateTransferRequest{
-		Files:          metas,
-		Note:           strings.TrimSpace(*note),
-		RetentionHours: *keep,
-	})
-	if err != nil {
-		return fmt.Errorf("建单失败：%w", err)
+		transfer, err = client.CreateTransfer(ctx, api.CreateTransferRequest{
+			Files:          metas,
+			Note:           strings.TrimSpace(*note),
+			RetentionHours: *keep,
+		})
+		if err != nil {
+			return fmt.Errorf("建单失败：%w", err)
+		}
 	}
 
 	fmt.Printf("接收码 \x1b[36m%s\x1b[0m\n", transfer.Code)
@@ -260,7 +291,7 @@ func cmdPush(args []string) error {
 	started := time.Now()
 	var sent int64
 	for i, e := range entries {
-		if err := uploadOne(ctx, client, transfer.Code, i, e, *quiet, &sent, total); err != nil {
+		if err := uploadOne(ctx, client, transfer.Code, i, e, *quiet, &sent, total, skipParts[i]); err != nil {
 			/*
 			 * 失败时**不**自动撤回。
 			 *
@@ -270,7 +301,7 @@ func cmdPush(args []string) error {
 			 */
 			fmt.Fprintf(os.Stderr, "\n\x1b[33m上传中断\x1b[0m：%s\n", err)
 			fmt.Fprintf(os.Stderr, "  接收码 %s 仍然有效，已传的分片不会丢；\n", transfer.Code)
-			fmt.Fprintf(os.Stderr, "  重跑同一条命令会从头传（服务器会覆盖已存在分片）。\n")
+			fmt.Fprintf(os.Stderr, "  重跑同一条命令并加 --resume %s 即可从断点继续（已传分片自动跳过）。\n", transfer.Code)
 			return err
 		}
 	}
@@ -292,7 +323,7 @@ func cmdPush(args []string) error {
 	return nil
 }
 
-/** uploadOne 上传单个文件的全部分片 */
+/** uploadOne 上传单个文件的全部分片；skip 里的分片已在服务端落盘，直接跳过 */
 func uploadOne(
 	ctx context.Context,
 	client *api.PatClient,
@@ -302,6 +333,7 @@ func uploadOne(
 	quiet bool,
 	sent *int64,
 	total int64,
+	skip map[int]bool,
 ) error {
 	f, err := os.Open(e.Path)
 	if err != nil {
@@ -316,11 +348,26 @@ func uploadOne(
 		return nil
 	}
 
+	// partLen 算第 p 片的实际字节数（末尾一片可能不满），跳过已传分片时
+	// 也要把字节数计入进度，否则续传时进度条会从 50% 跳回 20%。
+	partLen := func(p int) int64 {
+		start := int64(p-1) * plan.ChunkSize
+		if remain := e.Size - start; remain < plan.ChunkSize {
+			return remain
+		}
+		return plan.ChunkSize
+	}
+
 	for part := 1; part <= plan.Total; part++ {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
+		}
+
+		if skip[part] {
+			*sent += partLen(part)
+			continue
 		}
 
 		buf, err := api.ReadPart(f, part, plan.ChunkSize, e.Size)
@@ -345,8 +392,10 @@ func printPushProgress(done, total int64, name string) {
 	if total > 0 {
 		pct = float64(done) / float64(total) * 100
 	}
-	if len(name) > 26 {
-		name = "…" + name[len(name)-25:]
+	// 中文名按 rune 截断：按字节切会把汉字劈成两半，终端上就是乱码。
+	if utf8.RuneCountInString(name) > 26 {
+		rs := []rune(name)
+		name = "…" + string(rs[len(rs)-25:])
 	}
 	fmt.Printf("\r  %5.1f%%  %-26s %s / %s   ", pct, name, humanBytes(done), humanBytes(total))
 }
@@ -498,7 +547,7 @@ func detectMime(name string) string {
  * 自己先拆一遍，让两种顺序都能用。这类工具的命令行手感值得多写二十行。
  */
 var pushValueFlags = map[string]bool{
-	"server": true, "note": true, "keep": true,
+	"server": true, "note": true, "keep": true, "resume": true,
 }
 
 /** 布尔型 flag（不带值） */

@@ -30,6 +30,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // PatClient 是用个人访问令牌调 /api/v1 的客户端。
@@ -40,6 +41,11 @@ type PatClient struct {
 	baseURL string
 	token   string
 	http    *http.Client
+	// stream 是分片上传专用客户端：与 http 同重定向策略但**不带整体超时**。
+	// http.Client.Timeout 覆盖「发请求到读完响应」全过程，8 MiB 分片在
+	// 慢链路上超过 30 秒必被掐断——partCtx 的 5 分钟上限管不了它。
+	// 上传时长由 partCtx（5 分钟/片）决定，见 UploadPart。
+	stream *http.Client
 }
 
 // NewPatClient 创建客户端。token 为空时返回错误而不是延迟到首次请求：
@@ -51,19 +57,24 @@ func NewPatClient(baseURL, token string) (*PatClient, error) {
 	if strings.TrimSpace(token) == "" {
 		return nil, errors.New("必须提供访问令牌（--token、YANKDROP_TOKEN 或先运行 yankdrop login）")
 	}
+	redirectPolicy := func(req *http.Request, via []*http.Request) error {
+		// 不跟随跨 host 重定向：避免把 Authorization 头带到别处
+		if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
 	return &PatClient{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		token:   strings.TrimSpace(token),
 		http: &http.Client{
-			// 元数据请求给 30 秒；上传分片单独用更长的超时（见 UploadPart）
-			Timeout: 30 * time.Second,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				// 不跟随跨 host 重定向：避免把 Authorization 头带到别处
-				if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-					return http.ErrUseLastResponse
-				}
-				return nil
-			},
+			// 元数据请求给 30 秒；上传分片走 stream（见 UploadPart）
+			Timeout:       30 * time.Second,
+			CheckRedirect: redirectPolicy,
+		},
+		stream: &http.Client{
+			// 不设 Timeout：分片上传的时长由 partCtx 决定
+			CheckRedirect: redirectPolicy,
 		},
 	}, nil
 }
@@ -182,9 +193,11 @@ func (c *PatClient) UploadPart(ctx context.Context, code string, fileIndex, part
 			req.ContentLength = int64(len(data))
 		}
 
-		// 单分片超时独立于 Client.Timeout：大分片在慢链路上经不起 30 秒
+		// 走 stream 客户端（无整体超时），时长上限由 partCtx 决定：
+		// 此前挂在带 30s Timeout 的 http 客户端上，partCtx 的 5 分钟
+		// 根本管不了它——8 MiB 分片在 <270KB/s 链路上次次超时。
 		partCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		res, err := c.http.Do(req.WithContext(partCtx))
+		res, err := c.stream.Do(req.WithContext(partCtx))
 		if err != nil {
 			cancel()
 			lastErr = fmt.Errorf("上传分片失败：%w", err)
@@ -215,6 +228,17 @@ func (c *PatClient) CompleteRelay(ctx context.Context, code string) (Transfer, e
 	return out, err
 }
 
+// RelayStatusOf 查询续传快照（GET /api/v1/relay/:code/status）。
+//
+// **这是 push 断点续传的全部依据**：客户端本地不存任何进度，
+// 每次都以服务端存储为准——换机器、重装客户端、中断重跑都能接着传。
+// 与前台会话版 Client.RelayStatusOf 指向同一份存储，只是鉴权域不同。
+func (c *PatClient) RelayStatusOf(ctx context.Context, code string) (RelayStatus, error) {
+	var out RelayStatus
+	err := c.do(ctx, http.MethodGet, "/api/v1/relay/"+url.PathEscape(code)+"/status", nil, &out)
+	return out, err
+}
+
 /* ─────────────── 底层 ─────────────── */
 
 func parseApiError(status int, body []byte) error {
@@ -231,9 +255,11 @@ func parseApiError(status int, body []byte) error {
 	if msg == "" {
 		msg = fmt.Sprintf("请求失败（%d）", status)
 	}
-	// 截断：网关的 HTML 错误页会让终端刷屏
-	if len(msg) > 400 {
-		msg = msg[:400] + "…"
+	// 截断：网关的 HTML 错误页会让终端刷屏。按 rune 截——按字节切会把
+	// 汉字劈成两半，终端上就是一串乱码（与 lanshare/sanitizeName 同一口径）。
+	const maxErrMsg = 400
+	if utf8.RuneCountInString(msg) > maxErrMsg {
+		msg = string([]rune(msg)[:maxErrMsg]) + "…"
 	}
 	return &apiError{Status: status, Message: msg}
 }
@@ -329,8 +355,17 @@ func ReadPart(f *os.File, part int, chunkSize, fileSize int64) ([]byte, error) {
 		length = remain
 	}
 	buf := make([]byte, length)
-	if _, err := f.ReadAt(buf, start); err != nil && err != io.EOF {
+	n, err := f.ReadAt(buf, start)
+	if err != nil && err != io.EOF {
 		return nil, fmt.Errorf("读取第 %d 片失败：%w", part, err)
+	}
+	// 短读必须报错，不能把零填充分片传上去：文件在传输途中被并发截短时，
+	// ReadAt 返回 (n < len, io.EOF)。旧版只看 err 不看 n，剩下的缓冲区
+	// 保持零值——服务端收到一个「结尾全零」的分片照样落盘，
+	// 拼出来的文件尾部是坏的。并发改写源文件是用户的真实场景（日志、
+	// 正在下载的文件），宁可在这一片上失败重跑，也不传坏数据。
+	if n < len(buf) {
+		return nil, fmt.Errorf("读取第 %d 片失败：文件被并发修改（读到 %d/%d 字节）", part, n, len(buf))
 	}
 	return buf, nil
 }
