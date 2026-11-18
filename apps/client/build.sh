@@ -16,7 +16,16 @@ cd "$(dirname "$0")"
 
 BIN_DIR="dist"
 NAME="yankdrop"
-VERSION="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' cmd/yankdrop/main.go | head -1 || echo "0.0.0")"
+# 版本单一源在 internal/version/version.go。以前从 cmd/yankdrop/main.go grep
+# 版本字面量——单一源迁走后 grep 必然扑空，而 `head` 退出码恒为 0，
+# `|| echo` 兜底永远不触发；宁可硬失败也不静默打出 v0.0.0 的包。
+VERSION="$(sed -nE 's/^var Version = "([^"]+)"/\1/p' internal/version/version.go)"
+if [ -z "$VERSION" ]; then
+  echo "无法从 internal/version/version.go 提取版本号（应有一行 var Version = \"…\"）" >&2
+  exit 1
+fi
+# ldflags 注入：即使将来 Version 默认值与文件内容脱钩，二进制也以这里提取的为准。
+LDFLAGS="-s -w -X github.com/yankdrop/client/internal/version.Version=${VERSION}"
 
 build_one() {
   local goos="$1" goarch="$2" ext="$3"
@@ -24,7 +33,7 @@ build_one() {
   echo "  → ${out}"
   GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
     go build -trimpath \
-      -ldflags "-s -w" \
+      -ldflags "$LDFLAGS" \
       -o "$out" ./cmd/yankdrop
 }
 
@@ -120,7 +129,7 @@ main() {
     case "$(uname -s)" in
       MINGW*|MSYS*|CYGWIN*) out="${out}.exe" ;;
     esac
-    go build -trimpath -ldflags "-s -w" -o "$out" ./cmd/yankdrop
+    go build -trimpath -ldflags "$LDFLAGS" -o "$out" ./cmd/yankdrop
     echo "  → ${out}"
   fi
 

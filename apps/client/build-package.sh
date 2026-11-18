@@ -17,7 +17,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="0.3.0"
+# 版本单一源在 internal/version/version.go（与 build.sh、build-win7.sh 同一口径）；
+# 曾经手写在这里，发布 0.4.0 时 dmg 里还是 0.3.0。
+VERSION="$(sed -nE 's/^var Version = "([^"]+)"/\1/p' internal/version/version.go)"
+if [ -z "$VERSION" ]; then
+  echo "无法从 internal/version/version.go 提取版本号（应有一行 var Version = \"…\"）" >&2
+  exit 1
+fi
 RELEASE="release"
 GUI_DIR="cmd/yankdrop-gui"
 PLATFORM="${1:-}"
