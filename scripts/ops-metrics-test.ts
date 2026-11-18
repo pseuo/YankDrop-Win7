@@ -56,6 +56,29 @@ async function newUser(repos: ReturnType<typeof createMemoryRepos>, tag = 'u') {
 }
 
 async function main() {
+  /* ── 0. 状态转换并发保护 ── */
+  console.log('\n▸ 状态转换：并发更新必须基于同一旧状态 CAS');
+  {
+    const repos = createMemoryRepos();
+    const user = await newUser(repos);
+    const service = new TransferService(repos);
+    const t = await service.create(
+      { files: [file('race.pdf')], preferDirect: true, lanOnly: false },
+      { userId: user.id, senderLabel: 'T', probe: RELAY_PROBE },
+    );
+    await service.updateStatus(t.id, user.id, 'transferring');
+
+    const outcomes = await Promise.allSettled([
+      service.updateStatus(t.id, user.id, 'completed'),
+      service.updateStatus(t.id, user.id, 'canceled'),
+    ]);
+    const succeeded = outcomes.filter((result) => result.status === 'fulfilled');
+    const rejected = outcomes.filter((result) => result.status === 'rejected');
+    const row = await repos.transfers.findById(t.id);
+    check('并发终态转换仅一个请求成功', succeeded.length === 1 && rejected.length === 1);
+    check('终态不会被并发请求覆盖', row?.status === 'completed' || row?.status === 'canceled');
+  }
+
   /* ── 1. 内容黑名单 ── */
   console.log('\n▸ 内容合规：可执行 / 脚本 / 宏文档一律拒绝');
   {

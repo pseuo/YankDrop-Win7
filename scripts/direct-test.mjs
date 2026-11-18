@@ -96,7 +96,14 @@ try {
   await pageA.waitForTimeout(2500);
 
   // 直传必然要等接收方，这时界面应显示「等对方」而不是完成
-  const waiting = await pageA.getByText(/等对方|正在打通|正在直传/).isVisible().catch(() => false);
+  // 用 .first()：同一句提示在进度面板和结果面板里各渲染一次，
+  // 多元素定位器上的 isVisible() 会抛严格模式冲突（被下面的 catch 吞成 false，
+  // 断言会无缘无故地挂）。
+  const waiting = await pageA
+    .getByText(/等对方|正在打通|正在直传/)
+    .first()
+    .isVisible()
+    .catch(() => false);
   check('发送方进入等对端状态', waiting);
 
   // 从进度面板抓不到接收码（直传要先传完才弹窗），改为从后端记录里取

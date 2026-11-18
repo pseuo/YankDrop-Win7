@@ -60,7 +60,12 @@ apps/client/cmd/yankdrop-gui/dist/
 apps/client/release/
 apps/client/yankdrop-gui.exe
 apps/client/cmd/yankdrop-gui/wails.syso
-apps/client/cmd/yankdrop-gui/build/windows/nsis/MicrosoftEdgeWebView2Setup.exe
+apps/client/cmd/yankdrop-gui/build/windows/nsis/MicrosoftEdgeWebview2Setup.exe
+# 由 build-package.ps1 从 README.template.txt 渲染（含实际版本号）
+apps/client/cmd/yankdrop-gui/build/windows/README.txt
+# Win7 构建副本（build-win7.sh 每次重建，别提交）
+apps/client/.win7build/
 
 # ZCode 内部计划/工作目录（会话产物，不属于代码库）
 .zcode/
+.workbuddy/
