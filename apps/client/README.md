@@ -18,7 +18,7 @@
 
 ## 安装
 
-需要 Go 1.24+。
+需要 Go 1.26+（Win7 那条构建线例外，用 Go 1.20，见下）。
 
 ```bash
 cd apps/client
@@ -35,6 +35,19 @@ go build -o dist/yankdrop-gui.exe ./cmd/yankdrop-gui
 ```
 
 `./build.sh` 在 Windows 上跑完会打印一行可直接粘的右键菜单安装命令：它优先指向 `dist/yankdrop-gui.exe`（GUI 入口不弹控制台），只有 CLI 时会指向 `dist/yankdrop.exe` 并加 `-Mode cli`。不想看这段提示：`YANKDROP_SKIP_MENU_HINT=1 ./build.sh`。
+
+### Windows 7：只有 CLI 这一条线
+
+GUI 在 Win7 上启动不了，而且不是「补个运行时」能解决的那种：桌面版是 Wails v3，要求 Go 1.26；而 Go 1.21 起编译器会把 PE 的 MajorSubsystemVersion 写成 10.0，Win7 加载器先比对这一项，直接拒绝启动。这是 Go 官方划的线。
+
+所以 Win7 单独走一条用 Go 1.20 编的命令行构建线：
+
+```bash
+./build-win7.sh            # → dist/yankdrop-win7-amd64.exe（PE 子系统 6.1）
+./build-win7.sh --package  # → release/YankDrop-Win7-CLI-v<版本>.zip
+```
+
+它把源码复制到 `.win7build/`，依赖钉到 quic-go v0.40（最后一个支持 Go 1.20 的版本，v0.38 起 `Connection` 改名 `Conn`，所以顺手把类型名改回去），然后在 Go 1.20 工具链下交叉编译。CLI 的依赖闭包里一旦出现 `log/slog`（Go 1.21 才有），脚本会在编译前明确报错，不会丢一堆看不懂的编译错误。协议与新版 GUI 一致，两个版本可以互相传。
 
 ## 用法
 

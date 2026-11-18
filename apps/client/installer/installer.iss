@@ -9,14 +9,18 @@
 ;  ─ 卸载器同一深色主题（WizardBackColor 同时作用于卸载）
 ;  ─ 每用户安装（免管理员），落位 %LocalAppData%\Programs\YankDrop
 ;
-;  编译：ISCC.exe installer\installer.iss
-;  产物：release\YankDrop-Setup-x64-v0.3.0.exe
+;  编译：ISCC.exe /DMyAppVersion=x.y.z installer\installer.iss
+;  产物：release\YankDrop-Setup-x64-v<ver>.exe
 ; ═══════════════════════════════════════════════════════════════
 
 #define MyAppNameCn "拽一下"
 #define MyAppNameEn "YankDrop"
 #define MyAppName "拽一下 YankDrop"
-#define MyAppVersion "0.3.0"
+; 版本由构建脚本通过 /DMyAppVersion= 传入（单一源在 internal/version）。
+; 这里的默认值只是为了手动编译时能过，别当发布版本用。
+#ifndef MyAppVersion
+#define MyAppVersion "0.0.0"
+#endif
 #define MyAppExeName "YankDrop.exe"
 #define AppTitleCn "拽一下 YankDrop"
 #define AppTitleEn "YankDrop"
@@ -35,8 +39,10 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\YankDrop
 DefaultGroupName={#MyAppName}
-; Win7 SP1 起支持（Win7 需固定版 WebView2，README 有说明）
-MinVersion=6.1sp1
+; 最低 Win10：GUI 用 Wails v3（Go 1.26）编译，Go 1.21 起 PE 子系统版本就是
+; 10.0，Win7 的加载器会直接拒绝启动。给 Win7 装这个包只会得到一个双击没反应
+; 的 exe，所以这里直接拦住；Win7 用户走 release 里的 YankDrop-Win7-CLI 包。
+MinVersion=10.0
 ArchitecturesInstallIn64BitMode=x64compatible
 ArchitecturesAllowed=x64compatible
 
@@ -58,7 +64,7 @@ SetupIconFile={#GuiBuildDir}\icon.ico
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=..\release
-OutputBaseFilename=YankDrop-Setup-x64-v0.3.0
+OutputBaseFilename=YankDrop-Setup-x64-v{#MyAppVersion}
 
 [Languages]
 Name: "chinese";   MessagesFile: "compiler:Languages\ChineseSimplified.isl"
@@ -87,7 +93,7 @@ Name: "autostart"; Description: "开机自动运行拽一下"; \
 ; 主程序（GUI 客户端）
 Source: "{#ClientDir}\yankdrop-gui.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 ; 使用说明
-Source: "{#GuiBuildDir}\README.template.txt"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
+Source: "{#GuiBuildDir}\README.txt"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
 ; WebView2 引导器：仅在系统缺少 WebView2 运行时才会被运行
 Source: "{#GuiBuildDir}\nsis\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 

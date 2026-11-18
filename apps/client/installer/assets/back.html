@@ -100,7 +100,15 @@
       <div class="tag">局域网直连 · 快到只用拽一下</div>
     </div>
   </div>
-  <div class="ver">SETUP <b>v0.3.0</b></div>
+  <div class="ver">SETUP <b id="ver">v0.0.0</b></div>
   <div class="grain"></div>
+  <script>
+    // 版本号不许写死在这里：写死过一次 v0.3.0，结果标题栏显示 0.6.2、
+    // 背景徽标还挂着 0.3.0。由 render.js 通过 ?v= 传入。
+    (function () {
+      var v = new URLSearchParams(location.search).get('v');
+      if (v) document.getElementById('ver').textContent = 'v' + v.replace(/^v/, '');
+    })();
+  </script>
 </body>
 </html>
