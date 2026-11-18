@@ -1212,6 +1212,7 @@ function applyLanguage(lang) {
   renderChecks();
   updateSendCta();
   applySettingsToUI();
+  refreshLastCheck(); // 「还没检查过」这类动态文案随语言刷新
   if (lastReceiveState) applyReceiveState(lastReceiveState);
   loadInterfaces();
   loadTrusted();
@@ -3899,7 +3900,7 @@ function bindUI() {
       else if (info?.hasUpdate) { toast(t('update.available', { v: info.latestVersion })); showUpdate(info); }
       else toast(t('update.latest', { v: info?.currentVersion || appInfo.version || '—' }));
     } catch (e) { toast(t('update.failed', { msg: e?.message || e })); }
-    finally { btn.textContent = old; btn.disabled = false; }
+    finally { btn.textContent = old; btn.disabled = false; refreshLastCheck(); }
   });
 
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
@@ -4154,6 +4155,17 @@ function fillVersion() {
   }
 }
 
+/** 「上次检查更新」：设置页展示。Go 侧在每次真实出网检查后记录（失败也算）。
+ *  长驻托盘用户靠每日静默复查保持这个值新鲜——设置页要能看到它确实在转。 */
+async function refreshLastCheck() {
+  const el = $('setLastCheck');
+  if (!el) return;
+  try {
+    const info = await api.versionInfo();
+    el.textContent = info?.lastUpdateCheck || t('settings.lastCheckNever');
+  } catch { el.textContent = '—'; }
+}
+
 async function init() {
   applyPlatform();
   // 关键：先等 Wails runtime 注入完成，再订阅事件与调用 API。
@@ -4174,6 +4186,7 @@ async function init() {
   // 身份码先按后端给的值填上：收件页在「未开启接收」时也要能看到它是谁。
   if ($('riFp') && appInfo.shortCode) $('riFp').textContent = appInfo.shortCode;
   fillVersion();
+  refreshLastCheck();
 
   await loadSettings();
   // 语言以用户保存的为准；这一步同时会把静态文案刷成对应语言。

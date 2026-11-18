@@ -113,6 +113,7 @@ export const api = {
   cleanupReceived: (days) => bridge.call('CleanupReceived', days),
   /* 更新通道 / 邀请同事 / 发他新版 */
   checkUpdate:    () => bridge.call('CheckUpdate'),
+  versionInfo:    () => bridge.call('VersionInfo'),
   exportHistoryCSV: () => bridge.call('ExportHistoryCSV'),
   installUpdate:  () => bridge.call('InstallUpdate'),
   downloadUpdate: () => bridge.call('DownloadUpdate'),
@@ -352,6 +353,7 @@ const mock = {
         if (!mockSettings.serverUrl) return Promise.resolve({ currentVersion:'0.4.0', latestVersion:'0.4.0', hasUpdate:false, reason:'not-configured' });
         return Promise.resolve({ currentVersion:'0.4.0', latestVersion:'0.5.0', hasUpdate:true, downloadUrl:(mockSettings.serverUrl+'/download.zip'), downloadPageUrl:(mockSettings.serverUrl+'/download'), notes:'示例：修复了局域网发现的稳定性问题。', releasedAt:new Date().toISOString(), sha256:'demo-sha256' });
       }
+      case 'VersionInfo': return Promise.resolve({ current:'0.4.0', protocol:'1', lastUpdateCheck: new Date().toLocaleString() });
       // 客户端公告：预览模式给一条示例，方便在浏览器里验收公告条样式
       case 'GetClientNotices': {
         if (!mockSettings.serverUrl) {

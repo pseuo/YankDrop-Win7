@@ -490,10 +490,19 @@ func extractBinary(zipPath, want, dst string) error {
 	return fmt.Errorf("%s 里没有找到 %s", filepath.Base(zipPath), want)
 }
 
-// 供前端显示「当前版本 → 最新版本」。
+// 供前端显示「当前版本 → 最新版本」与「上次检查更新」。
 func (s *Service) VersionInfo() map[string]string {
+	s.mu.Lock()
+	last := s.lastUpdateCheck
+	s.mu.Unlock()
+	lastStr := ""
+	if !last.IsZero() {
+		// 本地时区、分钟粒度就够——「上次检查」是让人安心用的，不是排期依据
+		lastStr = last.Format("2006-01-02 15:04")
+	}
 	return map[string]string{
-		"current":  CurrentVersion,
-		"protocol": discovery.ProtocolVersion,
+		"current":         CurrentVersion,
+		"protocol":        discovery.ProtocolVersion,
+		"lastUpdateCheck": lastStr,
 	}
 }

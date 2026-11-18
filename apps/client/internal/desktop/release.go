@@ -73,6 +73,12 @@ func (s *Service) CheckUpdate() UpdateDTO {
 	base := strings.TrimRight(server, "/")
 	url := base + "/api/client/release"
 
+	// 记录「上次检查时间」（设置页展示）：从这一步起是真的要出网了，
+	// 之后任何失败（offline/超时）也都算检查过——如实反映，不粉饰。
+	s.mu.Lock()
+	s.lastUpdateCheck = time.Now()
+	s.mu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -122,44 +128,74 @@ func (s *Service) CheckUpdate() UpdateDTO {
 }
 
 // CheckUpdateAsync 在启动后台跑一次检查；静默跳过是常态，不打扰用户。
+//
+// 之后每天静默复查一次：AirDrop 式常驻的托盘用户可能几周不重启，
+// 只在启动后 1.2 秒查那一次，他们永远看不到新版——版本碎片治理
+// 对这批最需要它的用户失效。复查仍是纯拉取，同一个新版只提示一次
+// （lastUpdateNotified 去重），不重复弹条。
 func (s *Service) CheckUpdateAsync() {
 	// goroutine 里的 panic 不接住会直接带走整个进程；用 crash.Guard 捕获并上报
 	crash.Guard("update-check", func() {
 		// 让主界面先完成首屏渲染，避免更新提示抢在设备列表之前闪一下。
 		time.Sleep(1200 * time.Millisecond)
-		info := s.CheckUpdate()
-		if !info.HasUpdate {
-			return
-		}
-		s.emit(EventUpdateFound, info)
+		s.updateCheckOnce()
 
-		/**
-		 * 自动下载只做「下载 + 校验」，不做替换。
-		 *
-		 * 替换需要用户点一下提示条：把正在运行的程序换掉是不可逆动作，
-		 * 静默做会让人事后说不清「我什么时候升的级」。下载则完全可以后台做，
-		 * 用户点「立即升级」时就已经是本地文件了，不用再等一遍。
-		 */
-		s.mu.Lock()
-		auto := s.settings.AutoUpdate
-		s.mu.Unlock()
-		if !auto || info.DownloadUrl == "" || info.SHA256 == "" {
-			return
-		}
-		if path, err := s.DownloadUpdate(); err != nil {
-			// 自动下载失败不再静默：老版本这里 `_ = path` 一笔带过，
-			// 用户只看到「说好自动下载，怎么点升级还要重新下一遍」。
-			// 落一条日志（排障用）+ 一条 toast（不打扰但看得见）。
-			slog.Warn("自动下载更新失败", "err", err)
-			s.emit(EventToast, msg(s.currentLang(),
-				"新版自动下载失败，点「立即升级」时会重新下载",
-				"Automatic download failed — \"Install now\" will download again"))
-		} else {
-			slog.Info("更新包已预下载", "path", path)
-			s.emit(EventToast, msg(s.currentLang(), "新版已下载并校验完成：点击提示条即可升级",
-				"New version downloaded and verified — click the banner to install"))
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				s.updateCheckOnce()
+			case <-s.ensureCtx().Done():
+				return
+			}
 		}
 	})
+}
+
+// updateCheckOnce 做一次检查并在「发现尚未提示过的新版」时提醒 + 预下载。
+func (s *Service) updateCheckOnce() {
+	info := s.CheckUpdate()
+	if !info.HasUpdate {
+		return
+	}
+	// 同一个新版只提示一次：每日复查都会拿到相同 HasUpdate，
+	// 没有去重就是每天弹一条一样的提示条。
+	s.mu.Lock()
+	already := s.lastUpdateNotified == info.LatestVersion
+	s.lastUpdateNotified = info.LatestVersion
+	s.mu.Unlock()
+	if already {
+		return
+	}
+	s.emit(EventUpdateFound, info)
+
+	/**
+	 * 自动下载只做「下载 + 校验」，不做替换。
+	 *
+	 * 替换需要用户点一下提示条：把正在运行的程序换掉是不可逆动作，
+	 * 静默做会让人事后说不清「我什么时候升的级」。下载则完全可以后台做，
+	 * 用户点「立即升级」时就已经是本地文件了，不用再等一遍。
+	 */
+	s.mu.Lock()
+	auto := s.settings.AutoUpdate
+	s.mu.Unlock()
+	if !auto || info.DownloadUrl == "" || info.SHA256 == "" {
+		return
+	}
+	if path, err := s.DownloadUpdate(); err != nil {
+		// 自动下载失败不再静默：老版本这里 `_ = path` 一笔带过，
+		// 用户只看到「说好自动下载，怎么点升级还要重新下一遍」。
+		// 落一条日志（排障用）+ 一条 toast（不打扰但看得见）。
+		slog.Warn("自动下载更新失败", "err", err)
+		s.emit(EventToast, msg(s.currentLang(),
+			"新版自动下载失败，点「立即升级」时会重新下载",
+			"Automatic download failed — \"Install now\" will download again"))
+	} else {
+		slog.Info("更新包已预下载", "path", path)
+		s.emit(EventToast, msg(s.currentLang(), "新版已下载并校验完成：点击提示条即可升级",
+			"New version downloaded and verified — click the banner to install"))
+	}
 }
 
 // compareVersion 比较两个点分版本号，返回 -1/0/1。

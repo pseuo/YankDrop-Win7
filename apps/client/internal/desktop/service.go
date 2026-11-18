@@ -111,6 +111,15 @@ type Service struct {
 	// taskSeq 生成传输任务号，仅用于让前端把进度/完成事件关联到同一笔。
 	taskSeq atomic.Uint64
 
+	// 更新检查的运营状态（mu 保护）。
+	// lastUpdateCheck：上次**真的向服务端发起过**检查的时刻（失败也算，
+	// 「上次检查时间」要如实反映尝试）；not-configured/insecure 这类
+	// 没出网的路径不记录。
+	// lastUpdateNotified：最近一次已向用户提示过的新版本号——每日复查
+	// 不重复弹同一条「发现新版」，托盘长驻用户才不会被天天打扰。
+	lastUpdateCheck    time.Time
+	lastUpdateNotified string
+
 	// share 是「手机扫码互传」的内嵌 HTTP 服务（懒启动）。
 	share *lanShare
 
