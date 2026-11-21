@@ -11,10 +11,9 @@
 | 找到对方 | 扫二维码 / 复制链接发过去 | **mDNS 自动发现，直接看到设备名** |
 | 大文件 | 受浏览器内存与标签页限制 | 流式读写，5 GB 也不吃内存 |
 | 丢包链路 | WebRTC 靠 SCTP 重传 | QUIC 流级重传，不被队头阻塞拖死 |
-| 跨网 | 自动走服务器中转 | **不支持**（这是刻意的，见下） |
+| 跨网 | 自动走服务器中转 | **显式使用 `push`**（需配置访问令牌） |
 
-跨网不支持不是缺陷而是取舍：用户装客户端，图的就是「文件不出局域网」。
-偷偷降级成中转会让这个承诺变成谎言，所以跨网时客户端明确报错并建议改用网页版。
+客户端把两种网络路径分成不同命令：`send` 只走局域网 QUIC 直连，文件不经过服务器；`push` 明确上传到服务器中转。`send` 找不到对端时不会自动降级，避免文件在用户不知情时离开局域网。
 
 ## 安装
 
@@ -36,18 +35,47 @@ go build -o dist/yankdrop-gui.exe ./cmd/yankdrop-gui
 
 `./build.sh` 在 Windows 上跑完会打印一行可直接粘的右键菜单安装命令：它优先指向 `dist/yankdrop-gui.exe`（GUI 入口不弹控制台），只有 CLI 时会指向 `dist/yankdrop.exe` 并加 `-Mode cli`。不想看这段提示：`YANKDROP_SKIP_MENU_HINT=1 ./build.sh`。
 
-### Windows 7：只有 CLI 这一条线
+安装包（Inno Setup，见 `installer/installer.iss`）卸载时默认保留本机数据（聊天记录、附件、配置、传输历史，位于 `%AppData%\yankdrop`），重新安装后可继续使用；卸载页勾选「同时删除本机数据」则连同 WebView2 用户数据与 %TEMP% 残留一并清除，但不碰接收文件目录、网盘与 sync/auto-drop 监视目录。
 
-GUI 在 Win7 上启动不了，而且不是「补个运行时」能解决的那种：桌面版是 Wails v3，要求 Go 1.26；而 Go 1.21 起编译器会把 PE 的 MajorSubsystemVersion 写成 10.0，Win7 加载器先比对这一项，直接拒绝启动。这是 Go 官方划的线。
+### Windows 7：浏览器界面（聊天 / 网盘 / 传输）+ CLI
 
-所以 Win7 单独走一条用 Go 1.20 编的命令行构建线：
+桌面 GUI 是 Wails v3，要求 Go 1.26；而 Go 1.21 起编译器会把 PE 的
+MajorSubsystemVersion 写成 10.0，Win7 加载器先比对这一项，直接拒绝启动。
+这是 Go 官方划的线，原生窗口在 Win7 上没有出路。
+
+但「界面」不只有原生窗口一条路：`yankdrop ui` 起一个**只绑 127.0.0.1 的
+本地页面**，用系统里现成的浏览器当 GUI（Win7 上能装的最后一代浏览器——
+Chrome 109 / Firefox 115 ESR——渲染这套页面绰绰有余）。页面随 exe 内嵌，
+零外部资源：
 
 ```bash
 ./build-win7.sh            # → dist/yankdrop-win7-amd64.exe（PE 子系统 6.1）
 ./build-win7.sh --package  # → release/YankDrop-Win7-CLI-v<版本>.zip
 ```
 
-它把源码复制到 `.win7build/`，依赖钉到 quic-go v0.40（最后一个支持 Go 1.20 的版本，v0.38 起 `Connection` 改名 `Conn`，所以顺手把类型名改回去），然后在 Go 1.20 工具链下交叉编译。CLI 的依赖闭包里一旦出现 `log/slog`（Go 1.21 才有），脚本会在编译前明确报错，不会丢一堆看不懂的编译错误。协议与新版 GUI 一致，两个版本可以互相传。
+`yankdrop ui` 的三个区块与 Win10/11 的 GUI **协议完全一致**，可以互相发现、
+互传、互聊：
+
+| 区块 | 能力 |
+| --- | --- |
+| 传输 | mDNS 设备表、发送（浏览器上传 → QUIC 直连）、接收默认开启、进度 / 取消、文本投递（收到进剪贴板）、记录落盘 |
+| 聊天 | 1 对 1 文字 / 图片 / 文件 / 语音、大文件卡片（按需拉取）、表情回应、撤回、编辑、已读回执、TOFU 好友；群聊帧按「老客户端」语义明确拒绝 |
+| 网盘 | 开关共享、令牌 + 二维码（7 天有效，一键轮换）、上传口令、默认只读 |
+
+实现上的两个关键点：
+
+1. **聊天与网盘直接复用 `internal/chat` / `internal/drive`**（GUI 同款包），
+   协议、落盘格式（会话 JSONL、附件目录）与桌面版一致——两个版本可以共用
+   同一台机器的聊天历史。唯一障碍是这两个包用了 `log/slog`（Go 1.21 才有），
+   构建副本里用同签名的 `w7log` shim 整体替换（12 处调用全是
+   `Debug/Warn/Error(msg, kv...)` 形态，替换后断言副本里不再出现 `slog.`）。
+2. **`internal/webui` 自身不碰任何 1.21+ 的库**，`build-win7.sh` 的闭包预检
+   对 `slices` / `maps` / `cmp` 保持硬失败——将来谁把新的 1.21 库拉进闭包，
+   报错会出现在预检里，而不是一堆「not in GOROOT」。
+
+安全口径：管理页面只绑 127.0.0.1，且所有 POST 要求 `X-Yankdrop-UI`
+自定义头（跨站请求带不了自定义头，预检即被拦）；对局域网开放的只有
+网盘页面——走 `internal/drive` 自己的 netguard + 令牌 + 口令闸。
 
 ## 用法
 
@@ -67,6 +95,31 @@ yankdrop send report.pdf photos/    # 目录会递归，结构保留
 yankdrop send --to "我的 MacBook" a.zip   # 指定接收方
 yankdrop list                       # 先看看局域网里有谁
 ```
+
+## 脚本化
+
+CLI 的输出与退出码按「能进 CI」的标准设计：JSON 走 stdout，人读的错误走 stderr，
+两者互不污染。退出码约定：**0** 成功 · **1** 业务失败 · **2** 参数错误 · **130** 用户中断（Ctrl+C）。
+
+```bash
+# 局域网里有没有可收设备（jq 取地址与是否兼容）
+yankdrop list --json | jq -r '.peers[] | select(.compatible) | .addr'
+
+# 发送并拿到结构化结论：逐文件 sha256 在 digests 里，可直接落台账
+yankdrop send --json --quiet --to 192.168.1.9:45888 report.pdf \
+  | jq -r '.ok, (.digests[]?.sha256)'
+
+# 失败也是 JSON（ok=false + error），退出码非 0——脚本里一行判断
+yankdrop send --json a.zip > result.json || echo "发送失败：$(jq -r .error result.json)"
+
+# 接收端给脚本加一道与 GUI 同款的闸：单批上限（超出直接拒收）
+yankdrop recv --dest /srv/inbox --max-mb 2048
+```
+
+`send --json` 的字段：`ok` / `peer{name,addr,fingerprint}` / `fileCount` /
+`totalBytes` / `durationMs` / `verified` / `mismatches[]`（内容不一致的文件名）/
+`digests[]{name,sha256}` / `error`。`list --json` 的字段：`count` /
+`peers[]{name,addr,version,appVersion,fingerprint,compatible,os,lastSeen}`。
 
 ## 工作方式
 
@@ -273,10 +326,14 @@ URL 里，落到 HttpOnly Cookie）、**不落内存**（裸 body 直接流到�
 | 只接受信任设备 | 不在白名单里的投递直接拒，比「每次问一句」更适合开放工位 |
 | 地址簿 | 手动 `IP:端口` 记下来；首次成功发送后自动记住对端指纹（TOFU） |
 | 网络自检 | 接收状态 / mDNS 组播 / 网卡 / 空间 / 防火墙逐项体检，防火墙可一键加规则 |
-| 记录搜索 | 文件名、设备、路径全文搜索 + 方向过滤 + CSV 导出（UTF-8 BOM） |
+| 记录搜索 | 文件名、设备、路径全文搜索 + 方向/时间窗过滤 + CSV 导出（UTF-8 BOM / RFC 4180 / CSV 注入防护，与 web 审计导出同口径） |
 | 托盘「最近收到」 | 收到即入菜单，点一下定位文件 |
-| 自动更新 | 后台下载 + sha256 校验；用户点「立即升级」才原地替换并重启 |
+| 接收三态 | 在线 / 勿扰（自动拒收投递，本机零打扰）/ 隐身（停止广播，仍可发送）；设置页与托盘一键切换 |
+| 托盘未读角标 | 有人发消息时托盘图标变红点，菜单直达「跳到未读会话」 |
+| 传输报告 | 发送成功的任务卡与记录页一键复制「清单 + 逐文件 sha256 + 耗时」，贴给对方当凭证 |
+| 自动更新 | 后台下载 + sha256 强制校验；配了发布公钥（`YANKDROP_UPDATE_PUBKEY`）再加 ed25519 验签，验不过拒绝自动安装；用户点「立即升级」才原地替换并重启 |
 | Linux 菜单 | `scripts/install-linux-menu.sh`（Nautilus/Nemo/Caja 脚本 + 桌面项） |
+| macOS 快速操作 | `scripts/install-macos-quick-action.sh`（访达右键「用拽一下发送」，未在真机验证） |
 
 ### 0.6.1：把上一版自己挖的坑填掉
 
@@ -308,8 +365,9 @@ transition 不再每 120ms 重来一次，焦点也不会被踢掉），并补�
 - **暂停 / 继续**：协议层只有「取消」，暂停需要收发两端约定「停在这里等我」，
   不是加个按钮的事。现在取消后再发一次会命中 `.ydpart` 续传，效果接近，但语义不同。
 - **拖文件到托盘图标**：Wails 的托盘没有文件拖放事件，做不了。
-- **macOS Quick Action**：需要 Automator 建 `.workflow`，本机是 Windows，无法验证，
-  所以只写了步骤没提供脚本。
+- **macOS Quick Action 真机验证**：脚本已提供（`scripts/install-macos-quick-action.sh`，
+  手写标准 .workflow 包，生成端做了 plist 结构校验），但本机是 Windows，仍未在
+  真机上点过一次——装完如有出入，用 Automator 打开该 workflow 检查即可。
 - **Win11 一级右键菜单**：需要 MSIX 稀疏包与签名工具链，静态动词进不去一级菜单。
 - **前端增量渲染**：仍是 `innerHTML` 全量重绘。这轮只做了两件止血的事：
   设备列表重建后用 `data-addr` 恢复键盘焦点；记录表按搜索/方向过滤后再渲染。
@@ -343,3 +401,17 @@ transition 不再每 120ms 重来一次，焦点也不会被踢掉），并补�
 - `fp`（TXT）：老客户端忽略，发送端拿不到就只能退化为「不校验指纹」；
 - `await=ask` / `decision` 帧：只在接收端要求确认时出现。老发送端不认识 `await`，会直接开流（数据最多积压一个流控窗口）；老接收端不发 `await`，新发送端照旧立即开始；
 - `manifest.from` / `text`：老客户端忽略未知字段，行为不变。
+
+## 发版流程
+
+版本号的单一源在 `internal/version/version.go`，其余一切从它派生——
+
+1. 改 `internal/version/version.go` 里的 `Version`，跑一次同步：
+   `go run ./tools/syncversion -ts ../../packages/shared/src/version.ts`
+   （info.json 与 TS 侧镜像一起对齐；CI 的 version single-source check 会校验）；
+2. 提交后打 tag：`git tag vX.Y.Z && git push origin vX.Y.Z`——
+   release workflow 由 `v*` tag 触发，按 tag 名构建 Windows 便携包 + NSIS 安装包；
+3. 服务端配套更新三个环境变量（api 侧）：
+   `CLIENT_VERSION`（可省，默认已跟单一源同步）、`CLIENT_UPDATE_SHA256`、
+   `CLIENT_RELEASE_SIGNATURE`（ed25519 对 `"yankdrop-release-v1\n" + sha256hex`
+   的签名 hex；配了客户端公钥 `YANKDROP_UPDATE_PUBKEY` 的用户会强制验签）。

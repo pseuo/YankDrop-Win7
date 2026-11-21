@@ -1047,3 +1047,78 @@ counter / gauge / histogram + 一段文本序列化。
 | linux-gui job 的 apt 依赖在 runner 上实测 | 未验证 | libwebkit2gtk-6.0-dev 在 ubuntu-24.04 的可用性需一次真跑确认；失败不影响其余产物（publish 只卡 windows） |
 | AppImage/deb 的产物命名 | 跟随 wails3 | wails3 task linux:package 的产物名由其 Taskfile 决定，CI 侧只做重命名兜底 |
 | main.js 按域继续拆分 | 未做 | util/errText 已可测；七个业务域的拆分建议在 vitest 覆盖面扩大后进行，避免无测试兜底的大搬家 |
+
+## 16. Win7 版补齐「聊天 / 网盘 / 传输」（2026-11-20）
+
+> 起点是一个产品缺口：Win7 构建线只有 CLI（§15 时代的选择是「Wails v3 要求
+> Go 1.26，所以 Win7 只能出命令行」），但聊天与网盘都住在 GUI 里——Win7
+> 用户事实上三个核心能力缺两个。本轮在不引入第二条协议的前提下补齐。
+
+### 16.1 方案：浏览器当 GUI
+
+- **原生窗口在 Win7 上没有出路**（Go 1.21+ 的 PE 头是 10.0，加载器直接拒；
+  这是 Go 官方划的线），但 Win7 上能装的最后一版浏览器（Chrome 109 /
+  Firefox 115 ESR）仍然绰绰有余。新增 `internal/webui` + `yankdrop ui`：
+  只绑 127.0.0.1 的本地页面，随 exe 内嵌（零外部资源），传输 / 聊天 /
+  网盘三个区块。
+- **协议零改动**：聊天直接复用 `internal/chat`（QUIC 帧 + 本机 JSONL +
+  附件目录），网盘复用 `internal/drive`，mDNS 广播带出 `chat=` 端口——
+  与 Win10/11 GUI 完全互通，同一台机器上两个版本的聊天历史可以共存
+  （同一落盘格式）。群聊帧按协议既有的「老客户端 ack 报错」路径明确拒绝。
+- **slog shim**：chat / drive 用了 `log/slog`（Go 1.21 才有），标准库无法
+  用模块替换，构建副本里生成同签名的 `internal/w7log`（12 处调用全部是
+  `Debug/Warn/Error(msg, kv...)`），替换后断言副本里不再出现 `slog.`。
+  闭包预检对 `slices` / `maps` / `cmp` 保持硬失败——shim 只为「机械可校验」
+  的替换存在，不做通用后门。
+
+### 16.2 本轮踩的坑（都写进了代码注释）
+
+- **sync.Mutex 不可重入**：`chatContactsLocked`（调用方持锁）内部又调
+  `peerByFingerprint`（再拿同一把锁）→ 回路测试直接挂死 9 分钟。拆出
+  `peerByFingerprintLocked`，注释里写明「测试真的抓到过」。
+- **pipefail 陷阱**：`grep -v` 过滤光全部匹配后退出码 1，`set -o pipefail`
+  把构建线杀在 2b 步——且没有一行报错。slog shim 与 quic 类型改名的全部
+  grep 管道统一 `|| true`。
+- **encoding/json 复用 slice 元素**：把第二次 contacts 响应解码进上一次
+  的 struct，`unread=0` 被 `omitempty` 省略后，元素里留着旧值 1——测试
+  红了半小时，最后是打印响应原文才发现服务端从来是对的。测试注释里写明。
+
+### 16.3 验证（本轮实跑）
+
+- `go vet` / `go test -short ./...` 全绿；webui 6 个单测含「自回路聊天」
+  （HTTP → chat.Send → 本机 chat 服务 → 落库 → history，GUI 侧同款打法）。
+- `bash build-win7.sh --test --package`：13 个本地包闭包、Go 1.20.14 工具链
+  编译通过 → `dist/yankdrop-win7-amd64.exe`（9.2 MB）+
+  `release/YankDrop-Win7-CLI-v0.7.1.zip`。
+- PE 头实检：Win7 exe MajorOSVersion=6.1，同仓 GUI exe（Go 1.26）=10.0
+  ——文档里那条「加载器先比对」的线，这次拿到了两个版本的直接对照。
+- `ui` 冒烟：聊天监听就绪、接收自动开启并广播 chat 端口、SSE 首帧、
+  POST 无 `X-Yankdrop-UI` 头 403 / 带头 200。
+- 未做：race 检测本机没有 gcc（CI Linux runner 会跑）；真机 Win7 + 真 GUI
+  对端的互通还没验证过，发版前值得排一次。
+
+### 16.4 仍未做（明确）
+
+| 事项 | 状态 | 说明 |
+| --- | --- | --- |
+| Win7 ui 的群聊 | 未做 | 群帧明确拒绝（对端显示失败）；要支持需要把 desktop 的房间逻辑接进 webui，工作量另估 |
+| push / 跨网中转进 ui | 未做 | ui 保持「当面传」边界；跨网用 CLI `push` 或网页版 |
+| 界面多语言 | 未做 | 页面目前中文单语；结构与 GUI 的 i18n 键表对齐后再抄 |
+| 真机 Win7 互通验证 | 待排 | 构建/冒烟在 Win10 上完成，真 Win7 + GUI 对端需要一次现场演练 |
+
+## 17. 仓库收敛：客户端三线独立成库（2026-11-21）
+
+> §16 之后的动作不是新功能，是把这份工作副本收敛为客户端仓库：
+> 服务端三件套（`apps/api` / `apps/web` / `apps/admin`）连同 Caddyfile、
+> Dockerfile、Prisma 迁移、三十余个服务端验证脚本整体移除，根
+> `package.json` 的 scripts 收敛为 client:* 四线（build / test / ui / gui /
+> win7 打包），CI 只留 client-ci 与 client-release。
+
+- **口径**：主文档《拽一下｜YankDrop.md》顶部加了副本口径说明——服务端
+  章节保留为设计档案，客户端章节（已知边界 / 原生客户端 / 装机运营）才是
+  本仓库的可运行部分。`docs/` 里三份服务端文档（Design-System / Admin
+  配色 / Ops 手册）随代码一并移除，完整仓库的历史里仍可追溯。
+- **收尾状态**：§16 的全部实现（webui / drive / netguard / desktop 拆域 /
+  前端按域拆分）在本轮一次性入库；`go vet` + `go test -short` 全绿，
+  frontend vitest 27/27 绿，v0.7.1 Win7 产物已构建。
+- **仍待办**：§16.4 清单不变——真机 Win7 互通演练是发版前最后一关。
