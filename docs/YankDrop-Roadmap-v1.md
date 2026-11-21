@@ -1101,7 +1101,7 @@ counter / gauge / histogram + 一段文本序列化。
 
 | 事项 | 状态 | 说明 |
 | --- | --- | --- |
-| Win7 ui 的群聊 | 未做 | 群帧明确拒绝（对端显示失败）；要支持需要把 desktop 的房间逻辑接进 webui，工作量另估 |
+| ~~Win7 ui 的群聊~~ | **已做（§18）** | 2026-11-21：编排层抽 `internal/chatroom` 两端共用，webui 接入全部群帧与端点 |
 | push / 跨网中转进 ui | 未做 | ui 保持「当面传」边界；跨网用 CLI `push` 或网页版 |
 | 界面多语言 | 未做 | 页面目前中文单语；结构与 GUI 的 i18n 键表对齐后再抄 |
 | 真机 Win7 互通验证 | 待排 | 构建/冒烟在 Win10 上完成，真 Win7 + GUI 对端需要一次现场演练 |
@@ -1122,3 +1122,71 @@ counter / gauge / histogram + 一段文本序列化。
   前端按域拆分）在本轮一次性入库；`go vet` + `go test -short` 全绿，
   frontend vitest 27/27 绿，v0.7.1 Win7 产物已构建。
 - **仍待办**：§16.4 清单不变——真机 Win7 互通演练是发版前最后一关。
+
+## 18. Win7 ui 的群聊：编排层抽包两端共用（2026-11-21）
+
+> §16.4 里「工作量另估」的那一项落地了。起点是一个产品决定：群聊要进
+> Win7 ui。做法不是把 desktop 的房间逻辑复制一份进 webui——群消息的
+> 编序 / 扇出 / 名册同步是协议关键逻辑，两处实现必然分叉（netguard
+> 上移时的同一个判断）——而是把编排层抽成共享包。
+
+### 18.1 方案：internal/chatroom + Env 粘合面
+
+- **协议底座零改动**：`internal/chat` 的 Room 模型、rooms.json（Seq/Pending
+  落盘）、invite/gmsg/gpull/gleave/gbye/gkick/gowner 全部帧、
+  Send/SendControl/Forward/Pull 原语本来就零 Wails 依赖，两端已在共用。
+- **desktop 的房间编排层整体上移**：chat_room.go（822 行）+
+  chat_group_admin.go + chat_features/recall 的群分支 → `internal/chatroom`。
+  耦合面收敛在 6 个 Service 粘合点，抽成一个 Env 接口：Ctx / SelfFP /
+  SelfName / PeerChat（设备表 → 聊天拨号视图）/ Emit（GUI=Wails 事件、
+  ui=SSE，事件名翻译）/ Toast（@提及、被踢、转群主提醒）。
+- **宿主侧效应走钩子**：OnMessageIngested（GUI 接托盘未读；ui 接页面
+  角标 + toast + TOFU 后刷新联系人）、OnContactsChanged。两端的既有行为
+  逐字保留，一个分支都没改。
+- **desktop 只剩绑定面**：Service 以 chatroom.Env 接入，原 20 个 Wails
+  绑定方法变一行委托（方法名不变，bindings 兼容）；错误在边界统一包上
+  errCode（字符串与搬移前逐字一致）。DTO 迁入 chatroom，desktop 用类型
+  别名保持旧引用，bindings 重生成后落到 chatroom 命名空间。
+
+### 18.2 webui 接入
+
+- 入口的「群帧一律拒绝」换成了 8 类帧 + react/recall/edit 的 Room 分支
+  全量分发到 chatroom；`sendConvControl` 换成 chatroom 的房间感知路由。
+- 新端点（全部过 guard）：`/api/chat/rooms`（列表 + 未读回填）、
+  `/api/chat/room`（action = create/invite/leave/kick/owner/notice）、
+  `/api/chat/room/history`（reactions 读取层合成，与 1 对 1 同口径）、
+  `/api/chat/room/send`（multipart，临时文件 → 编排层归档，大文件卡片
+  先搬进存档再发）、`/api/chat/room/pull`（补拉）。
+- SSE 新增 `chat-rooms`；`chat-msg` 载荷带 room（page.html 里本来就有
+  这个分支的痕迹）。typing / read 保持「只服务 1 对 1」的既有口径
+  （群已读只清本机角标）。
+- 页面：会话列表房间+联系人混排、建群/邀请多选浮层（逐成员失败展示）、
+  成员浮层（踢人/转群主/公告）、公告条、gap 提示条 + 补拉、退群/解散
+  确认、@提及渲染高亮（@ 我加提示边）。大文件卡片拉取来源改为
+  ActorFP（群消息没有 PeerFP）。
+- **顺带修了一个小口径差**：编排层成员发附件现在也归档进房间存档
+  （原来只有主机分支归档）——与 1 对 1 发送同口径。
+
+### 18.3 验证（本轮实跑）
+
+- `go vet` + `go test ./...` 全仓 16 包全绿：desktop 房间测试原样通过
+  （委托层不改断言），chatroom 新增 3 个直连 Hub 的测试（fakeEnv 驱动，
+  证明编排层不依赖 desktop 类型——webui 接入靠的就是这个抽象）。
+- webui 新增 `TestChatRoomFlowViaHTTP`：主机侧 HTTP 全链路（建房 → 发送
+  Seq=1 → 历史/列表 → 回应/撤回 → 公告 → 踢人）+ 成员侧帧入口（invite
+  TOFU → 收扇出 Seq 推进 → gap=3 → 主机离线发消息标 failed → 补拉报错
+  → 已读清角标 → 退群）。
+- frontend vitest 全绿、eslint 0 错误；bindings 重生成（149 methods、
+  53 models）入库。
+- Win7 构建线：chatroom 自动进 `go list -deps` 闭包（第 14 个本地包），
+  slog shim 机械替换覆盖；打包 README 的「群聊暂不支持」已改写。
+  `build-win7.sh --test --package` 复验见 §18.4。
+- 未做：真机 Win7 + GUI 双端互通演练（§16.4 最后一项，继续待排）。
+
+### 18.4 仍未做（明确）
+
+| 事项 | 状态 | 说明 |
+| --- | --- | --- |
+| 真机 Win7 双端群聊演练 | 待排 | Win10 上 gui+ui 同机冒烟已做；真 Win7 现场演练仍是发版前最后一关 |
+| 群 typing / 群已读回执 | 未做 | 协议刻意不做（群内 typing 太吵、群已读要维护全员状态），两端口径一致 |
+| 界面多语言 | 未做 | 同 §16.4 |
