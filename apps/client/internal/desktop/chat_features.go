@@ -8,7 +8,6 @@ package desktop
 // 不为单个小功能引入新的协议形态。
 
 import (
-	"context"
 	"fmt"
 	"html"
 	"log/slog"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 	"github.com/yankdrop/client/internal/chat"
+	"github.com/yankdrop/client/internal/chatroom"
 )
 
 // fpKey 与 chat 包同口径的键归一（桌面层做会话定位时用）。
@@ -27,21 +27,11 @@ func fpKey(s string) string { return chat.NormalizeKey(s) }
 // ChatProgressDTO 是聊天附件发送进度的载荷（EventChatProgress）。
 // 不复用文件传输的 ProgressDTO：那边的字段（TaskID/Verifying/Percent）
 // 对聊天没有意义，两个事件共用一个类型只会互相牵制。
-type ChatProgressDTO struct {
-	// ID 是发送方生成的消息 ID（前端按它找气泡）。
-	ID string `json:"id"`
-	// Conv 是会话键（1 对 1 指纹 / 群房间 ID）。
-	Conv  string `json:"conv"`
-	Sent  int64  `json:"sent"`
-	Total int64  `json:"total"`
-}
+// 类型定义在 chatroom（群聊编排层与 webui 共用同一形状），此处别名。
+type ChatProgressDTO = chatroom.ProgressDTO
 
 // ReactEventDTO 是一条消息回应列表变化的载荷（EventChatReact）。
-type ReactEventDTO struct {
-	Conv      string          `json:"conv"`
-	MsgID     string          `json:"msgId"`
-	Reactions []chat.Reaction `json:"reactions"`
-}
+type ReactEventDTO = chatroom.ReactEventDTO
 
 /* ── 搜索 ── */
 
@@ -314,71 +304,27 @@ func (s *Service) ChatReact(conv, msgID, emoji string, on bool) (*ReactEventDTO,
 	return dto, nil
 }
 
-// relayRoomControl 主机把一条控制帧（react / recall / edit / gkick / gowner）
-// 扇出给其他成员（异步）。单个成员失败只影响它自己——回来后从 gpull /
-// 下次名册同步补救，不阻塞其他成员。
-func (s *Service) relayRoomControl(r chat.Room, frame chat.Frame, exceptFP string) {
-	roomFanoutMu.Lock()
-	defer roomFanoutMu.Unlock()
-	for _, mem := range r.Members {
-		fp := strings.ToLower(mem.FP)
-		if fp == strings.ToLower(exceptFP) || fp == strings.ToLower(frame.ActorFP) {
-			continue
-		}
-		peer, ok := s.peerByFingerprint(fp)
-		if !ok || peer.ChatPort <= 0 {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(s.ensureCtx(), 10*time.Second)
-		err := chat.Forward(ctx, s.chatDialAddr(fp, peer.Addr), fp, s.deviceDisplayName(), frame, "")
-		cancel()
-		if err != nil {
-			slog.Debug("控制帧转发失败", "room", shortKey(r.ID), "to", mem.Name, "type", frame.Type, "err", err)
-		}
-	}
-}
-
 // onChatReact 处理收到的 react 帧：
 //   - 1 对 1：对端直接发来；
-//   - 群内成员 → 主机：验成员身份，落库并转发给其他成员；
-//   - 群内主机 → 成员：验主机身份，落库。
+//   - 群内：成员 → 主机验成员身份后转发；主机 → 成员验主机身份落库
+//     （群分支在 chatroom.HandleReact，两端共用）。
 func (s *Service) onChatReact(fp, fromName string, msg chat.Frame) error {
 	fp = strings.ToLower(fp)
+	if msg.Room != "" {
+		return s.rooms.HandleReact(fp, fromName, msg)
+	}
 	actor, actorFP := msg.Actor, strings.ToLower(msg.ActorFP)
 	if actor == "" || actorFP == "" {
 		// 直发帧没带 actor 字段（老版本兼容）：以连接身份为准。
 		actor, actorFP = fromName, fp
 	}
-	if msg.Room != "" {
-		r, ok := chat.FindRoom(msg.Room)
-		if !ok {
-			return fmt.Errorf("群聊不存在或已退出")
-		}
-		self := s.selfFingerprint()
-		if r.IsHost(self) {
-			// 成员 → 主机：必须是名册内成员发起的回应。
-			if !r.HasMember(fp) {
-				return fmt.Errorf("你不是该群成员")
-			}
-			if actorFP == "" {
-				actorFP = fp
-			}
-			go s.relayRoomControl(r, msg, self)
-		} else if strings.ToLower(r.HostFP) != fp {
-			return fmt.Errorf("群回应只能来自群主")
-		}
-	} else {
-		// 1 对 1：回应人就是连接对端。
-		actorFP = fp
-		if actor == "" {
-			actor = fromName
-		}
+	// 1 对 1：回应人就是连接对端。
+	actorFP = fp
+	if actor == "" {
+		actor = fromName
 	}
 	rr := chat.Reaction{Emoji: msg.React, ActorFP: actorFP, Actor: actor, TS: time.Now().UnixMilli()}
-	conv := msg.Room
-	if conv == "" {
-		conv = fp // 1 对 1 会话键 = 对端指纹
-	}
+	conv := fp
 	var list []chat.Reaction
 	if msg.ReactOn {
 		list = chat.AddReaction(conv, msg.ID, rr)
@@ -422,35 +368,9 @@ func (s *Service) syncChatContactNames() {
 
 // retryPendingChatInvites 主机侧：把「建群 / 加人时离线」的成员
 // 在它们上线后补发 invite（名册同步），成功即移出待邀请名单。
+// 编排逻辑在 chatroom.RetryPendingInvites（两端共用）。
 func (s *Service) retryPendingChatInvites() {
-	self := s.selfFingerprint()
-	for _, r := range chat.ListRooms() {
-		if !r.IsHost(self) || len(r.Pending) == 0 {
-			continue
-		}
-		inv := chat.Frame{Type: "invite", Room: r.ID, RName: r.Name, Members: r.Members, Notice: r.Notice, ID: chat.NewMessageID()}
-		var still []chat.RoomMember
-		for _, m := range r.Pending {
-			peer, ok := s.peerByFingerprint(m.FP)
-			if !ok || peer.ChatPort <= 0 {
-				still = append(still, m) // 还没上线，继续等
-				continue
-			}
-			ctx, cancel := context.WithTimeout(s.ensureCtx(), chat.AckTimeoutForControl())
-			err := chat.SendControl(ctx, s.chatDialAddr(m.FP, peer.Addr), m.FP, s.deviceDisplayName(), inv)
-			cancel()
-			if err != nil {
-				still = append(still, m)
-				slog.Debug("待邀请补发失败", "room", shortKey(r.ID), "member", m.Name, "err", err)
-				continue
-			}
-			slog.Info("待邀请补发成功", "room", shortKey(r.ID), "member", m.Name)
-		}
-		if len(still) != len(r.Pending) {
-			chat.SetRoomPending(r.ID, still)
-			s.emitChatRooms()
-		}
-	}
+	s.rooms.RetryPendingInvites()
 }
 
 /* ── 新消息系统通知 ── */

@@ -12,6 +12,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/yankdrop/client/internal/chat"
+	"github.com/yankdrop/client/internal/chatroom"
 	"github.com/yankdrop/client/internal/crash"
 	"github.com/yankdrop/client/internal/logging"
 	"github.com/yankdrop/client/internal/transfer"
@@ -152,6 +153,11 @@ type Service struct {
 	chatSrv  *chat.Server
 	chatPort int
 
+	// rooms 是群聊编排层（chatroom.Hub，与 webui 共用同一份实现）。
+	// 本 Service 以 chatroom.Env 身份接入（见 chat_room.go 的粘合点），
+	// 群聊的全部协议编排（编序 / 扇出 / 名册 / 补拉 / 管理）都在那边。
+	rooms *chatroom.Hub
+
 	// 托盘未读（chat_unread.go）：按会话键累计的来信计数 + 展示名。
 	// 与前端 chatUnread 各算各的（见 chat_unread.go 包注释），清零动作共享。
 	unreadMu       sync.Mutex
@@ -257,6 +263,11 @@ func NewService() *Service {
 		peerStats: make(map[string]peerActivity),
 		runtime:   newDesktopRuntime(settings),
 	}
+	// 群聊编排层：本 Service 充当 chatroom.Env。钩子保持 desktop 既有行为：
+	// 群消息落库后接托盘未读；invite 落了新联系人后刷新联系人列表。
+	s.rooms = chatroom.NewHub(s)
+	s.rooms.OnMessageIngested = func(m chat.Message, _ bool) { s.trackChatUnread(m) }
+	s.rooms.OnContactsChanged = s.emitChatContacts
 	s.refreshPeerStats()
 	return s
 }
