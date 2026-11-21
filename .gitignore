@@ -71,6 +71,8 @@ apps/client/cmd/yankdrop-gui/build/windows/webview2/MicrosoftEdgeWebview2Setup.e
 apps/client/cmd/yankdrop-gui/build/windows/README.txt
 # Win7 构建副本（build-win7.sh 每次重建，别提交）
 apps/client/.win7build/
+# Wails3 task runner 缓存（wails3 task 的本地状态）
+apps/client/cmd/yankdrop-gui/.task/
 
 # ZCode 内部计划/工作目录（会话产物，不属于代码库）
 .zcode/

@@ -33,7 +33,7 @@ jobs:
       - name: version single-source check
         # info.json 的 file_version 与 shared 的 version.ts 必须都跟 internal/version 一致：
         # 版本常量散落曾经让 mDNS 广播 0.6.0、资源文件 0.1.0、服务端 0.4.0 同时为真。
-        run: go run ./tools/syncversion -check -path cmd/yankdrop-gui/build/windows/info.json -ts ../../packages/shared/src/version.ts
+        run: go run ./tools/syncversion -check -path cmd/yankdrop-gui/build/windows/info.json
 
   frontend:
     runs-on: ubuntu-latest

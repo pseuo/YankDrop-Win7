@@ -4,8 +4,9 @@ name: Client Release
 #   windows   便携 zip（GUI + CLI + README + VERSION + WebView2 引导器）
 #             Inno Setup 7 安装包——先签 exe 再打包，最后签安装包，
 #             安装包里封的永远是已签名二进制（旧流程顺序反了，白签）
-#   win7-cli  Go 1.20.14 工具链单独构建的 Win7 命令行版（PE 子系统 6.1，
-#             Go 1.21+ 编出的 exe Win7 加载器直接拒），不再依赖本地手工产物
+#   win7-cli  Go 1.20.14 工具链单独构建的 Win7 版（PE 子系统 6.1，
+#             Go 1.21+ 编出的 exe Win7 加载器直接拒）：CLI + `ui` 浏览器
+#             图形界面（聊天/网盘/传输，见 internal/webui），不再依赖本地手工产物
 #   cli       Linux/macOS 交叉编译 zip——直接挂 Release，不再只是 artifact
 #   macos     .app/.dmg（arm64）
 #   linux     GUI 二进制 + AppImage/deb（AppImage 失败不拖累其余产物）
@@ -228,7 +229,7 @@ jobs:
           if ! command -v zip >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y zip
           fi
-      - name: Build Win7 CLI package
+      - name: Build Win7 package (CLI + browser UI)
         working-directory: apps/client
         env:
           # runner 直连官方代理；本地构建仍走 goproxy.cn（脚本默认值）
