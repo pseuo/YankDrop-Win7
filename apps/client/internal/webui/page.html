@@ -105,6 +105,7 @@ td.wrap{white-space:normal;word-break:break-all}
 .contact:hover{background:var(--card2)}
 .contact.on{background:var(--card2);border-left-color:var(--acc)}
 .contact .ava{width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#2b3c5f,#4f8cff);display:flex;align-items:center;justify-content:center;font-weight:700;flex:none}
+.contact .ava.group{background:linear-gradient(135deg,#2b5f46,#3ecf8e)}
 .contact .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .contact .ub{background:var(--err);color:#fff;border-radius:9px;font-size:11px;padding:0 5px;min-width:16px;text-align:center}
 .contact .off .dot,.contact .offline{opacity:.45}
@@ -130,6 +131,19 @@ td.wrap{white-space:normal;word-break:break-all}
 .mtools button:hover{color:var(--acc2)}
 .readmark{font-size:11px;color:var(--muted)}
 .typing{font-size:12px;color:var(--muted);padding:2px 6px}
+/* 群公告条 / 补拉提示条：贴在会话头下方 */
+.convbar{padding:6px 14px;font-size:12px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px}
+#conv-notice{color:var(--warn);background:rgba(240,179,78,.08)}
+#conv-gap{color:var(--acc2);background:rgba(79,140,255,.08)}
+/* 群消息里的 @提及高亮；@ 我的那条气泡带左侧红条 */
+.mention{color:var(--acc2);background:rgba(79,140,255,.18);border-radius:4px;padding:0 3px}
+.msg.mentions-me .bubble{border-left:3px solid var(--err)}
+/* 成员浮层的行 */
+.mbrow{display:flex;align-items:center;gap:8px;padding:6px 4px;border-bottom:1px solid var(--line)}
+.mbrow:last-child{border-bottom:0}
+.mbrow .dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
+.mbrow .dot.on{background:var(--ok)}
+.pickrow{display:flex;align-items:center;gap:8px;padding:6px 4px}
 #composer{border-top:1px solid var(--line);padding:10px;display:flex;flex-direction:column;gap:8px}
 #replybox{display:none;align-items:center;gap:8px;font-size:12px;color:var(--muted);background:var(--bg2);border-radius:8px;padding:4px 10px}
 #replybox button{color:var(--err)}
@@ -234,13 +248,16 @@ td.wrap{white-space:normal;word-break:break-all}
           <select id="chat-add-src" class="grow small"></select>
           <button class="btn ghost small" id="chat-add-btn">加好友</button>
         </div>
+        <div class="row" style="margin-top:6px">
+          <button class="btn ghost small grow" id="btn-new-room">👥 发起群聊</button>
+        </div>
       </div>
-      <div id="contacts"><div class="muted small" style="padding:10px">还没有联系人。对方给你发第一条消息时会自动加上（首次信任）。</div></div>
+      <div id="contacts"><div class="muted small" style="padding:10px">还没有会话。对方给你发第一条消息时会自动加上（首次信任）；也可以「发起群聊」。</div></div>
     </div>
     <div id="conv">
       <div id="conv-empty" class="muted" style="margin:auto;text-align:center">
-        左边选一个联系人开始聊天。<br>
-        <span class="small">聊天只走局域网直连，消息与附件只落在本机。</span>
+        左边选一个联系人或群聊开始。<br>
+        <span class="small">聊天只走局域网直连，消息与附件只落在本机；群聊与 GUI 版完全互通。</span>
       </div>
       <div id="conv-active" class="hidden" style="display:flex;flex-direction:column;height:100%">
         <div id="conv-head">
@@ -248,8 +265,16 @@ td.wrap{white-space:normal;word-break:break-all}
           <span class="tag mono small" id="conv-fp"></span>
           <span class="muted small" id="conv-online"></span>
           <div class="grow"></div>
+          <button class="btn ghost small hidden" id="conv-members">成员</button>
           <button class="btn ghost small" id="conv-rename">备注</button>
+          <button class="btn danger small hidden" id="conv-leave">退群</button>
           <button class="btn danger small" id="conv-remove">删除</button>
+        </div>
+        <div id="conv-notice" class="convbar hidden"></div>
+        <div id="conv-gap" class="convbar hidden">
+          <span id="conv-gap-text"></span>
+          <div class="grow"></div>
+          <button class="btn ghost small" id="conv-gap-pull">补拉缺失消息</button>
         </div>
         <div id="msgs"></div>
         <div class="typing hidden" id="typing-line">对方正在输入…</div>
@@ -330,7 +355,7 @@ td.wrap{white-space:normal;word-break:break-all}
       · 首次运行 Windows 防火墙会弹「允许访问网络」，必须允许，否则收不到设备广播。<br>
       · 本页面只绑定本机（127.0.0.1），局域网里其他设备看不到这个管理页面。<br>
       · 聊天与文件全部走局域网直连，不经过任何服务器；聊天记录与附件落在用户目录的 yankdrop 配置目录里。<br>
-      · 群聊在 Win7 版暂不支持（GUI 版群发到本机时会提示对方不支持）。
+      · 群聊与 GUI 版互通：同网设备可以建群、互发消息；「正在输入」与已读回执暂只覆盖 1 对 1。
     </div>
   </div>
 </section>
@@ -407,8 +432,10 @@ var state = null;          // /api/state 快照
 var peers = [];            // 设备表
 var tasks = [];            // 任务表
 var contacts = [];         // 联系人
+var rooms = [];            // 群聊房间（/api/chat/rooms 快照）
 var unread = {};           // convKey -> count
-var currentConv = null;    // 当前打开的会话（fp）
+var currentConv = null;    // 当前打开的会话（1 对 1 = 对端指纹；群 = 房间 ID）
+var currentRoom = null;    // currentConv 是群时的房间 DTO（isHost/hostOnline/notice/gap）
 var convMessages = [];     // 当前会话消息
 var replyTo = null;        // 引用回复目标
 var typingTimer = null;
@@ -417,6 +444,11 @@ var receivedTexts = [];
 var unreadTotal = 0;
 var flashTimer = null;
 
+function isRoomConv(key){
+  for(var i=0;i<rooms.length;i++) if(rooms[i].id===key) return rooms[i];
+  return null;
+}
+
 /* ───────────────── SSE ───────────────── */
 var es = new EventSource("/api/events");
 es.addEventListener("state", function(e){ state=JSON.parse(e.data); renderState(); });
@@ -424,6 +456,17 @@ es.addEventListener("peers", function(e){ peers=JSON.parse(e.data).peers||[]; re
 es.addEventListener("tasks", function(e){ tasks=JSON.parse(e.data).tasks||[]; renderTasks(); });
 es.addEventListener("history", function(e){ renderHistory(JSON.parse(e.data).items||[]); });
 es.addEventListener("chat-contacts", function(e){ contacts=JSON.parse(e.data).contacts||[]; renderContacts(); });
+es.addEventListener("chat-rooms", function(e){
+  rooms=JSON.parse(e.data)||[];
+  // 当前房间被解散 / 被踢：整表替换后不在了 → 回到空会话。
+  if(currentConv && currentRoom && !isRoomConv(currentConv)){
+    closeConversation();
+  }else if(currentConv){
+    currentRoom=isRoomConv(currentConv)||currentRoom;
+    if(currentRoom) renderConvMeta(currentRoom);
+  }
+  renderContacts();
+});
 es.addEventListener("chat-msg", function(e){ onChatMsg(JSON.parse(e.data)); });
 es.addEventListener("chat-typing", function(e){
   var d=JSON.parse(e.data);
@@ -685,40 +728,137 @@ $("#chat-add-btn").onclick=function(){
 
 function renderContacts(){
   var box=$("#contacts"); box.innerHTML="";
-  if(!contacts.length){
-    box.innerHTML='<div class="muted small" style="padding:10px">还没有联系人。对方给你发第一条消息时会自动加上（首次信任）。</div>';
+  // 会话条目 = 群房间 + 联系人，按最近消息时间倒序混排（与 GUI 同口径）。
+  // 未读优先用 SSE 的全局快照（实时），没有再用服务端 DTO 里带的值。
+  var items=[];
+  rooms.forEach(function(r){
+    items.push({kind:"room", id:r.id, name:r.name, ts:r.lastMsgAt||r.createdAt||0,
+      unread:unread[r.id]||r.unread||0, r:r});
+  });
+  contacts.forEach(function(c){
+    items.push({kind:"contact", id:c.fp, name:c.name, ts:c.lastMsgAt||c.addedAt||0,
+      unread:unread[c.fp]||c.unread||0, c:c});
+  });
+  if(!items.length){
+    box.innerHTML='<div class="muted small" style="padding:10px">还没有会话。对方给你发第一条消息时会自动加上（首次信任）；也可以「发起群聊」。</div>';
     return;
   }
-  contacts.forEach(function(c){
+  items.sort(function(a,b){ return b.ts-a.ts; });
+  items.forEach(function(it){
     var d=document.createElement("div");
-    d.className="contact"+(currentConv===c.fp?" on":"");
-    var ava=c.name ? c.name.trim().charAt(0).toUpperCase() : "?";
+    d.className="contact"+(currentConv===it.id?" on":"");
+    var isRoom=it.kind==="room";
+    var sub, offlineCls="";
+    if(isRoom){
+      var r=it.r;
+      var n=(r.members||[]).length;
+      sub = r.isHost ? ("我主持 · "+n+" 人")
+          : (r.hostOnline ? "群主在线 · "+n+" 人" : "群主离线 · "+n+" 人");
+    }else{
+      sub = it.c.online? "在线" : "离线";
+      if(!it.c.online) offlineCls=" offline";
+    }
+    var ava=isRoom? "群" : (it.name ? it.name.trim().charAt(0).toUpperCase() : "?");
     d.innerHTML=
-      '<div class="ava">'+esc(ava)+'</div>'+
-      '<div class="nm'+(c.online?"":" offline")+'">'+esc(c.name||shortFp(c.fp))+
-        '<div class="muted small">'+(c.online?"在线":"离线")+'</div></div>'+
-      (c.unread? '<span class="ub">'+c.unread+'</span>' : "");
-    d.onclick=function(){ openConversation(c.fp); };
+      '<div class="ava'+(isRoom?" group":"")+'">'+esc(ava)+'</div>'+
+      '<div class="nm'+offlineCls+'">'+esc(it.name||shortFp(it.id))+
+        '<div class="muted small">'+esc(sub)+'</div></div>'+
+      (it.unread? '<span class="ub">'+it.unread+'</span>' : "");
+    d.onclick=function(){ openConversation(it.id); };
     box.appendChild(d);
   });
 }
 
-function openConversation(fp){
-  currentConv=fp;
+function openConversation(key){
+  var r=isRoomConv(key);
+  if(r){ openRoom(r); return; }
+  // 1 对 1 模式：群专属控件全部收起。
+  currentConv=key; currentRoom=null;
   var c=null;
-  contacts.forEach(function(x){ if(x.fp===fp) c=x; });
-  var name = c? c.name : shortFp(fp);
+  contacts.forEach(function(x){ if(x.fp===key) c=x; });
+  var name = c? c.name : shortFp(key);
   $("#conv-empty").classList.add("hidden");
   $("#conv-active").classList.remove("hidden");
   $("#conv-name").textContent=name;
-  $("#conv-fp").textContent=shortFp(fp);
-  $("#conv-fp").title=fp;
-  $("#conv-fp").onclick=function(){ copyText(fp); toast("已复制身份码","ok"); };
+  $("#conv-fp").classList.remove("hidden");
+  $("#conv-fp").textContent=shortFp(key);
+  $("#conv-fp").title=key;
+  $("#conv-fp").onclick=function(){ copyText(key); toast("已复制身份码","ok"); };
   $("#conv-online").textContent=c&&c.online?"":"（离线：可以看记录，不能发）";
+  $("#conv-members").classList.add("hidden");
+  $("#conv-rename").classList.remove("hidden");
+  $("#conv-leave").classList.add("hidden");
+  $("#conv-remove").classList.remove("hidden");
+  $("#conv-notice").classList.add("hidden");
+  $("#conv-gap").classList.add("hidden");
   replyTo=null; $("#replybox").style.display="none";
   renderContacts();
-  loadHistory(fp);
+  loadHistory(key);
 }
+
+function closeConversation(){
+  currentConv=null; currentRoom=null; convMessages=[];
+  $("#conv-active").classList.add("hidden");
+  $("#conv-empty").classList.remove("hidden");
+  renderContacts();
+}
+
+/* ── 群会话 ── */
+function openRoom(r){
+  currentConv=r.id; currentRoom=r;
+  $("#conv-empty").classList.add("hidden");
+  $("#conv-active").classList.remove("hidden");
+  $("#conv-name").textContent=r.name;
+  $("#conv-fp").classList.add("hidden");
+  $("#conv-members").classList.remove("hidden");
+  $("#conv-rename").classList.add("hidden");
+  $("#conv-leave").classList.remove("hidden");
+  $("#conv-leave").textContent=r.isHost? "解散" : "退群";
+  $("#conv-remove").classList.add("hidden");
+  replyTo=null; $("#replybox").style.display="none";
+  renderContacts();
+  loadRoomHistory(r.id);
+}
+
+function loadRoomHistory(roomID){
+  api("/api/chat/room/history",{room:roomID,limit:200}).then(function(res){
+    if(currentConv!==roomID) return;
+    convMessages=res.messages||[];
+    if(res.room) currentRoom=res.room;
+    renderMessages();
+    renderConvMeta(currentRoom);
+    // 打开即已读：群只清本机角标（无全员回执语义）。
+    api("/api/chat/read",{conv:roomID,ids:[]}).catch(function(){});
+  }).catch(function(err){ toast(err.message,"err"); });
+}
+
+// renderConvMeta 回填会话头的群状态行、公告条与 gap 提示条。
+function renderConvMeta(r){
+  if(!r || currentConv!==r.id) return;
+  var n=(r.members||[]).length;
+  $("#conv-online").textContent = r.isHost
+    ? ("我主持 · "+n+" 人")
+    : (r.hostOnline? "群主在线 · "+n+" 人" : "群主离线 · "+n+" 人");
+  var notice=$("#conv-notice");
+  if(r.notice){ notice.textContent="📢 "+r.notice; notice.classList.remove("hidden"); }
+  else{ notice.classList.add("hidden"); }
+  var gap=$("#conv-gap");
+  if(r.gap>0){
+    $("#conv-gap-text").textContent="有 "+r.gap+" 条消息未同步（主机断线期间错过的）";
+    gap.classList.remove("hidden");
+  }else{
+    gap.classList.add("hidden");
+  }
+}
+
+$("#conv-gap-pull").onclick=function(){
+  if(!currentConv) return;
+  var btn=this; btn.disabled=true;
+  api("/api/chat/room/pull",{room:currentConv})
+    .then(function(res){ toast("已补拉 "+(res.count||0)+" 条消息","ok"); return loadRoomHistory(currentConv); })
+    .catch(function(err){ toast(err.message,"err"); })
+    .then(function(){ btn.disabled=false; });
+};
 function loadHistory(fp){
   api("/api/chat/history",{conv:fp,limit:200}).then(function(res){
     if(currentConv!==fp) return;
@@ -746,14 +886,14 @@ function onChatMsg(m){
       convMessages.push(m);
     }
   }
-  if(currentConv && (m.peerFp===currentConv)){
+  if(currentConv && (m.peerFp===currentConv || m.room===currentConv)){
     renderMessages();
-    if(m.dir==="in" && document.hasFocus()) markConvRead(currentConv);
+    if(m.dir==="in" && document.hasFocus() && !m.room) markConvRead(currentConv);
   }
   renderContacts();
   updateUnread();
-  // 会话没开时闪标题
-  if(m.dir==="in" && (!currentConv || m.peerFp!==currentConv)) flashTitle(true);
+  // 会话没开时闪标题（群消息同理）
+  if(m.dir==="in" && (!currentConv || (m.peerFp!==currentConv && m.room!==currentConv))) flashTitle(true);
 }
 function applyReactions(conv, msgId, reactions){
   if(currentConv && conv===currentConv){
@@ -776,11 +916,38 @@ function renderMessages(){
   convMessages.forEach(function(m){ box.appendChild(renderMsg(m)); });
   box.scrollTop=box.scrollHeight;
 }
+// convKeyOf：消息归属的会话键（群 = 房间 ID，1 对 1 = 对端指纹）。
+// 回应 / 撤回 / 编辑 / 拉取都按它路由——与后端的历史键一致。
+function convKeyOf(m){ return m.room || m.peerFp || currentConv; }
+
+// renderRoomText 渲染群文本：把 @成员名 高亮出来；返回是否 @ 了我
+// （调用方给整条气泡加提示边）。名单来自 currentRoom（实时成员表），
+// 匹配不上就按普通文本渲染。
+function renderRoomText(b, m){
+  var names=[];
+  if(currentRoom && currentConv===m.room){
+    (currentRoom.members||[]).forEach(function(x){ if(x.name) names.push(x.name); });
+  }
+  var me=false;
+  (m.mentions||[]).forEach(function(fp){ if(state && fp===state.fingerprint) me=true; });
+  var html=esc(m.text||"");
+  if(names.length){
+    // 长名优先替换，避免「小明」「小明明」这类前缀串扰。
+    names.sort(function(a,c){ return c.length-a.length; });
+    names.forEach(function(nm){
+      html=html.split("@"+nm).join('<span class="mention">@'+esc(nm)+"</span>");
+    });
+  }
+  b.innerHTML=html;
+  return me;
+}
+
 function renderMsg(m){
   var d=document.createElement("div");
   d.className="msg "+(m.dir==="out"?"out":"in")+
     (m.state==="failed"?" failed":"")+(m.state==="recalled"?" recalled":"");
   d.dataset.id=m.id;
+  var mentionsMe=false;
 
   if(m.replyTo){
     var rb=document.createElement("div"); rb.className="replybar";
@@ -792,7 +959,11 @@ function renderMsg(m){
   if(m.state==="recalled"){
     b.textContent="消息已撤回";
   }else if(m.kind==="text"){
-    b.textContent=m.text||"";
+    if(m.room){
+      mentionsMe=renderRoomText(b, m);
+    }else{
+      b.textContent=m.text||"";
+    }
   }else if(m.kind==="image" && m.path){
     var img=document.createElement("img");
     img.src="/api/chat/file?path="+encodeURIComponent(m.path);
@@ -816,7 +987,7 @@ function renderMsg(m){
       btn.style.marginTop="6px";
       btn.onclick=function(){
         btn.disabled=true; btn.textContent="拉取中…";
-        api("/api/chat/pull",{conv:m.peerFp||currentConv,msgId:m.id})
+        api("/api/chat/pull",{conv:convKeyOf(m),msgId:m.id})
           .catch(function(err){ toast("拉取失败："+err.message,"err"); btn.disabled=false; btn.textContent="下载"; });
       };
       b.appendChild(btn);
@@ -846,6 +1017,7 @@ function renderMsg(m){
     pb.innerHTML='<i></i>'; b.appendChild(pb);
   }
   d.appendChild(b);
+  if(mentionsMe) d.classList.add("mentions-me");
 
   // 回应 chips
   if(m.reactions && m.reactions.length){
@@ -859,7 +1031,7 @@ function renderMsg(m){
       c.title="回应 "+e2;
       c.onclick=function(){
         var mine=agg[e2].some(function(r){ return r.actorFp===state.fingerprint; });
-        api("/api/chat/react",{conv:m.peerFp||currentConv,msgId:m.id,emoji:e2,on:!mine})
+        api("/api/chat/react",{conv:convKeyOf(m),msgId:m.id,emoji:e2,on:!mine})
           .catch(function(err){ toast(err.message,"err"); });
       };
       chips.appendChild(c);
@@ -877,7 +1049,7 @@ function renderMsg(m){
     }));
     if(m.kind==="text" && m.dir==="out" && m.state==="ok") tools.appendChild(toolBtn("编辑",function(){ editMsg(m); }));
     if(m.dir==="out") tools.appendChild(toolBtn("撤回",function(){
-      api("/api/chat/recall",{conv:m.peerFp||currentConv,msgId:m.id})
+      api("/api/chat/recall",{conv:convKeyOf(m),msgId:m.id})
         .catch(function(err){ toast(err.message,"err"); });
     }));
     if(m.dir==="out" && m.readAt) {
@@ -901,7 +1073,7 @@ function reactQuick(m){
     b.onclick=function(){
       var emoji=b.dataset.e;
       var mine=m.reactions && m.reactions.some(function(r){ return r.emoji===emoji && r.actorFp===state.fingerprint; });
-      api("/api/chat/react",{conv:m.peerFp||currentConv,msgId:m.id,emoji:emoji,on:!mine})
+      api("/api/chat/react",{conv:convKeyOf(m),msgId:m.id,emoji:emoji,on:!mine})
         .catch(function(err){ toast(err.message,"err"); });
       closeModal();
     };
@@ -914,7 +1086,7 @@ function editMsg(m){
     '<div class="foot"><button class="btn ghost" id="em-cancel">取消</button><button class="btn" id="em-go">保存</button></div>');
   m2.querySelector("#em-cancel").onclick=closeModal;
   m2.querySelector("#em-go").onclick=function(){
-    api("/api/chat/edit",{conv:m.peerFp||currentConv,msgId:m.id,text:m2.querySelector("#em-text").value})
+    api("/api/chat/edit",{conv:convKeyOf(m),msgId:m.id,text:m2.querySelector("#em-text").value})
       .then(closeModal)
       .catch(function(err){ toast(err.message,"err"); });
   };
@@ -938,14 +1110,138 @@ $("#conv-remove").onclick=function(){
   api("/api/chat/contact",{action:"remove",fp:currentConv})
     .then(function(){
       toast("已删除好友（聊天记录保留在本机）","ok");
-      currentConv=null; convMessages=[];
-      $("#conv-active").classList.add("hidden");
-      $("#conv-empty").classList.remove("hidden");
-      renderContacts();
+      closeConversation();
     })
     .catch(function(err){ toast(err.message,"err"); });
 };
 $("#reply-cancel").onclick=function(){ replyTo=null; $("#replybox").style.display="none"; };
+
+/* ───────────────── 群：建群 / 邀请 / 成员 / 退群 ───────────────── */
+function fpEq(a,b){ return (a||"").toLowerCase()===(b||"").toLowerCase(); }
+
+// roomCandidates 是可入群的设备：广播了聊天端口的在线设备，排除自己。
+function roomCandidates(){
+  if(!state) return [];
+  return peers.filter(function(p){ return p.chatPort>0 && p.fingerprint && !fpEq(p.fingerprint,state.fingerprint); });
+}
+
+// openRoomPicker 建群（roomID 为空）或向已有群加人。多选在线设备，
+// 逐成员的投递失败（离线）会在结果里列出——已记为待邀请，上线自动补发。
+function openRoomPicker(roomID){
+  var create=!roomID;
+  var cands=roomCandidates();
+  var m=modal(
+    '<h3>'+(create?"发起群聊":"邀请加群")+'</h3>'+
+    (create?'<div class="frow"><label>群名（可留空，默认「群聊」）</label><input id="rp-name" maxlength="60" placeholder="例如：周五聚餐"></div>':"")+
+    '<div class="frow"><label>选择成员（'+cands.length+' 台在线设备）</label><div id="rp-list"></div></div>'+
+    '<div class="foot"><button class="btn ghost" id="rp-cancel">取消</button><button class="btn" id="rp-go">'+(create?"建群":"邀请")+'</button></div>');
+  var list=m.querySelector("#rp-list");
+  if(!cands.length){
+    list.innerHTML='<div class="muted small">附近没有可入群的设备（对方要开着拽一下且版本支持聊天）。</div>';
+  }
+  cands.forEach(function(p){
+    var row=document.createElement("div"); row.className="pickrow";
+    row.innerHTML='<input type="checkbox" id="rp-'+esc(p.fingerprint)+'">'+
+      '<label class="grow" for="rp-'+esc(p.fingerprint)+'" style="cursor:pointer">'+esc(p.name)+" · "+esc(shortFp(p.fingerprint))+"</label>";
+    list.appendChild(row);
+  });
+  m.querySelector("#rp-cancel").onclick=closeModal;
+  m.querySelector("#rp-go").onclick=function(){
+    var members=[];
+    cands.forEach(function(p){
+      if(m.querySelector("#rp-"+p.fingerprint).checked) members.push(p.fingerprint);
+    });
+    if(!members.length){ toast("先勾选至少一位成员","err"); return; }
+    var btn=m.querySelector("#rp-go"); btn.disabled=true;
+    var body=create? {action:"create",name:m.querySelector("#rp-name").value.trim(),members:members}
+                   : {action:"invite",room:roomID,members:members};
+    api("/api/chat/room",body).then(function(res){
+      closeModal();
+      var errs=res.errors? Object.keys(res.errors):[];
+      if(errs.length){
+        toast((create?"群已创建":"邀请已发出")+"；"+errs.length+" 位成员未送达（已记待邀请，上线自动补发）","err");
+      }else{
+        toast(create?"群已创建":"邀请已发出","ok");
+      }
+      if(res.room) openConversation(res.room.id);
+    }).catch(function(err){ btn.disabled=false; toast(err.message,"err"); });
+  };
+}
+$("#btn-new-room").onclick=function(){ openRoomPicker(null); };
+
+// openRoomMembers 成员浮层：名册（在线点 / 群主 / 我）+ 主机的管理动作
+// （改公告 / 邀请 / 移出 / 转群主）。
+function openRoomMembers(){
+  var r=currentRoom;
+  if(!r) return;
+  var rows=(r.members||[]).map(function(mem){
+    var self=fpEq(mem.fp,state.fingerprint), isHost=fpEq(mem.fp,r.hostFp);
+    var tools="";
+    if(r.isHost && !self && !isHost){
+      tools='<div class="grow"></div>'+
+        '<button class="btn ghost small" data-a="owner" data-fp="'+esc(mem.fp)+'">转群主</button>'+
+        '<button class="btn danger small" data-a="kick" data-fp="'+esc(mem.fp)+'">移出</button>';
+    }
+    return '<div class="mbrow"><span class="dot'+(mem.online?" on":"")+'"></span>'+
+      '<b>'+esc(mem.name||shortFp(mem.fp))+'</b>'+
+      (isHost?'<span class="tag">群主</span>':"")+(self?'<span class="tag">我</span>':"")+
+      '<span class="muted small">'+(mem.online?"在线":"离线")+'</span>'+tools+'</div>';
+  }).join("");
+  var noticeHtml=r.isHost?
+    '<div class="frow"><label>群公告（随名册同步给成员）</label><textarea id="mb-notice" rows="2" maxlength="500">'+esc(r.notice||"")+'</textarea></div>':"";
+  var m=modal(
+    '<h3>群成员（'+((r.members||[]).length)+' 人）</h3>'+
+    noticeHtml+
+    '<div>'+rows+'</div>'+
+    '<div class="foot"><button class="btn ghost" id="mb-invite">邀请加群</button>'+
+    (r.isHost?'<button class="btn" id="mb-notice-save">保存公告</button>':"")+
+    '<button class="btn" id="mb-close">关闭</button></div>');
+  m.querySelector("#mb-close").onclick=closeModal;
+  m.querySelector("#mb-invite").onclick=function(){ closeModal(); openRoomPicker(r.id); };
+  var nsave=m.querySelector("#mb-notice-save");
+  if(nsave) nsave.onclick=function(){
+    api("/api/chat/room",{action:"notice",room:r.id,text:m.querySelector("#mb-notice").value})
+      .then(function(res){
+        if(res.room) currentRoom=res.room;
+        closeModal(); toast("公告已保存","ok"); openRoomMembers();
+      })
+      .catch(function(err){ toast(err.message,"err"); });
+  };
+  m.querySelectorAll("[data-a]").forEach(function(b){
+    b.onclick=function(){
+      var act=b.dataset.a, fp=b.dataset.fp;
+      var body=act==="kick"? {action:"kick",room:r.id,fp:fp}:{action:"owner",room:r.id,fp:fp};
+      b.disabled=true;
+      api("/api/chat/room",body).then(function(res){
+        if(res.room) currentRoom=res.room;
+        closeModal();
+        toast(act==="kick"?"已移出成员":"群主已转让","ok");
+        if(currentConv===r.id) renderConvMeta(currentRoom);
+        openRoomMembers();
+      }).catch(function(err){ b.disabled=false; toast(err.message,"err"); });
+    };
+  });
+}
+$("#conv-members").onclick=function(){ openRoomMembers(); };
+
+// 退群 / 解散：确认后走 leave（主机 = 解散，成员 = 退出；历史都保留）。
+$("#conv-leave").onclick=function(){
+  var r=currentRoom;
+  if(!r) return;
+  var m=modal(
+    '<h3>'+(r.isHost?"解散群聊":"退出群聊")+'</h3>'+
+    '<div class="muted small">'+(r.isHost
+      ?"解散后这个群会从所有成员的列表里消失（各自的聊天记录保留）。"
+      :"退出后你将不再收到这个群的消息（本机聊天记录保留）。")+'</div>'+
+    '<div class="foot"><button class="btn ghost" id="lv-cancel">取消</button>'+
+    '<button class="btn danger" id="lv-go">'+(r.isHost?"解散":"退出")+'</button></div>');
+  m.querySelector("#lv-cancel").onclick=closeModal;
+  m.querySelector("#lv-go").onclick=function(){
+    api("/api/chat/room",{action:"leave",room:r.id})
+      .then(function(){ closeModal(); toast(r.isHost?"已解散":"已退出","ok"); closeConversation(); })
+      .catch(function(err){ toast(err.message,"err"); });
+  };
+};
 
 /* 发送文本 */
 function sendCurrentText(){
@@ -955,11 +1251,13 @@ function sendCurrentText(){
   input.value="";
   var reply=replyTo; replyTo=null; $("#replybox").style.display="none";
   var fd=new FormData();
-  fd.append("conv",currentConv);
+  // 群会话走 /api/chat/room/send（字段名 room），1 对 1 走 /api/chat/send（conv）。
+  var roomPath=!!currentRoom && currentConv===currentRoom.id;
+  fd.append(roomPath?"room":"conv",currentConv);
   fd.append("kind","text");
   fd.append("text",text);
   if(reply) fd.append("replyTo",reply.id);
-  fetch("/api/chat/send",{method:"POST",headers:{"X-Yankdrop-UI":"1"},body:fd})
+  fetch(roomPath?"/api/chat/room/send":"/api/chat/send",{method:"POST",headers:{"X-Yankdrop-UI":"1"},body:fd})
     .then(function(r){ return r.json(); })
     .then(function(data){
       if(data.ok===false) toast("发送失败："+(data.error||""),"err");
@@ -972,7 +1270,8 @@ $("#chat-input").addEventListener("keydown",function(e){
 });
 $("#chat-input").addEventListener("input",function(){
   var now=Date.now();
-  if(currentConv && now-lastTypingSent>2800){
+  // 「正在输入」只服务 1 对 1（群内太吵，与 GUI 同口径）。
+  if(currentConv && !currentRoom && now-lastTypingSent>2800){
     lastTypingSent=now;
     api("/api/chat/typing",{conv:currentConv}).catch(function(){});
   }
@@ -985,13 +1284,14 @@ $("#file-input").onchange=function(){ sendAttachment("file", this.files[0]); thi
 $("#image-input").onchange=function(){ sendAttachment("image", this.files[0]); this.value=""; };
 function sendAttachment(kind, file){
   if(!file || !currentConv) return;
+  var roomPath=!!currentRoom && currentConv===currentRoom.id;
   var fd=new FormData();
-  fd.append("conv",currentConv);
+  fd.append(roomPath?"room":"conv",currentConv);
   fd.append("kind",kind);
   fd.append("file",file,file.name);
   if(replyTo){ fd.append("replyTo",replyTo.id); replyTo=null; $("#replybox").style.display="none"; }
   toast("开始发送 "+file.name);
-  fetch("/api/chat/send",{method:"POST",headers:{"X-Yankdrop-UI":"1"},body:fd})
+  fetch(roomPath?"/api/chat/room/send":"/api/chat/send",{method:"POST",headers:{"X-Yankdrop-UI":"1"},body:fd})
     .then(function(r){ return r.json(); })
     .then(function(data){
       if(data.ok===false) toast("发送失败："+(data.error||""),"err");
@@ -1099,6 +1399,7 @@ refreshState();
 fetch("/api/peers").then(function(r){ return r.json(); }).then(function(d){ peers=d.peers||[]; renderPeers(); renderChatAddSelect(); });
 fetch("/api/history").then(function(r){ return r.json(); }).then(function(d){ renderHistory(d.items||[]); });
 api("/api/chat/contacts").then(function(d){ contacts=d.contacts||[]; renderContacts(); }).catch(function(){});
+api("/api/chat/rooms").then(function(d){ rooms=d.rooms||[]; renderContacts(); }).catch(function(){});
 </script>
 </body>
 </html>

@@ -1,17 +1,18 @@
 package webui
 
-// 聊天（1 对 1）在 ui 模式的落点。
+// 聊天在 ui 模式的落点。
 //
 // 职责边界与 internal/desktop 的 chat.go 一致：internal/chat 只管「上线」
 // （协议、拨号、监听、ack）与「落盘」（会话 JSONL、附件），这里负责
 // 把它们接进本地页面：启动监听、mDNS 带出聊天端口、收消息落库 + 推
 // SSE 事件、联系人增删改查。
 //
-// 群聊（invite/gmsg/gpull/gbye/gkick/gowner 帧）在 ui 模式**不支持**：
-// 回 ack error，对端（GUI）把它标成「发送失败」——这正是协议注释里写的
-// 「老客户端对未知帧型 ack 报错即静默降级」路径，不需要任何协议改动。
-// 1 对 1 的全部帧型（msg/react/recall/edit/typing/read/fget）都支持，
-// 与 GUI 完全互通。
+// 群聊（invite/gmsg/gpull/gbye/gkick/gowner 帧）自 2026-11-21 起支持：
+// 编排逻辑在 internal/chatroom（与 GUI 共用同一份实现，本 Service 以
+// chatroom.Env 接入，端点见 room.go）。1 对 1 的全部帧型
+// （msg/react/recall/edit/typing/read/fget）照旧在本文件处理，与 GUI
+// 完全互通；typing / read 保持「只服务 1 对 1」的既有口径（群内 typing
+// 太吵、群已读要维护全员状态，收益配不上复杂度，见 chat_receipts.go）。
 //
 // 身份模型与文件直传一致：好友 = 对端证书指纹 + 本机备注名，永不上报
 // 服务器。首次收到消息自动加为联系人（TOFU）。
@@ -240,20 +241,42 @@ func findThreadMsg(convKey, msgID string) (chat.Message, bool) {
 /* ── 收消息 ── */
 
 // onChatFrame 是 chat.Server 的回调：收到一条完整帧，按帧型分发。
-// 群聊帧全部在入口拒绝（见包级注释「群聊」）。
+// 群帧（Room 非空）交给 chatroom 编排层（与 GUI 同一份实现）；
+// 返回的 seq 只对「主机收到成员 gmsg」有意义（随 ack 回给发送方对齐时间线）；
+// 返回 error 会作为 ack 的 Err 回给发送方。
 func (s *Service) onChatFrame(fp, fromName string, msg chat.Frame, payload []byte, reply chat.Reply) (int64, error) {
 	fp = strings.ToLower(fp)
-	if msg.Room != "" {
-		return 0, fmt.Errorf("对方不支持群聊（Win7 版仅 1 对 1）")
-	}
 	switch msg.Type {
 	case "msg":
 		return 0, s.onChatIncoming(fp, fromName, msg, payload)
+	case "gmsg":
+		return s.rooms.HandleGroupMessage(fp, fromName, msg, payload)
+	case "invite":
+		return 0, s.rooms.HandleInvite(fp, msg)
+	case "gpull":
+		return 0, s.rooms.HandlePull(fp, msg, reply)
+	case "gleave":
+		return 0, s.rooms.HandleLeave(fp, msg)
+	case "gbye":
+		return 0, s.rooms.HandleBye(fp, msg)
+	case "gkick":
+		return 0, s.rooms.HandleKick(fp, msg)
+	case "gowner":
+		return 0, s.rooms.HandleOwner(fp, msg)
 	case "react":
+		if msg.Room != "" {
+			return 0, s.rooms.HandleReact(fp, fromName, msg)
+		}
 		return 0, s.onChatReact(fp, fromName, msg)
 	case "recall":
+		if msg.Room != "" {
+			return 0, s.rooms.HandleRecall(fp, msg)
+		}
 		return 0, s.onChatRecall(fp, msg)
 	case "edit":
+		if msg.Room != "" {
+			return 0, s.rooms.HandleEdit(fp, msg)
+		}
 		return 0, s.onChatEdit(fp, msg)
 	case "typing":
 		return 0, s.onChatTyping(fp)
@@ -689,16 +712,12 @@ func messagePreview(m chat.Message) string {
 
 /* ── 控制帧的发端（回应 / 撤回 / 编辑 / 已读 / 正在输入）── */
 
-// sendConvControl 尽力把一个控制帧发给对端（1 对 1）。
-// 对端不在线就静默放弃——typing / read / react 丢了不值得知道。
+// sendConvControl 尽力把一个控制帧发给对端（fire-and-forget）。
+// 路由实现在 chatroom.SendConvControl（两端共用）：群内主机扇出给其他
+// 成员、成员发主机；1 对 1 直发。对端不在线就静默放弃——
+// typing / read / react 丢了不值得知道。
 func (s *Service) sendConvControl(convKey string, f chat.Frame) {
-	peer, ok := s.peerByFingerprint(convKey)
-	if !ok || peer.ChatPort <= 0 {
-		return
-	}
-	ctx, cancel := context.WithTimeout(s.ctx, chat.AckTimeoutForControl())
-	defer cancel()
-	_ = chat.SendControl(ctx, s.chatDialAddr(convKey, peer.Addr), convKey, s.deviceName(), f)
+	s.rooms.SendConvControl(convKey, f)
 }
 
 // handleChatReact 本机加 / 撤表情回应：先落本地（立刻可见），再尽力发帧。
@@ -819,6 +838,16 @@ func (s *Service) handleChatRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := fpKeyOf(conv)
+	// 群聊没有全员已读回执的语义（chat_receipts.go 包注释）：打开房间
+	// 只清本机角标，不发 read 帧。
+	if _, isRoom := chat.FindRoom(conv); isRoom {
+		s.mu.Lock()
+		delete(s.unread, key)
+		s.mu.Unlock()
+		s.hub.broadcast("chat-unread", map[string]any{"unread": s.unreadSnapshot()})
+		okJSON(w, nil)
+		return
+	}
 	valid := map[string]bool{}
 	for _, m := range chat.ThreadConv(key, 0) {
 		if m.Dir == "in" {
@@ -939,7 +968,11 @@ func (s *Service) handleChatPull(w http.ResponseWriter, r *http.Request) {
 		okJSON(w, map[string]any{"ok": true, "path": m.Path})
 		return
 	}
+	// 群消息的来源是卡片作者（ActorFP），1 对 1 是对端（PeerFP）。
 	src := strings.ToLower(m.PeerFP)
+	if m.Room != "" {
+		src = strings.ToLower(m.ActorFP)
+	}
 	if src == "" || fpKeyOf(src) == fpKeyOf(s.fp) {
 		fail(w, http.StatusBadRequest, "无法确定文件来源")
 		return

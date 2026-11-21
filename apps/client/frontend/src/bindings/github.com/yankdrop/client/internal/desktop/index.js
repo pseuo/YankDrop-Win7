@@ -33,16 +33,17 @@ export {
     MountStateDTO,
     PeerDTO,
     ProbeDTO,
+    QuietHoursDTO,
     ReactEventDTO,
     ReceiveStateDTO,
     RoomDTO,
     RoomInviteResult,
-    RoomMemberDTO,
     RoomThreadDTO,
     ScheduledSendDTO,
     SettingsDTO,
     ShotDTO,
     StatsDTO,
+    SyncRuleDTO,
     TrustedPeerDTO,
     UpdateDTO
 } from "./models.js";

@@ -43,6 +43,7 @@ import (
 	"time"
 
 	"github.com/yankdrop/client/internal/chat"
+	"github.com/yankdrop/client/internal/chatroom"
 	"github.com/yankdrop/client/internal/config"
 	"github.com/yankdrop/client/internal/crash"
 	"github.com/yankdrop/client/internal/discovery"
@@ -353,6 +354,10 @@ type Service struct {
 	chatPort int
 	chatMu   sync.Mutex // 串行化发送（与 desktop.ChatSend 同一语义）
 
+	// rooms 是群聊编排层（chatroom.Hub，与 GUI 共用同一份实现）。
+	// 本 Service 以 chatroom.Env 身份接入（见 room.go 的粘合点）。
+	rooms *chatroom.Hub
+
 	// 网盘。
 	drive      *driveState
 	driveTimer *time.Timer
@@ -388,7 +393,7 @@ type driveState struct {
 // transfer.CertificateFingerprint 会加载或生成落盘的自签证书，
 // 与传输、聊天共用同一张证书——对方看到的「身份码」在任何入口都一致。
 func New(cfg Config) *Service {
-	return &Service{
+	s := &Service{
 		cfg:      cfg,
 		hub:      newHub(),
 		peers:    make(map[string]PeerInfo),
@@ -401,6 +406,12 @@ func New(cfg Config) *Service {
 		ctx:    context.Background(),
 		cancel: func() {},
 	}
+	// 群聊编排层：本 Service 充当 chatroom.Env。钩子保持 ui 侧既有行为：
+	// 群消息落库后加房间未读并推 toast；invite 落了新联系人后刷新联系人。
+	s.rooms = chatroom.NewHub(s)
+	s.rooms.OnMessageIngested = s.onGroupIngested
+	s.rooms.OnContactsChanged = s.emitChatContacts
+	return s
 }
 
 // Start 拉起聊天监听、设备发现与本地 HTTP 界面，返回界面地址。
@@ -522,6 +533,8 @@ func (s *Service) upsertPeer(p discovery.Peer) {
 	s.mu.Unlock()
 	if !had || old != info {
 		s.hub.broadcast("peers", map[string]any{"peers": snapshot})
+		// 设备表变了：主机给「建群 / 加人时离线」的成员补发 invite。
+		s.retryPendingInvites()
 	}
 }
 
@@ -550,6 +563,8 @@ func (s *Service) syncPeers(list []discovery.Peer) {
 	s.mu.Unlock()
 	if changed {
 		s.hub.broadcast("peers", map[string]any{"peers": snapshot})
+		// 设备表变了：主机给「建群 / 加人时离线」的成员补发 invite。
+		s.retryPendingInvites()
 	}
 }
 
@@ -682,6 +697,12 @@ func (s *Service) routes(mux *http.ServeMux) {
 	mux.Handle("/api/chat/read", s.guard(http.HandlerFunc(s.handleChatRead)))
 	mux.Handle("/api/chat/typing", s.guard(http.HandlerFunc(s.handleChatTyping)))
 	mux.Handle("/api/chat/pull", s.guard(http.HandlerFunc(s.handleChatPull)))
+	// 群聊：列表 / 生命周期（建/邀/退/踢/转/公告）/ 历史 / 发送 / 补拉。
+	mux.Handle("/api/chat/rooms", s.guard(http.HandlerFunc(s.handleChatRooms)))
+	mux.Handle("/api/chat/room", s.guard(http.HandlerFunc(s.handleChatRoom)))
+	mux.Handle("/api/chat/room/history", s.guard(http.HandlerFunc(s.handleChatRoomHistory)))
+	mux.Handle("/api/chat/room/send", s.guard(http.HandlerFunc(s.handleChatRoomSend)))
+	mux.Handle("/api/chat/room/pull", s.guard(http.HandlerFunc(s.handleChatRoomPull)))
 	// 文件读取是 GET（图片/音频的内联展示与附件下载），不在 guard 之列；
 	// 它有自己的白名单闸（只放行聊天附件目录），见 handleChatFile。
 	mux.HandleFunc("/api/chat/file", s.handleChatFile)

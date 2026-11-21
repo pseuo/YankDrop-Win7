@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/yankdrop/client/internal/chat"
+	"github.com/yankdrop/client/internal/chatroom"
 )
 
 // newTestService 建一个重定向了配置目录的服务（含 mux）。
@@ -364,6 +365,203 @@ func TestChatLoopbackViaHTTP(t *testing.T) {
 	s.Stop()
 }
 
+/* ── 群聊回路 ── */
+
+// chatRoomSend 在群里发一条文本（multipart，对齐 handleChatRoomSend）。
+func chatRoomSend(t *testing.T, h http.Handler, room, text string) map[string]any {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("room", room)
+	_ = mw.WriteField("kind", "text")
+	_ = mw.WriteField("text", text)
+	_ = mw.Close()
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/room/send", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set(uiHeader, "1")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var out map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+		t.Fatalf("群聊发送响应解析失败（code=%d）：%s", rec.Code, rec.Body.String())
+	}
+	return out
+}
+
+// chatRooms 拉房间列表。
+func chatRooms(t *testing.T, h http.Handler) []chatroom.RoomDTO {
+	t.Helper()
+	rec := postJSON(t, h, "/api/chat/rooms", nil)
+	var res struct {
+		Rooms []chatroom.RoomDTO `json:"rooms"`
+	}
+	// 注意：必须解码进全新的结构体。encoding/json 解码数组时会复用
+	// 旧 slice 的元素，JSON 里缺省的字段（unread/gap=0 被 omitempty 省略）
+	// 会保留上一次解码留下的旧值——1 对 1 回路测试被这个坑骗过一次。
+	if err := json.NewDecoder(rec.Body).Decode(&res); err != nil {
+		t.Fatalf("rooms 响应解析失败：%s", rec.Body.String())
+	}
+	return res.Rooms
+}
+
+func TestChatRoomFlowViaHTTP(t *testing.T) {
+	s, h := newTestService(t)
+	offlineFP := strings.Repeat("cd", 32)
+	fakeHostFP := strings.Repeat("ab", 32)
+
+	/* ── 主机侧（HTTP 全链路）：建房 → 发消息 → 历史 / 列表 ── */
+	rec := postJSON(t, h, "/api/chat/room", map[string]any{
+		"action": "create", "name": "项目群", "members": []string{offlineFP},
+	})
+	if rec.Code != 200 {
+		t.Fatalf("建房失败：%s", rec.Body.String())
+	}
+	var created struct {
+		Room   chatroom.RoomDTO  `json:"room"`
+		Errors map[string]string `json:"errors"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	roomA := created.Room.ID
+	if roomA == "" || !created.Room.IsHost || len(created.Errors) != 1 {
+		t.Fatalf("建房结果不对：%+v（离线成员应进 errors）", created)
+	}
+
+	out := chatRoomSend(t, h, roomA, "主机开场白")
+	msg, _ := out["message"].(map[string]any)
+	if msg == nil || msg["state"] != "ok" {
+		t.Fatalf("群消息未定稿：%v", out)
+	}
+	if msg["seq"].(float64) != 1 {
+		t.Fatalf("主机消息应编到 Seq=1：%v", msg["seq"])
+	}
+
+	rooms := chatRooms(t, h)
+	found := false
+	for _, r := range rooms {
+		if r.ID == roomA {
+			found = true
+			if !r.IsHost || r.LastSeq != 1 {
+				t.Fatalf("房间列表数据不对：%+v", r)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("房间列表缺新建的房间")
+	}
+
+	// 历史 + 回应合入（与 1 对 1 同口径：reactions.json 在读取层合成）。
+	hist := postJSON(t, h, "/api/chat/room/history", map[string]any{"room": roomA})
+	var hres struct {
+		Room     chatroom.RoomDTO `json:"room"`
+		Messages []chat.Message   `json:"messages"`
+	}
+	if err := json.NewDecoder(hist.Body).Decode(&hres); err != nil {
+		t.Fatalf("群历史解码失败：%s", hist.Body.String())
+	}
+	if len(hres.Messages) != 1 || hres.Room.ID != roomA {
+		t.Fatalf("群历史不对：%+v", hres)
+	}
+	msgID := hres.Messages[0].ID
+	if rec := postJSON(t, h, "/api/chat/react", map[string]any{
+		"conv": roomA, "msgId": msgID, "emoji": "👍", "on": true,
+	}); rec.Code != 200 {
+		t.Fatalf("群内回应失败：%s", rec.Body.String())
+	}
+
+	// 撤回自己的群消息。
+	if rec := postJSON(t, h, "/api/chat/recall", map[string]any{"conv": roomA, "msgId": msgID}); rec.Code != 200 {
+		t.Fatalf("群内撤回失败：%s", rec.Body.String())
+	}
+
+	// 群公告。
+	if rec := postJSON(t, h, "/api/chat/room", map[string]any{
+		"action": "notice", "room": roomA, "text": "只许老板潜水",
+	}); rec.Code != 200 {
+		t.Fatalf("设公告失败：%s", rec.Body.String())
+	}
+
+	// 踢掉离线成员（通知失败静默，名册生效）。
+	if rec := postJSON(t, h, "/api/chat/room", map[string]any{
+		"action": "kick", "room": roomA, "fp": offlineFP,
+	}); rec.Code != 200 {
+		t.Fatalf("踢人失败：%s", rec.Body.String())
+	}
+
+	/* ── 成员侧（帧入口）：被拉群 → 收扇出 → gap → 离线主机 ── */
+	roomB := chat.NewMessageID()
+	roster := []chat.RoomMember{
+		{FP: fakeHostFP, Name: "群主"},
+		{FP: s.fp, Name: "测试机"},
+	}
+	invite := chat.Frame{Type: "invite", Room: roomB, RName: "二期测试群", Members: roster}
+	if _, err := s.onChatFrame(fakeHostFP, "群主", invite, nil, nil); err != nil {
+		t.Fatalf("入群失败：%v", err)
+	}
+	fanout := chat.Frame{Type: "gmsg", Room: roomB, Seq: 5, ID: chat.NewMessageID(),
+		Kind: chat.KindText, Text: "你错过的消息", Actor: "群主", ActorFP: fakeHostFP}
+	if _, err := s.onChatFrame(fakeHostFP, "群主", fanout, nil, nil); err != nil {
+		t.Fatalf("收扇出失败：%v", err)
+	}
+
+	rooms2 := chatRooms(t, h)
+	for _, r := range rooms2 {
+		if r.ID == roomB {
+			if r.Unread < 1 {
+				t.Errorf("群消息未读没有累计：%+v", r)
+			}
+			if r.HostOnline {
+				t.Errorf("假主机不在线却显示在线：%+v", r)
+			}
+		}
+	}
+
+	// 成员发消息：主机不在线 → 返回 failed 消息（HTTP 仍 200，气泡标红）。
+	out2 := chatRoomSend(t, h, roomB, "呼叫群主")
+	m2, _ := out2["message"].(map[string]any)
+	if m2 == nil || m2["state"] != "failed" {
+		t.Fatalf("主机离线应返回 failed 消息：%v", out2)
+	}
+
+	// gap：主机名册推进到 8（本机只到 5）→ Gap=3。
+	chat.SetRoomSeq(roomB, 8)
+	rooms3 := chatRooms(t, h)
+	for _, r := range rooms3 {
+		if r.ID == roomB && r.Gap != 3 {
+			t.Fatalf("Gap 应为 3：%+v", r)
+		}
+	}
+
+	// 补拉：主机不在线 → 明确报错（按钮可重试）。
+	if rec := postJSON(t, h, "/api/chat/room/pull", map[string]any{"room": roomB}); rec.Code == 200 {
+		t.Fatal("主机离线补拉应报错")
+	}
+
+	// 群已读：只清本机角标（无全员回执语义）。
+	if rec := postJSON(t, h, "/api/chat/read", map[string]any{"conv": roomB, "ids": []string{"whatever"}}); rec.Code != 200 {
+		t.Fatalf("群已读失败：%s", rec.Body.String())
+	}
+	rooms4 := chatRooms(t, h)
+	for _, r := range rooms4 {
+		if r.ID == roomB && r.Unread != 0 {
+			t.Fatalf("群已读后未读应清零：%+v", r.Unread)
+		}
+	}
+
+	// 退出群 B（成员视角：给主机发 gleave，主机不在线静默）。
+	if rec := postJSON(t, h, "/api/chat/room", map[string]any{"action": "leave", "room": roomB}); rec.Code != 200 {
+		t.Fatalf("退群失败：%s", rec.Body.String())
+	}
+	for _, r := range chatRooms(t, h) {
+		if r.ID == roomB {
+			t.Fatal("退群后房间应从列表消失")
+		}
+	}
+
+	s.Stop()
+}
+
 /* ── 页面资源 ── */
 
 func TestPageServed(t *testing.T) {
@@ -374,7 +572,7 @@ func TestPageServed(t *testing.T) {
 		t.Fatalf("页面应 200，得到 %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, marker := range []string{"tab-chat", "tab-drive", "/api/events", "X-Yankdrop-UI"} {
+	for _, marker := range []string{"tab-chat", "tab-drive", "/api/events", "X-Yankdrop-UI", "/api/chat/rooms", "btn-new-room"} {
 		if !strings.Contains(body, marker) {
 			t.Errorf("页面缺少关键标记 %q", marker)
 		}

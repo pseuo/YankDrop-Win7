@@ -8,7 +8,7 @@ import { Create as $Create } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import * as chat$0 from "../chat/models.js";
+import * as chatroom$0 from "../chatroom/models.js";
 
 /**
  * AppInfoDTO 给前端提供版本与指纹，避免前端硬编码 "0.4.0 · 协议 1"。
@@ -1669,53 +1669,62 @@ export class ProbeDTO {
 }
 
 /**
- * ReactEventDTO 是一条消息回应列表变化的载荷（EventChatReact）。
+ * QuietHoursDTO 是「定时勿扰」的每日时段。
+ * 
+ * Start/End 都是 "HH:MM"（24 小时制本地时间）。End 早于 Start 视为跨零点
+ * （22:30–07:00），Start 等于 End 视为全天——没有第三种模糊解释。
  */
-export class ReactEventDTO {
+export class QuietHoursDTO {
     /**
-     * Creates a new ReactEventDTO instance.
-     * @param {Partial<ReactEventDTO>} [$$source = {}] - The source object to create the ReactEventDTO.
+     * Creates a new QuietHoursDTO instance.
+     * @param {Partial<QuietHoursDTO>} [$$source = {}] - The source object to create the QuietHoursDTO.
      */
     constructor($$source = {}) {
-        if (!("conv" in $$source)) {
+        if (!("enabled" in $$source)) {
             /**
              * @member
-             * @type {string}
+             * @type {boolean}
              */
-            this["conv"] = "";
+            this["enabled"] = false;
         }
-        if (!("msgId" in $$source)) {
+        if (/** @type {any} */(false)) {
             /**
              * @member
-             * @type {string}
+             * @type {string | undefined}
              */
-            this["msgId"] = "";
+            this["start"] = undefined;
         }
-        if (!("reactions" in $$source)) {
+        if (/** @type {any} */(false)) {
             /**
              * @member
-             * @type {chat$0.Reaction[]}
+             * @type {string | undefined}
              */
-            this["reactions"] = [];
+            this["end"] = undefined;
         }
 
         Object.assign(this, $$source);
     }
 
     /**
-     * Creates a new ReactEventDTO instance from a string or object.
+     * Creates a new QuietHoursDTO instance from a string or object.
      * @param {any} [$$source = {}]
-     * @returns {ReactEventDTO}
+     * @returns {QuietHoursDTO}
      */
     static createFrom($$source = {}) {
-        const $$createField2_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
-        if ("reactions" in $$parsedSource) {
-            $$parsedSource["reactions"] = $$createField2_0($$parsedSource["reactions"]);
-        }
-        return new ReactEventDTO(/** @type {Partial<ReactEventDTO>} */($$parsedSource));
+        return new QuietHoursDTO(/** @type {Partial<QuietHoursDTO>} */($$parsedSource));
     }
 }
+
+/**
+ * ReactEventDTO 是一条消息回应列表变化的载荷（EventChatReact）。
+ */
+export const ReactEventDTO = chatroom$0.ReactEventDTO;
+
+/**
+ * ReactEventDTO 是一条消息回应列表变化的载荷（EventChatReact）。
+ * @typedef {chatroom$0.ReactEventDTO} ReactEventDTO
+ */
 
 /**
  * ReceiveStateDTO 是接收端状态快照，通过 "receive:state" 事件推送。
@@ -1793,6 +1802,15 @@ export class ReceiveStateDTO {
              */
             this["mode"] = undefined;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * QuietActive 为 true 表示「定时勿扰」时段此刻正在生效。它与 Mode 独立：
+             * 定时勿扰叠加在「在线」之上，行为与手动勿扰一致（自动拒收、零打扰）。
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["quietActive"] = undefined;
+        }
 
         Object.assign(this, $$source);
     }
@@ -1809,282 +1827,34 @@ export class ReceiveStateDTO {
 }
 
 /**
- * RoomDTO 是房间列表 / 会话头的数据。
+ * DTO 类型别名：定义在 chatroom（两端共用形状），desktop 保持旧名字。
  */
-export class RoomDTO {
-    /**
-     * Creates a new RoomDTO instance.
-     * @param {Partial<RoomDTO>} [$$source = {}] - The source object to create the RoomDTO.
-     */
-    constructor($$source = {}) {
-        if (!("id" in $$source)) {
-            /**
-             * @member
-             * @type {string}
-             */
-            this["id"] = "";
-        }
-        if (!("name" in $$source)) {
-            /**
-             * @member
-             * @type {string}
-             */
-            this["name"] = "";
-        }
-        if (!("hostFp" in $$source)) {
-            /**
-             * @member
-             * @type {string}
-             */
-            this["hostFp"] = "";
-        }
-        if (!("isHost" in $$source)) {
-            /**
-             * @member
-             * @type {boolean}
-             */
-            this["isHost"] = false;
-        }
-        if (!("members" in $$source)) {
-            /**
-             * @member
-             * @type {RoomMemberDTO[]}
-             */
-            this["members"] = [];
-        }
-        if (!("createdAt" in $$source)) {
-            /**
-             * @member
-             * @type {number}
-             */
-            this["createdAt"] = 0;
-        }
-        if (/** @type {any} */(false)) {
-            /**
-             * @member
-             * @type {number | undefined}
-             */
-            this["lastMsgAt"] = undefined;
-        }
-        if (!("lastSeq" in $$source)) {
-            /**
-             * LastSeq：主机侧 = 已分配的最大序号；成员侧 = 最近收到的序号。
-             * @member
-             * @type {number}
-             */
-            this["lastSeq"] = 0;
-        }
-        if (!("maxSeq" in $$source)) {
-            /**
-             * MaxSeq 是本机历史里的最大 Seq；Gap = LastSeq - MaxSeq，
-             * >0 表示断线期间错过了消息（前端显示「补拉缺失消息」按钮）。
-             * @member
-             * @type {number}
-             */
-            this["maxSeq"] = 0;
-        }
-        if (!("gap" in $$source)) {
-            /**
-             * @member
-             * @type {number}
-             */
-            this["gap"] = 0;
-        }
-        if (!("pinned" in $$source)) {
-            /**
-             * Pinned 是本机是否置顶了这个会话（纯本地偏好，列表排序用）。
-             * @member
-             * @type {boolean}
-             */
-            this["pinned"] = false;
-        }
-        if (!("hostOnline" in $$source)) {
-            /**
-             * HostOnline 是成员侧视角：主机在不在线（决定能不能发消息 / 补拉）。
-             * @member
-             * @type {boolean}
-             */
-            this["hostOnline"] = false;
-        }
-        if (/** @type {any} */(false)) {
-            /**
-             * @member
-             * @type {string | undefined}
-             */
-            this["hostAddr"] = undefined;
-        }
-
-        Object.assign(this, $$source);
-    }
-
-    /**
-     * Creates a new RoomDTO instance from a string or object.
-     * @param {any} [$$source = {}]
-     * @returns {RoomDTO}
-     */
-    static createFrom($$source = {}) {
-        const $$createField4_0 = $$createType10;
-        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
-        if ("members" in $$parsedSource) {
-            $$parsedSource["members"] = $$createField4_0($$parsedSource["members"]);
-        }
-        return new RoomDTO(/** @type {Partial<RoomDTO>} */($$parsedSource));
-    }
-}
+export const RoomDTO = chatroom$0.RoomDTO;
 
 /**
- * RoomInviteResult 是建房 / 加人的结果：逐成员的投递结论。
+ * DTO 类型别名：定义在 chatroom（两端共用形状），desktop 保持旧名字。
+ * @typedef {chatroom$0.RoomDTO} RoomDTO
  */
-export class RoomInviteResult {
-    /**
-     * Creates a new RoomInviteResult instance.
-     * @param {Partial<RoomInviteResult>} [$$source = {}] - The source object to create the RoomInviteResult.
-     */
-    constructor($$source = {}) {
-        if (!("room" in $$source)) {
-            /**
-             * @member
-             * @type {RoomDTO}
-             */
-            this["room"] = (new RoomDTO());
-        }
-        if (/** @type {any} */(false)) {
-            /**
-             * 成员名 → 失败原因（空 = 全部成功）
-             * @member
-             * @type {{ [_ in string]?: string } | undefined}
-             */
-            this["errors"] = undefined;
-        }
-
-        Object.assign(this, $$source);
-    }
-
-    /**
-     * Creates a new RoomInviteResult instance from a string or object.
-     * @param {any} [$$source = {}]
-     * @returns {RoomInviteResult}
-     */
-    static createFrom($$source = {}) {
-        const $$createField0_0 = $$createType11;
-        const $$createField1_0 = $$createType12;
-        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
-        if ("room" in $$parsedSource) {
-            $$parsedSource["room"] = $$createField0_0($$parsedSource["room"]);
-        }
-        if ("errors" in $$parsedSource) {
-            $$parsedSource["errors"] = $$createField1_0($$parsedSource["errors"]);
-        }
-        return new RoomInviteResult(/** @type {Partial<RoomInviteResult>} */($$parsedSource));
-    }
-}
 
 /**
- * RoomMemberDTO 是群成员的一行展示数据（在线状态已回填）。
+ * DTO 类型别名：定义在 chatroom（两端共用形状），desktop 保持旧名字。
  */
-export class RoomMemberDTO {
-    /**
-     * Creates a new RoomMemberDTO instance.
-     * @param {Partial<RoomMemberDTO>} [$$source = {}] - The source object to create the RoomMemberDTO.
-     */
-    constructor($$source = {}) {
-        if (!("fp" in $$source)) {
-            /**
-             * @member
-             * @type {string}
-             */
-            this["fp"] = "";
-        }
-        if (!("name" in $$source)) {
-            /**
-             * @member
-             * @type {string}
-             */
-            this["name"] = "";
-        }
-        if (!("online" in $$source)) {
-            /**
-             * @member
-             * @type {boolean}
-             */
-            this["online"] = false;
-        }
-        if (!("self" in $$source)) {
-            /**
-             * 是本机
-             * @member
-             * @type {boolean}
-             */
-            this["self"] = false;
-        }
-        if (!("host" in $$source)) {
-            /**
-             * 是主机
-             * @member
-             * @type {boolean}
-             */
-            this["host"] = false;
-        }
-
-        Object.assign(this, $$source);
-    }
-
-    /**
-     * Creates a new RoomMemberDTO instance from a string or object.
-     * @param {any} [$$source = {}]
-     * @returns {RoomMemberDTO}
-     */
-    static createFrom($$source = {}) {
-        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
-        return new RoomMemberDTO(/** @type {Partial<RoomMemberDTO>} */($$parsedSource));
-    }
-}
+export const RoomInviteResult = chatroom$0.RoomInviteResult;
 
 /**
- * RoomThreadDTO 是 ChatRoomHistory 的返回：房间元数据 + 消息。
+ * DTO 类型别名：定义在 chatroom（两端共用形状），desktop 保持旧名字。
+ * @typedef {chatroom$0.RoomInviteResult} RoomInviteResult
  */
-export class RoomThreadDTO {
-    /**
-     * Creates a new RoomThreadDTO instance.
-     * @param {Partial<RoomThreadDTO>} [$$source = {}] - The source object to create the RoomThreadDTO.
-     */
-    constructor($$source = {}) {
-        if (!("room" in $$source)) {
-            /**
-             * @member
-             * @type {RoomDTO}
-             */
-            this["room"] = (new RoomDTO());
-        }
-        if (!("messages" in $$source)) {
-            /**
-             * @member
-             * @type {chat$0.Message[]}
-             */
-            this["messages"] = [];
-        }
 
-        Object.assign(this, $$source);
-    }
+/**
+ * DTO 类型别名：定义在 chatroom（两端共用形状），desktop 保持旧名字。
+ */
+export const RoomThreadDTO = chatroom$0.RoomThreadDTO;
 
-    /**
-     * Creates a new RoomThreadDTO instance from a string or object.
-     * @param {any} [$$source = {}]
-     * @returns {RoomThreadDTO}
-     */
-    static createFrom($$source = {}) {
-        const $$createField0_0 = $$createType11;
-        const $$createField1_0 = $$createType14;
-        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
-        if ("room" in $$parsedSource) {
-            $$parsedSource["room"] = $$createField0_0($$parsedSource["room"]);
-        }
-        if ("messages" in $$parsedSource) {
-            $$parsedSource["messages"] = $$createField1_0($$parsedSource["messages"]);
-        }
-        return new RoomThreadDTO(/** @type {Partial<RoomThreadDTO>} */($$parsedSource));
-    }
-}
+/**
+ * DTO 类型别名：定义在 chatroom（两端共用形状），desktop 保持旧名字。
+ * @typedef {chatroom$0.RoomThreadDTO} RoomThreadDTO
+ */
 
 /**
  * ScheduledSendDTO 是一条定时发送任务。
@@ -2176,8 +1946,8 @@ export class ScheduledSendDTO {
      */
     static createFrom($$source = {}) {
         const $$createField2_0 = $$createType4;
-        const $$createField3_0 = $$createType12;
-        const $$createField4_0 = $$createType16;
+        const $$createField3_0 = $$createType7;
+        const $$createField4_0 = $$createType9;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("addrs" in $$parsedSource) {
             $$parsedSource["addrs"] = $$createField2_0($$parsedSource["addrs"]);
@@ -2686,6 +2456,21 @@ export class SettingsDTO {
              */
             this["autoRules"] = undefined;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
+             * 	 * QuietHours 是「定时勿扰」的每日时段。
+             * 	 *
+             * 	 * 手动勿扰是「接下来一段时间谁都别发我」的临时意图，每天都得手动开一次、
+             * 	 * 开完还要记得关。每天的例会、午休、睡前是固定节奏，不该由人来记：
+             * 	 * 时间到了自动进入勿扰（与手动勿扰完全同一语义：自动拒收、本机零打扰），
+             * 	 * 出了时段自动恢复。只影响「在线」态——勿扰/隐身本来就是更强的承诺，
+             * 	 * 定时不去稀释它们。默认关闭：静默拒收是会丢文件的行为，必须显式 opt-in。
+             * @member
+             * @type {QuietHoursDTO | undefined}
+             */
+            this["quietHours"] = undefined;
+        }
 
         Object.assign(this, $$source);
     }
@@ -2696,10 +2481,14 @@ export class SettingsDTO {
      * @returns {SettingsDTO}
      */
     static createFrom($$source = {}) {
-        const $$createField46_0 = $$createType17;
+        const $$createField46_0 = $$createType10;
+        const $$createField47_0 = $$createType11;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("autoRules" in $$parsedSource) {
             $$parsedSource["autoRules"] = $$createField46_0($$parsedSource["autoRules"]);
+        }
+        if ("quietHours" in $$parsedSource) {
+            $$parsedSource["quietHours"] = $$createField47_0($$parsedSource["quietHours"]);
         }
         return new SettingsDTO(/** @type {Partial<SettingsDTO>} */($$parsedSource));
     }
@@ -2856,12 +2645,115 @@ export class StatsDTO {
      * @returns {StatsDTO}
      */
     static createFrom($$source = {}) {
-        const $$createField8_0 = $$createType18;
+        const $$createField8_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("perDay" in $$parsedSource) {
             $$parsedSource["perDay"] = $$createField8_0($$parsedSource["perDay"]);
         }
         return new StatsDTO(/** @type {Partial<StatsDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * SyncRuleDTO 是一条「这个目录 → 那台设备」的同步规则。
+ */
+export class SyncRuleDTO {
+    /**
+     * Creates a new SyncRuleDTO instance.
+     * @param {Partial<SyncRuleDTO>} [$$source = {}] - The source object to create the SyncRuleDTO.
+     */
+    constructor($$source = {}) {
+        if (!("id" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["id"] = "";
+        }
+        if (!("folder" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["folder"] = "";
+        }
+        if (!("addr" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["addr"] = "";
+        }
+        if (!("fingerprint" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["fingerprint"] = "";
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * PeerName 是创建规则时的对端自称名，仅供展示（设备可能改名）。
+             * @member
+             * @type {string | undefined}
+             */
+            this["peerName"] = undefined;
+        }
+        if (!("intervalMin" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["intervalMin"] = 0;
+        }
+        if (!("enabled" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["enabled"] = false;
+        }
+        if (!("createdAt" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["createdAt"] = 0;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["lastRunAt"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["lastOK"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * LastMessage 是最近一次运行的结论（人话），前端原样展示。
+             * @member
+             * @type {string | undefined}
+             */
+            this["lastMessage"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SyncRuleDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {SyncRuleDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new SyncRuleDTO(/** @type {Partial<SyncRuleDTO>} */($$parsedSource));
     }
 }
 
@@ -3034,15 +2926,9 @@ const $$createType3 = $Create.Array($$createType2);
 const $$createType4 = $Create.Array($Create.Any);
 const $$createType5 = FileDigestDTO.createFrom;
 const $$createType6 = $Create.Array($$createType5);
-const $$createType7 = chat$0.Reaction.createFrom;
-const $$createType8 = $Create.Array($$createType7);
-const $$createType9 = RoomMemberDTO.createFrom;
-const $$createType10 = $Create.Array($$createType9);
-const $$createType11 = RoomDTO.createFrom;
-const $$createType12 = $Create.Map($Create.Any, $Create.Any);
-const $$createType13 = chat$0.Message.createFrom;
-const $$createType14 = $Create.Array($$createType13);
-const $$createType15 = FileDTO.createFrom;
-const $$createType16 = $Create.Array($$createType15);
-const $$createType17 = AutoRulesDTO.createFrom;
-const $$createType18 = $Create.Array($Create.Any);
+const $$createType7 = $Create.Map($Create.Any, $Create.Any);
+const $$createType8 = FileDTO.createFrom;
+const $$createType9 = $Create.Array($$createType8);
+const $$createType10 = AutoRulesDTO.createFrom;
+const $$createType11 = QuietHoursDTO.createFrom;
+const $$createType12 = $Create.Array($Create.Any);
