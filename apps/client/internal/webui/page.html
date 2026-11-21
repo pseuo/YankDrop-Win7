@@ -186,10 +186,10 @@ td.wrap{white-space:normal;word-break:break-all}
 </header>
 
 <nav>
-  <button data-tab="transfer" class="on">传输</button>
-  <button data-tab="chat">聊天<span class="badge hidden" id="nav-chat-badge"></span></button>
-  <button data-tab="drive">网盘</button>
-  <button data-tab="settings">设置</button>
+  <button data-tab="transfer" class="on" data-i18n="ui.nav.transfer">传输</button>
+  <button data-tab="chat"><span data-i18n="ui.nav.chat">聊天</span><span class="badge hidden" id="nav-chat-badge"></span></button>
+  <button data-tab="drive" data-i18n="ui.nav.drive">网盘</button>
+  <button data-tab="settings" data-i18n="ui.nav.settings">设置</button>
 </nav>
 
 <main>
@@ -197,9 +197,9 @@ td.wrap{white-space:normal;word-break:break-all}
 <!-- ═══════════ 传输 ═══════════ -->
 <section id="tab-transfer">
   <div class="card">
-    <h3>接收</h3>
+    <h3 data-i18n="ui.recv.title">接收</h3>
     <div class="row">
-      <div class="switch" id="recv-toggle" role="button" title="开 / 关接收"></div>
+      <div class="switch" id="recv-toggle" role="button" data-i18n-title="ui.recv.toggle"></div>
       <div>
         <div id="recv-line" class="muted small"></div>
         <div id="recv-dest" class="muted small"></div>
@@ -210,32 +210,32 @@ td.wrap{white-space:normal;word-break:break-all}
   </div>
 
   <div class="card">
-    <h3>局域网设备</h3>
+    <h3 data-i18n="ui.devices.title">局域网设备</h3>
     <div id="devices"></div>
-    <div id="no-devices" class="muted small" style="margin-top:8px">还没发现其他设备——对方也需要开着拽一下（同一片局域网）。</div>
+    <div id="no-devices" class="muted small" style="margin-top:8px" data-i18n="ui.devices.empty">还没发现其他设备——对方也需要开着拽一下（同一片局域网）。</div>
     <div class="row" style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
-      <span class="muted small">手动直连：</span>
-      <input id="manual-addr" placeholder="IP:端口" style="width:170px">
-      <input id="manual-fp" placeholder="身份码（可选，防冒充）" style="width:230px" class="mono">
-      <button class="btn ghost" id="manual-send-file">发文件</button>
-      <button class="btn ghost" id="manual-send-text">发文本</button>
+      <span class="muted small" data-i18n="ui.devices.manual">手动直连：</span>
+      <input id="manual-addr" placeholder="IP:端口" data-i18n-ph="ui.devices.addrPh" style="width:170px">
+      <input id="manual-fp" placeholder="身份码（可选，防冒充）" data-i18n-ph="ui.devices.fpPh" style="width:230px" class="mono">
+      <button class="btn ghost" id="manual-send-file" data-i18n="ui.devices.sendFile">发文件</button>
+      <button class="btn ghost" id="manual-send-text" data-i18n="ui.devices.sendText">发文本</button>
     </div>
   </div>
 
   <div class="card">
-    <h3>传输任务</h3>
+    <h3 data-i18n="ui.tasks.title">传输任务</h3>
     <div id="tasks"></div>
-    <div id="no-tasks" class="muted small">还没有传输。</div>
+    <div id="no-tasks" class="muted small" data-i18n="ui.tasks.empty">还没有传输。</div>
   </div>
 
   <div class="card" id="texts-card">
-    <h3>收到的文本</h3>
-    <div id="texts"><div class="muted small">还没有收到文本。对方发来的文字会出现在这里，并自动进剪贴板。</div></div>
+    <h3 data-i18n="ui.texts.title">收到的文本</h3>
+    <div id="texts"><div class="muted small" data-i18n="ui.texts.empty">还没有收到文本。对方发来的文字会出现在这里，并自动进剪贴板。</div></div>
   </div>
 
   <div class="card">
-    <h3>记录</h3>
-    <table id="history"><thead><tr><th>时间</th><th>方向</th><th>内容</th><th>对方</th><th>大小</th><th>结果</th></tr></thead><tbody></tbody></table>
+    <h3 data-i18n="ui.history.title">记录</h3>
+    <table id="history"><thead><tr><th data-i18n="ui.history.time">时间</th><th data-i18n="ui.history.dir">方向</th><th data-i18n="ui.history.content">内容</th><th data-i18n="ui.history.peer">对方</th><th data-i18n="ui.history.size">大小</th><th data-i18n="ui.history.result">结果</th></tr></thead><tbody></tbody></table>
   </div>
 </section>
 
@@ -246,18 +246,18 @@ td.wrap{white-space:normal;word-break:break-all}
       <div class="head">
         <div class="row">
           <select id="chat-add-src" class="grow small"></select>
-          <button class="btn ghost small" id="chat-add-btn">加好友</button>
+          <button class="btn ghost small" id="chat-add-btn" data-i18n="ui.chat.add">加好友</button>
         </div>
         <div class="row" style="margin-top:6px">
-          <button class="btn ghost small grow" id="btn-new-room">👥 发起群聊</button>
+          <button class="btn ghost small grow" id="btn-new-room" data-i18n="ui.chat.newRoom">👥 发起群聊</button>
         </div>
       </div>
-      <div id="contacts"><div class="muted small" style="padding:10px">还没有会话。对方给你发第一条消息时会自动加上（首次信任）；也可以「发起群聊」。</div></div>
+      <div id="contacts"><div class="muted small" style="padding:10px" data-i18n="ui.chat.emptyConv">还没有会话。对方给你发第一条消息时会自动加上（首次信任）；也可以「发起群聊」。</div></div>
     </div>
     <div id="conv">
       <div id="conv-empty" class="muted" style="margin:auto;text-align:center">
-        左边选一个联系人或群聊开始。<br>
-        <span class="small">聊天只走局域网直连，消息与附件只落在本机；群聊与 GUI 版完全互通。</span>
+        <span data-i18n="ui.chat.emptyMain">左边选一个联系人或群聊开始。</span><br>
+        <span class="small" data-i18n="ui.chat.emptyMainSub">聊天只走局域网直连，消息与附件只落在本机；群聊与 GUI 版完全互通。</span>
       </div>
       <div id="conv-active" class="hidden" style="display:flex;flex-direction:column;height:100%">
         <div id="conv-head">
@@ -265,10 +265,10 @@ td.wrap{white-space:normal;word-break:break-all}
           <span class="tag mono small" id="conv-fp"></span>
           <span class="muted small" id="conv-online"></span>
           <div class="grow"></div>
-          <button class="btn ghost small hidden" id="conv-members">成员</button>
-          <button class="btn ghost small" id="conv-rename">备注</button>
-          <button class="btn danger small hidden" id="conv-leave">退群</button>
-          <button class="btn danger small" id="conv-remove">删除</button>
+          <button class="btn ghost small hidden" id="conv-members" data-i18n="ui.chat.members">成员</button>
+          <button class="btn ghost small" id="conv-rename" data-i18n="ui.chat.rename">备注</button>
+          <button class="btn danger small hidden" id="conv-leave" data-i18n="ui.chat.leave">退群</button>
+          <button class="btn danger small" id="conv-remove" data-i18n="ui.chat.remove">删除</button>
         </div>
         <div id="conv-notice" class="convbar hidden"></div>
         <div id="conv-gap" class="convbar hidden">
@@ -281,11 +281,11 @@ td.wrap{white-space:normal;word-break:break-all}
         <div id="composer">
           <div id="replybox"><span id="reply-preview"></span><button id="reply-cancel">✕</button></div>
           <div id="inputrow">
-            <button class="tool" id="pick-file" title="发文件">📎</button>
-            <button class="tool" id="pick-image" title="发图片">🖼️</button>
-            <button class="tool" id="pick-voice" title="按住录音，点击开始/停止">🎤</button>
-            <textarea id="chat-input" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
-            <button class="btn" id="chat-send">发送</button>
+            <button class="tool" id="pick-file" data-i18n-title="ui.chat.sendFile" title="发文件">📎</button>
+            <button class="tool" id="pick-image" data-i18n-title="ui.chat.sendImage" title="发图片">🖼️</button>
+            <button class="tool" id="pick-voice" data-i18n-title="ui.chat.sendVoice" title="按住录音，点击开始/停止">🎤</button>
+            <textarea id="chat-input" placeholder="输入消息，Enter 发送，Shift+Enter 换行" data-i18n-ph="ui.chat.inputPh"></textarea>
+            <button class="btn" id="chat-send" data-i18n="ui.common.send">发送</button>
           </div>
           <input type="file" id="file-input" class="hidden">
           <input type="file" id="image-input" accept="image/*" class="hidden">
@@ -298,17 +298,17 @@ td.wrap{white-space:normal;word-break:break-all}
 <!-- ═══════════ 网盘 ═══════════ -->
 <section id="tab-drive" class="hidden">
   <div class="card">
-    <h3>共享设置</h3>
+    <h3 data-i18n="ui.drive.title">共享设置</h3>
     <div class="row">
-      <span class="muted small">共享文件夹：</span>
-      <input id="drive-dir" class="grow mono" placeholder="例如 D:\Share">
-      <button class="btn ghost" id="drive-dir-save">保存目录</button>
+      <span class="muted small" data-i18n="ui.drive.dir">共享文件夹：</span>
+      <input id="drive-dir" class="grow mono" placeholder="例如 D:\Share" data-i18n-ph="ui.drive.dirPh">
+      <button class="btn ghost" id="drive-dir-save" data-i18n="ui.drive.dirSave">保存目录</button>
     </div>
     <div class="row" style="margin-top:8px">
-      <span class="muted small">上传口令：</span>
-      <input id="drive-pass" type="password" placeholder="留空 = 只读（对方不能上传）" style="width:260px">
-      <button class="btn ghost" id="drive-pass-save">保存口令</button>
-      <span class="muted small">口令只存本机，对方页面里逐请求携带。</span>
+      <span class="muted small" data-i18n="ui.drive.pass">上传口令：</span>
+      <input id="drive-pass" type="password" placeholder="留空 = 只读（对方不能上传）" data-i18n-ph="ui.drive.passPh" style="width:260px">
+      <button class="btn ghost" id="drive-pass-save" data-i18n="ui.drive.passSave">保存口令</button>
+      <span class="muted small" data-i18n="ui.drive.passNote">口令只存本机，对方页面里逐请求携带。</span>
     </div>
   </div>
 
@@ -317,16 +317,16 @@ td.wrap{white-space:normal;word-break:break-all}
       <div class="switch" id="drive-toggle" role="button"></div>
       <b id="drive-state"></b>
       <div class="grow"></div>
-      <button class="btn ghost hidden" id="drive-rotate">换个二维码</button>
-      <a class="btn hidden" id="drive-open" target="_blank">打开网盘页</a>
+      <button class="btn ghost hidden" id="drive-rotate" data-i18n="ui.drive.rotate">换个二维码</button>
+      <a class="btn hidden" id="drive-open" target="_blank" data-i18n="ui.drive.open">打开网盘页</a>
     </div>
     <div id="drive-on-panel" class="hidden">
       <div class="row" style="margin-top:12px">
         <div id="drive-qr"><div class="qr-empty muted small">未开启</div></div>
         <div>
-          <div class="muted small">手机 / 其他设备扫码访问（同一片局域网）：</div>
+          <div class="muted small" data-i18n="ui.drive.scan">手机 / 其他设备扫码访问（同一片局域网）：</div>
           <div class="mono small" id="drive-url" style="margin:6px 0;word-break:break-all"></div>
-          <button class="btn ghost small" id="drive-copy">复制链接</button>
+          <button class="btn ghost small" id="drive-copy" data-i18n="ui.drive.copy">复制链接</button>
           <div class="muted small" id="drive-exp" style="margin-top:8px"></div>
           <div class="muted small" style="margin-top:6px">只认同网来源；令牌 7 天有效，可随时「换个二维码」作废旧码。</div>
         </div>
@@ -338,24 +338,25 @@ td.wrap{white-space:normal;word-break:break-all}
 <!-- ═══════════ 设置 ═══════════ -->
 <section id="tab-settings" class="hidden">
   <div class="card">
-    <h3>本机</h3>
-    <div class="row"><span class="muted small">设备名：</span><input id="set-name" style="width:220px"></div>
-    <div class="row" style="margin-top:8px"><span class="muted small">接收目录：</span><input id="set-dest" class="grow mono"></div>
-    <div class="row" style="margin-top:8px"><span class="muted small">固定接收端口：</span><input id="set-port" type="number" min="0" max="65535" style="width:120px"><span class="muted small">0 = 自动分配</span></div>
-    <div class="row" style="margin-top:12px"><button class="btn" id="set-save">保存设置</button></div>
+    <h3 data-i18n="ui.settings.device">本机</h3>
+    <div class="row"><span class="muted small" data-i18n="ui.settings.deviceName">设备名：</span><input id="set-name" style="width:220px"></div>
+    <div class="row" style="margin-top:8px"><span class="muted small" data-i18n="ui.settings.dest">接收目录：</span><input id="set-dest" class="grow mono"></div>
+    <div class="row" style="margin-top:8px"><span class="muted small" data-i18n="ui.settings.portLabel">固定接收端口：</span><input id="set-port" type="number" min="0" max="65535" style="width:120px"><span class="muted small" data-i18n="ui.settings.portAuto">0 = 自动分配</span></div>
+    <div class="row" style="margin-top:8px"><span class="muted small" data-i18n="ui.settings.langLabel">界面语言：</span><select id="set-lang"><option value="zh">中文</option><option value="en">English</option></select></div>
+    <div class="row" style="margin-top:12px"><button class="btn" id="set-save" data-i18n="ui.settings.save">保存设置</button></div>
   </div>
   <div class="card">
-    <h3>身份</h3>
-    <div class="row"><span class="muted small">身份码（sha256 指纹，发送时用于校验防冒充）：</span></div>
-    <div class="row" style="margin-top:6px"><span class="mono small" id="set-fp" class="mono"></span><button class="btn ghost small" id="set-fp-copy">复制</button></div>
+    <h3 data-i18n="ui.settings.identity">身份</h3>
+    <div class="row"><span class="muted small" data-i18n="ui.settings.fpLabel">身份码（sha256 指纹，发送时用于校验防冒充）：</span></div>
+    <div class="row" style="margin-top:6px"><span class="mono small" id="set-fp" class="mono"></span><button class="btn ghost small" id="set-fp-copy" data-i18n="ui.common.copy">复制</button></div>
   </div>
   <div class="card">
-    <h3>说明</h3>
+    <h3 data-i18n="ui.settings.about">说明</h3>
     <div class="muted small">
-      · 首次运行 Windows 防火墙会弹「允许访问网络」，必须允许，否则收不到设备广播。<br>
-      · 本页面只绑定本机（127.0.0.1），局域网里其他设备看不到这个管理页面。<br>
-      · 聊天与文件全部走局域网直连，不经过任何服务器；聊天记录与附件落在用户目录的 yankdrop 配置目录里。<br>
-      · 群聊与 GUI 版互通：同网设备可以建群、互发消息；「正在输入」与已读回执同样覆盖群聊（群已读按人计，显示「已读 x/y」）。
+      · <span data-i18n="ui.settings.about1">首次运行 Windows 防火墙会弹「允许访问网络」，必须允许，否则收不到设备广播。</span><br>
+      · <span data-i18n="ui.settings.about2">本页面只绑定本机（127.0.0.1），局域网里其他设备看不到这个管理页面。</span><br>
+      · <span data-i18n="ui.settings.about3">聊天与文件全部走局域网直连，不经过任何服务器；聊天记录与附件落在用户目录的 yankdrop 配置目录里。</span><br>
+      · <span data-i18n="ui.settings.about4">群聊与 GUI 版互通：同网设备可以建群、互发消息；「正在输入」与已读回执同样覆盖群聊（群已读按人计，显示「已读 x/y」）。</span>
     </div>
   </div>
 </section>
@@ -367,6 +368,233 @@ td.wrap{white-space:normal;word-break:break-all}
 
 <script>
 "use strict";
+/* ───────────────── 多语言（轮②）─────────────────
+   键名口径：与 GUI 的 i18n 键表同构（域.名）；GUI 已有的键直接沿用
+   （chat.read / chat.delivered / chat.typingHint / chat.typingHintRoom），
+   webui 专属的概念用 ui.* 前缀。语言存 ui-settings.json 的 language 键，
+   跟着 /api/state 下来；Go 侧的错误文案仍是中文（不在本表范围）。 */
+var UI_I18N = {
+zh: {
+  "ui.nav.transfer": "传输", "ui.nav.chat": "聊天", "ui.nav.drive": "网盘", "ui.nav.settings": "设置",
+  "ui.recv.title": "接收", "ui.recv.toggle": "开 / 关接收",
+  "ui.recv.on": "接收中 · 端口 {port}（局域网设备能看到你）",
+  "ui.recv.off": "接收已关闭——别人发现不了你，也不会收到投递",
+  "ui.recv.dest": "保存到 {dir}", "ui.recv.ready": "聊天已就绪", "ui.recv.notready": "聊天未启动",
+  "ui.devices.title": "局域网设备",
+  "ui.devices.empty": "还没发现其他设备——对方也需要开着拽一下（同一片局域网）。",
+  "ui.devices.manual": "手动直连：", "ui.devices.addrPh": "IP:端口",
+  "ui.devices.fpPh": "身份码（可选，防冒充）",
+  "ui.devices.sendFile": "发文件", "ui.devices.sendText": "发文本", "ui.devices.chat": "聊天", "ui.devices.add": "加好友",
+  "ui.devices.chatTag": "可聊天", "ui.devices.compat": "协议版本不兼容",
+  "ui.devices.needFpChat": "对方未广播身份码，无法聊天", "ui.devices.needFpAdd": "对方未广播身份码，无法加好友",
+  "ui.devices.needAddr": "先填 IP:端口",
+  "ui.tasks.title": "传输任务", "ui.tasks.empty": "还没有传输。",
+  "ui.tasks.send": "发", "ui.tasks.recv": "收", "ui.tasks.done": "完成", "ui.tasks.doneUnverified": "完成(未校验)",
+  "ui.tasks.canceled": "已取消", "ui.tasks.failed": "失败",
+  "ui.texts.title": "收到的文本",
+  "ui.texts.empty": "还没有收到文本。对方发来的文字会出现在这里，并自动进剪贴板。",
+  "ui.texts.copy": "复制", "ui.texts.copiedToast": "收到一段文本，已放进剪贴板",
+  "ui.history.title": "记录", "ui.history.time": "时间", "ui.history.dir": "方向", "ui.history.content": "内容",
+  "ui.history.peer": "对方", "ui.history.size": "大小", "ui.history.result": "结果",
+  "ui.history.text": "文本", "ui.history.drive": "网盘上传", "ui.history.files": "{n} 个文件",
+  "ui.history.sent": "发送", "ui.history.recvLabel": "接收", "ui.history.ok": "成功", "ui.history.fail": "失败",
+  "ui.common.send": "发送", "ui.common.cancel": "取消", "ui.common.save": "保存", "ui.common.close": "关闭",
+  "ui.common.copy": "复制", "ui.common.copied": "已复制", "ui.common.fpCopiedFull": "已复制完整身份码",
+  "ui.send.title": "发送文件给 {name}", "ui.send.hint": "选中文件后点「开始发送」。大文件走 QUIC 直连，断点续传。",
+  "ui.send.go": "开始发送", "ui.send.progress": "本机接收上传中… {pct}%",
+  "ui.send.startedToast": "已开始发送（见任务列表）", "ui.send.needFiles": "先选择文件",
+  "ui.text.title": "发文本给 {name}", "ui.text.ph": "对方收到后直接进剪贴板",
+  "ui.text.startedToast": "已开始发送",
+  "ui.chat.add": "加好友", "ui.chat.noCandidates1v1": "（附近没有可聊天的设备）", "ui.chat.newRoom": "👥 发起群聊",
+  "ui.chat.emptyConv": "还没有会话。对方给你发第一条消息时会自动加上（首次信任）；也可以「发起群聊」。",
+  "ui.chat.emptyMain": "左边选一个联系人或群聊开始。",
+  "ui.chat.emptyMainSub": "聊天只走局域网直连，消息与附件只落在本机；群聊与 GUI 版完全互通。",
+  "ui.chat.members": "成员", "ui.chat.rename": "备注", "ui.chat.leave": "退群", "ui.chat.disband": "解散",
+  "ui.chat.remove": "删除", "ui.chat.sendFile": "发文件", "ui.chat.sendImage": "发图片",
+  "ui.chat.sendVoice": "按住录音，点击开始/停止",
+  "ui.chat.inputPh": "输入消息，Enter 发送，Shift+Enter 换行",
+  "ui.chat.online": "在线", "ui.chat.offline": "离线",
+  "ui.chat.hosting": "我主持 · {n} 人", "ui.chat.hostOnline": "群主在线 · {n} 人", "ui.chat.hostOffline": "群主离线 · {n} 人",
+  "ui.chat.convOffline": "（离线：可以看记录，不能发）",
+  "ui.chat.groupAvatar": "群", "ui.chat.msgRecalled": "消息已撤回",
+  "ui.chat.unsupported": "[不支持的消息类型]", "ui.chat.bigfile": "📦 大文件",
+  "ui.chat.open": "打开", "ui.chat.download": "下载", "ui.chat.pulling": "拉取中…",
+  "ui.chat.pullFailedPrefix": "拉取失败：",
+  "ui.chat.reply": "引用", "ui.chat.quote": "引用消息", "ui.chat.react": "回应", "ui.chat.edit": "编辑",
+  "ui.chat.recall": "撤回", "ui.chat.editTitle": "编辑消息", "ui.chat.aliasTitle": "备注名",
+  "ui.chat.reactionTitle": "回应", "ui.chat.deletedToast": "已删除好友（聊天记录保留在本机）",
+  "ui.chat.addedToast": "已加为好友", "ui.chat.fpCopiedToast": "已复制身份码",
+  "ui.chat.someone": "有人", "ui.chat.attachment": "附件", "ui.chat.voiceName": "语音", "ui.chat.netError": "网络错误",
+  "ui.chat.noCandidates1v1": "（附近没有可聊天的设备）",
+  "ui.chat.recTooShort": "录音太短", "ui.chat.recording": "录音中…再点一次 🎤 结束",
+  "ui.chat.recUnsupported": "这台浏览器不支持录音", "ui.chat.micDenied": "拿不到麦克风（检查浏览器权限）",
+  "ui.group.createTitle": "发起群聊", "ui.group.inviteTitle": "邀请加群",
+  "ui.group.nameLabel": "群名（可留空，默认「群聊」）", "ui.group.namePh": "例如：周五聚餐",
+  "ui.group.pickLabel": "选择成员（{n} 台在线设备）",
+  "ui.group.noCandidates": "附近没有可入群的设备（对方要开着拽一下且版本支持聊天）。",
+  "ui.group.pickNone": "先勾选至少一位成员", "ui.group.goCreate": "建群", "ui.group.goInvite": "邀请",
+  "ui.group.createdToast": "群已创建", "ui.group.invitedToast": "邀请已发出",
+  "ui.group.partialCreate": "群已创建；{n} 位成员未送达（已记待邀请，上线自动补发）",
+  "ui.group.partialInvite": "邀请已发出；{n} 位成员未送达（已记待邀请，上线自动补发）",
+  "ui.group.membersTitle": "群成员（{n} 人）",
+  "ui.group.noticeLabel": "群公告（随名册同步给成员）", "ui.group.noticeSave": "保存公告",
+  "ui.group.noticeSavedToast": "公告已保存",
+  "ui.group.hostTag": "群主", "ui.group.selfTag": "我",
+  "ui.group.kick": "移出", "ui.group.makeOwner": "转群主",
+  "ui.group.kickedToast": "已移出成员", "ui.group.ownerToast": "群主已转让",
+  "ui.group.inviteBtn": "邀请加群",
+  "ui.group.leaveTitle": "退出群聊", "ui.group.disbandTitle": "解散群聊",
+  "ui.group.leaveBody": "退出后你将不再收到这个群的消息（本机聊天记录保留）。",
+  "ui.group.disbandBody": "解散后这个群会从所有成员的列表里消失（各自的聊天记录保留）。",
+  "ui.group.leftToast": "已退出", "ui.group.disbandedToast": "已解散",
+  "ui.group.gapText": "有 {n} 条消息未同步（主机断线期间错过的）", "ui.group.gapBtn": "补拉缺失消息",
+  "ui.group.pulledToast": "已补拉 {n} 条消息",
+  "ui.drive.title": "共享设置", "ui.drive.dir": "共享文件夹：", "ui.drive.dirPh": "例如 D:\Share",
+  "ui.drive.dirSave": "保存目录", "ui.drive.dirSavedToast": "目录已保存",
+  "ui.drive.pass": "上传口令：", "ui.drive.passPh": "留空 = 只读（对方不能上传）",
+  "ui.drive.passSetPh": "已设置（留空保存 = 清除）", "ui.drive.passSave": "保存口令",
+  "ui.drive.passNote": "口令只存本机，对方页面里逐请求携带。", "ui.drive.passSavedToast": "口令已保存",
+  "ui.drive.on": "共享中（端口 {port}）", "ui.drive.off": "未开启",
+  "ui.drive.rotate": "换个二维码", "ui.drive.open": "打开网盘页",
+  "ui.drive.scan": "手机 / 其他设备扫码访问（同一片局域网）：", "ui.drive.copy": "复制链接",
+  "ui.drive.linkCopiedToast": "已复制链接",
+  "ui.drive.expDays": "约 {n} 天后自动停止", "ui.drive.expHours": "约 {n} 小时后自动停止",
+  "ui.drive.qrOff": "未开启",
+  "ui.settings.device": "本机", "ui.settings.deviceName": "设备名：", "ui.settings.dest": "接收目录：",
+  "ui.settings.portLabel": "固定接收端口：", "ui.settings.portAuto": "0 = 自动分配",
+  "ui.settings.langLabel": "界面语言：", "ui.settings.save": "保存设置",
+  "ui.settings.savedToast": "设置已保存（接收端已按新设置重启）",
+  "ui.settings.identity": "身份",
+  "ui.settings.fpLabel": "身份码（sha256 指纹，发送时用于校验防冒充）：",
+  "ui.settings.about": "说明",
+  "ui.settings.about1": "首次运行 Windows 防火墙会弹「允许访问网络」，必须允许，否则收不到设备广播。",
+  "ui.settings.about2": "本页面只绑定本机（127.0.0.1），局域网里其他设备看不到这个管理页面。",
+  "ui.settings.about3": "聊天与文件全部走局域网直连，不经过任何服务器；聊天记录与附件落在用户目录的 yankdrop 配置目录里。",
+  "ui.settings.about4": "群聊与 GUI 版互通：同网设备可以建群、互发消息；「正在输入」与已读回执同样覆盖群聊（群已读按人计，显示「已读 x/y」）。",
+  "ui.title.flash": "【新消息】拽一下",
+  "chat.read": "已读", "chat.delivered": "已送达", "chat.undelivered": "未送达",
+  "chat.typingHint": "对方正在输入…", "chat.typingHintRoom": "「{actor}」正在输入…"
+},
+en: {
+  "ui.nav.transfer": "Transfer", "ui.nav.chat": "Chat", "ui.nav.drive": "Drive", "ui.nav.settings": "Settings",
+  "ui.recv.title": "Receive", "ui.recv.toggle": "Toggle receiving",
+  "ui.recv.on": "Receiving · port {port} (visible on the LAN)",
+  "ui.recv.off": "Receiving is off — others can't discover you and drops won't arrive",
+  "ui.recv.dest": "Save to {dir}", "ui.recv.ready": "Chat ready", "ui.recv.notready": "Chat not running",
+  "ui.devices.title": "LAN devices",
+  "ui.devices.empty": "No devices yet — the other side needs YankDrop running on the same LAN.",
+  "ui.devices.manual": "Manual connect:", "ui.devices.addrPh": "IP:port",
+  "ui.devices.fpPh": "Identity code (optional, anti-spoof)",
+  "ui.devices.sendFile": "Send files", "ui.devices.sendText": "Send text", "ui.devices.chat": "Chat", "ui.devices.add": "Add friend",
+  "ui.devices.chatTag": "Can chat", "ui.devices.compat": "Incompatible version",
+  "ui.devices.needFpChat": "Peer didn't advertise its identity code — can't chat",
+  "ui.devices.needFpAdd": "Peer didn't advertise its identity code — can't add friend",
+  "ui.devices.needAddr": "Enter IP:port first",
+  "ui.tasks.title": "Transfers", "ui.tasks.empty": "No transfers yet.",
+  "ui.tasks.send": "Send", "ui.tasks.recv": "Recv", "ui.tasks.done": "Done", "ui.tasks.doneUnverified": "Done (unverified)",
+  "ui.tasks.canceled": "Canceled", "ui.tasks.failed": "Failed",
+  "ui.texts.title": "Received text",
+  "ui.texts.empty": "No text yet. Text sent by the other side shows up here and lands in your clipboard.",
+  "ui.texts.copy": "Copy", "ui.texts.copiedToast": "Text received — copied to clipboard",
+  "ui.history.title": "History", "ui.history.time": "Time", "ui.history.dir": "Direction", "ui.history.content": "Content",
+  "ui.history.peer": "Peer", "ui.history.size": "Size", "ui.history.result": "Result",
+  "ui.history.text": "Text", "ui.history.drive": "Drive upload", "ui.history.files": "{n} file(s)",
+  "ui.history.sent": "Sent", "ui.history.recvLabel": "Received", "ui.history.ok": "OK", "ui.history.fail": "Failed",
+  "ui.common.send": "Send", "ui.common.cancel": "Cancel", "ui.common.save": "Save", "ui.common.close": "Close",
+  "ui.common.copy": "Copy", "ui.common.copied": "Copied", "ui.common.fpCopiedFull": "Full code copied",
+  "ui.send.title": "Send files to {name}", "ui.send.hint": "Pick files then hit Start. Large files go over QUIC directly, with resume.",
+  "ui.send.go": "Start", "ui.send.progress": "Uploading to this machine… {pct}%",
+  "ui.send.startedToast": "Started (see tasks)", "ui.send.needFiles": "Pick files first",
+  "ui.text.title": "Send text to {name}", "ui.text.ph": "Lands straight in their clipboard",
+  "ui.text.startedToast": "Started",
+  "ui.chat.add": "Add friend", "ui.chat.noCandidates1v1": "(no chat-capable devices nearby)", "ui.chat.newRoom": "👥 New group",
+  "ui.chat.emptyConv": "No conversations yet. The first message they send adds them automatically (trust on first use); or start a group.",
+  "ui.chat.emptyMain": "Pick a contact or a group on the left.",
+  "ui.chat.emptyMainSub": "Chat goes over the LAN directly — messages and attachments stay on your machines. Groups interop with the desktop app.",
+  "ui.chat.members": "Members", "ui.chat.rename": "Alias", "ui.chat.leave": "Leave", "ui.chat.disband": "Disband",
+  "ui.chat.remove": "Delete", "ui.chat.sendFile": "Send file", "ui.chat.sendImage": "Send image",
+  "ui.chat.sendVoice": "Voice: click to start/stop",
+  "ui.chat.inputPh": "Type a message; Enter sends, Shift+Enter for a new line",
+  "ui.chat.online": "Online", "ui.chat.offline": "Offline",
+  "ui.chat.hosting": "Hosted by you · {n}", "ui.chat.hostOnline": "Host online · {n}", "ui.chat.hostOffline": "Host offline · {n}",
+  "ui.chat.convOffline": "(offline: history only, sending disabled)",
+  "ui.chat.groupAvatar": "G", "ui.chat.msgRecalled": "Message recalled",
+  "ui.chat.unsupported": "[unsupported message type]", "ui.chat.bigfile": "📦 Large file",
+  "ui.chat.open": "Open", "ui.chat.download": "Download", "ui.chat.pulling": "Fetching…",
+  "ui.chat.pullFailedPrefix": "Fetch failed: ",
+  "ui.chat.reply": "Reply", "ui.chat.quote": "Quoted message", "ui.chat.react": "React", "ui.chat.edit": "Edit",
+  "ui.chat.recall": "Recall", "ui.chat.editTitle": "Edit message", "ui.chat.aliasTitle": "Alias",
+  "ui.chat.reactionTitle": "React", "ui.chat.deletedToast": "Friend removed (history kept on this machine)",
+  "ui.chat.addedToast": "Friend added", "ui.chat.fpCopiedToast": "Code copied",
+  "ui.chat.someone": "Someone", "ui.chat.attachment": "File", "ui.chat.voiceName": "Voice", "ui.chat.netError": "Network error",
+  "ui.chat.noCandidates1v1": "(no chat-capable devices nearby)",
+  "ui.chat.recTooShort": "Recording too short", "ui.chat.recording": "Recording… click 🎤 again to stop",
+  "ui.chat.recUnsupported": "This browser can't record audio", "ui.chat.micDenied": "Microphone unavailable (check browser permissions)",
+  "ui.group.createTitle": "New group", "ui.group.inviteTitle": "Invite to group",
+  "ui.group.nameLabel": "Group name (optional — defaults to \"Group\")", "ui.group.namePh": "e.g. Friday dinner",
+  "ui.group.pickLabel": "Pick members ({n} online)",
+  "ui.group.noCandidates": "No eligible devices nearby (they need YankDrop running, chat-capable).",
+  "ui.group.pickNone": "Pick at least one member first", "ui.group.goCreate": "Create", "ui.group.goInvite": "Invite",
+  "ui.group.createdToast": "Group created", "ui.group.invitedToast": "Invites sent",
+  "ui.group.partialCreate": "Group created; {n} invite(s) not delivered (queued, retried when they come online)",
+  "ui.group.partialInvite": "Invites sent; {n} not delivered (queued, retried when they come online)",
+  "ui.group.membersTitle": "Members ({n})",
+  "ui.group.noticeLabel": "Notice (synced to members with the roster)", "ui.group.noticeSave": "Save notice",
+  "ui.group.noticeSavedToast": "Notice saved",
+  "ui.group.hostTag": "Owner", "ui.group.selfTag": "You",
+  "ui.group.kick": "Remove", "ui.group.makeOwner": "Make owner",
+  "ui.group.kickedToast": "Member removed", "ui.group.ownerToast": "Ownership transferred",
+  "ui.group.inviteBtn": "Invite",
+  "ui.group.leaveTitle": "Leave group", "ui.group.disbandTitle": "Disband group",
+  "ui.group.leaveBody": "You will stop receiving messages from this group (history stays on this machine).",
+  "ui.group.disbandBody": "The group disappears from everyone's list (each keeps their own history).",
+  "ui.group.leftToast": "Left", "ui.group.disbandedToast": "Disbanded",
+  "ui.group.gapText": "{n} message(s) out of sync (missed while the host was away)",
+  "ui.group.gapBtn": "Fetch missing",
+  "ui.group.pulledToast": "Fetched {n} messages",
+  "ui.drive.title": "Sharing", "ui.drive.dir": "Shared folder:", "ui.drive.dirPh": "e.g. D:\Share",
+  "ui.drive.dirSave": "Save folder", "ui.drive.dirSavedToast": "Folder saved",
+  "ui.drive.pass": "Upload passphrase:", "ui.drive.passPh": "Empty = read-only (no uploads)",
+  "ui.drive.passSetPh": "Set (save empty = clear)", "ui.drive.passSave": "Save passphrase",
+  "ui.drive.passNote": "Passphrase stays on this machine; the other side sends it per request.",
+  "ui.drive.passSavedToast": "Passphrase saved",
+  "ui.drive.on": "Sharing (port {port})", "ui.drive.off": "Off",
+  "ui.drive.rotate": "New QR code", "ui.drive.open": "Open drive page",
+  "ui.drive.scan": "Scan from a phone or other device (same LAN):", "ui.drive.copy": "Copy link",
+  "ui.drive.linkCopiedToast": "Link copied",
+  "ui.drive.expDays": "Auto-stops in ~{n} days", "ui.drive.expHours": "Auto-stops in ~{n} hours",
+  "ui.drive.qrOff": "Off",
+  "ui.settings.device": "This device", "ui.settings.deviceName": "Device name:", "ui.settings.dest": "Save folder:",
+  "ui.settings.portLabel": "Fixed listen port:", "ui.settings.portAuto": "0 = auto",
+  "ui.settings.langLabel": "Language:", "ui.settings.save": "Save settings",
+  "ui.settings.savedToast": "Saved (receiver restarted with the new settings)",
+  "ui.settings.identity": "Identity",
+  "ui.settings.fpLabel": "Identity code (sha256 fingerprint, verifies the sender):",
+  "ui.settings.about": "About",
+  "ui.settings.about1": "The first run pops a Windows Firewall prompt — you must allow it, or device discovery won't work.",
+  "ui.settings.about2": "This page binds to 127.0.0.1 only — other devices on the LAN cannot see it.",
+  "ui.settings.about3": "Chat and files go over the LAN directly, never through a server; history and attachments live in the yankdrop config directory.",
+  "ui.settings.about4": "Groups interop with the desktop app: create groups and message across devices. Typing indicators and read receipts cover group chats too (per-member, shown as \"read x/y\").",
+  "ui.title.flash": "【New】YankDrop",
+  "chat.read": "read", "chat.delivered": "delivered", "chat.undelivered": "not delivered",
+  "chat.typingHint": "typing…", "chat.typingHintRoom": "\"{actor}\" is typing…"
+}
+};
+var LANG = "zh";
+function t(k, vars){
+  var d = UI_I18N[LANG] || UI_I18N.zh;
+  var raw = (d[k] != null) ? d[k] : (UI_I18N.zh[k] || k);
+  if(!vars) return raw;
+  return raw.replace(/\{(\w+)\}/g, function(m, k2){ return vars[k2] === undefined ? m : String(vars[k2]); });
+}
+/* applyLangNodes 只刷静态节点（data-i18n*）；动态区域由各自的 render* 负责。 */
+function applyLangNodes(){
+  document.documentElement.lang = (LANG === "en") ? "en" : "zh-CN";
+  document.querySelectorAll("[data-i18n]").forEach(function(el){ el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-ph]").forEach(function(el){ el.placeholder = t(el.dataset.i18nPh); });
+  document.querySelectorAll("[data-i18n-title]").forEach(function(el){ el.title = t(el.dataset.i18nTitle); });
+}
+
 /* ───────────────── 工具 ───────────────── */
 function $(sel){ return document.querySelector(sel); }
 function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
@@ -412,7 +640,7 @@ function xhrUpload(path, formData, onProgress){
       if(x.status>=200 && x.status<300 && data.ok!==false) resolve(data);
       else reject(new Error(data.error || ("HTTP "+x.status)));
     };
-    x.onerror = function(){ reject(new Error("网络错误")); };
+    x.onerror = function(){ reject(new Error(t("ui.chat.netError"))); };
     x.send(formData);
   });
 }
@@ -439,8 +667,10 @@ var currentRoom = null;    // currentConv 是群时的房间 DTO（isHost/hostOn
 var convMessages = [];     // 当前会话消息
 var replyTo = null;        // 引用回复目标
 var typingTimer = null;
+function t2safe(room, actor){ return t("chat.typingHintRoom", {actor: actor || t("ui.chat.someone")}); }
 var lastTypingSent = 0;
 var receivedTexts = [];
+var histItems = [];   // 最近一次 /api/history 快照（语言切换重刷用）
 var unreadTotal = 0;
 var flashTimer = null;
 
@@ -454,7 +684,7 @@ var es = new EventSource("/api/events");
 es.addEventListener("state", function(e){ state=JSON.parse(e.data); renderState(); });
 es.addEventListener("peers", function(e){ peers=JSON.parse(e.data).peers||[]; renderPeers(); renderChatAddSelect(); });
 es.addEventListener("tasks", function(e){ tasks=JSON.parse(e.data).tasks||[]; renderTasks(); });
-es.addEventListener("history", function(e){ renderHistory(JSON.parse(e.data).items||[]); });
+es.addEventListener("history", function(e){ histItems=JSON.parse(e.data).items||[]; renderHistory(histItems); });
 es.addEventListener("chat-contacts", function(e){ contacts=JSON.parse(e.data).contacts||[]; renderContacts(); });
 es.addEventListener("chat-rooms", function(e){
   rooms=JSON.parse(e.data)||[];
@@ -472,12 +702,12 @@ es.addEventListener("chat-typing", function(e){
   var d=JSON.parse(e.data);
   if(currentConv && d.room && d.room===currentConv){
     // 群：提示真正在输入的人（帧 Actor 经主机转交保留）。
-    var t=$("#typing-line"); t.textContent="「"+(d.actor||"有人")+"」正在输入…";
+    var t=$("#typing-line"); t.textContent=t2safe(d.room, d.actor);
     t.classList.remove("hidden");
     clearTimeout(typingTimer);
     typingTimer=setTimeout(function(){ t.classList.add("hidden"); },4000);
   }else if(currentConv && !currentRoom && d.peerFp===currentConv){
-    var t=$("#typing-line"); t.textContent="对方正在输入…";
+    var t=$("#typing-line"); t.textContent=t("chat.typingHint");
     t.classList.remove("hidden");
     clearTimeout(typingTimer);
     typingTimer=setTimeout(function(){ t.classList.add("hidden"); },4000);
@@ -519,7 +749,7 @@ es.addEventListener("text", function(e){
   var d=JSON.parse(e.data);
   receivedTexts.unshift({text:d.text, ts:Date.now()});
   renderTexts();
-  toast("收到一段文本，已放进剪贴板","ok");
+  toast(t("ui.texts.copiedToast"),"ok");
 });
 
 /* ───────────────── Tab 切换 ───────────────── */
@@ -536,19 +766,28 @@ document.querySelectorAll("nav button").forEach(function(b){
 /* ───────────────── 状态 / 设备 / 任务 / 历史 ───────────────── */
 function renderState(){
   if(!state) return;
+  var prevLang = LANG;
+  LANG = state.language || "zh";
+  if(LANG !== prevLang){
+    $("#set-lang").value = LANG;
+    applyLangNodes();
+    renderPeers(); renderTasks(); renderHistory(histItems); renderContacts();
+    if(currentRoom) renderConvMeta(currentRoom);
+    if(currentConv) renderMessages();
+  }
   $("#hdr-name").textContent = state.deviceName;
   $("#hdr-fp").textContent = shortFp(state.fingerprint);
-  $("#hdr-fp").onclick = function(){ copyText(state.fingerprint); toast("已复制完整身份码","ok"); };
+  $("#hdr-fp").onclick = function(){ copyText(state.fingerprint); toast(t("ui.common.fpCopiedFull"),"ok"); };
   $("#hdr-ver").textContent = "v"+state.version;
   // 接收
   var tg=$("#recv-toggle");
   tg.classList.toggle("on", !!state.receiving);
   tg.onclick = function(){ api("/api/receive",{on:!state.receiving}).catch(function(err){ toast(err.message,"err"); }); };
   $("#recv-line").textContent = state.receiving
-    ? "接收中 · 端口 "+state.receivePort+"（局域网设备能看到你）"
-    : "接收已关闭——别人发现不了你，也不会收到投递";
-  $("#recv-dest").textContent = "保存到 "+state.destDir;
-  $("#recv-state-tag").textContent = state.chatReady ? "聊天已就绪" : "聊天未启动";
+    ? t("ui.recv.on", {port: state.receivePort})
+    : t("ui.recv.off");
+  $("#recv-dest").textContent = t("ui.recv.dest", {dir: state.destDir});
+  $("#recv-state-tag").textContent = state.chatReady ? t("ui.recv.ready") : t("ui.recv.notready");
   // 网盘
   renderDrive();
   // 设置
@@ -557,6 +796,7 @@ function renderState(){
   $("#set-port").value = state.listenPort||0;
   $("#set-fp").textContent = state.fingerprint;
   $("#drive-dir").value = state.driveDir||"";
+  $("#set-lang").value = state.language || "zh";
 }
 
 function renderPeers(){
@@ -565,27 +805,27 @@ function renderPeers(){
   peers.forEach(function(p){
     var d=document.createElement("div"); d.className="dev";
     var name = esc(p.name||p.addr);
-    var chatTag = p.chatPort>0 ? '<span class="tag">可聊天</span>' : "";
+    var chatTag = p.chatPort>0 ? '<span class="tag">'+esc(t("ui.devices.chatTag"))+'</span>' : "";
     var compatTag = p.compatible
       ? ""
-      : ' <span class="dot incompat" title="协议版本不兼容"></span>';
+      : ' <span class="dot incompat" title="'+esc(t("ui.devices.compat"))+'"></span>';
     d.innerHTML =
       '<div class="name"><span class="dot'+(p.compatible?"":" incompat")+'"></span>'+name+compatTag+chatTag+'</div>'+
       '<div class="muted small mono">'+esc(p.addr)+' · '+esc(shortFp(p.fingerprint))+'</div>'+
       '<div class="actions">'+
-        '<button data-a="send">发文件</button>'+
-        '<button data-a="text">发文本</button>'+
-        '<button data-a="chat">聊天</button>'+
-        '<button data-a="add">加好友</button>'+
+        '<button data-a="send">'+esc(t("ui.devices.sendFile"))+'</button>'+
+        '<button data-a="text">'+esc(t("ui.devices.sendText"))+'</button>'+
+        '<button data-a="chat">'+esc(t("ui.devices.chat"))+'</button>'+
+        '<button data-a="add">'+esc(t("ui.devices.add"))+'</button>'+
       '</div>';
     d.querySelector('[data-a=send]').onclick = function(){ openSendModal(p.addr, p.fingerprint, p.name); };
     d.querySelector('[data-a=text]').onclick = function(){ openTextModal(p.addr, p.fingerprint, p.name); };
     d.querySelector('[data-a=chat]').onclick = function(){
-      if(!p.fingerprint){ toast("对方未广播身份码，无法聊天","err"); return; }
+      if(!p.fingerprint){ toast(t("ui.devices.needFpChat"),"err"); return; }
       addContact(p.fingerprint, p.name).then(function(){ openConversation(p.fingerprint); switchTab("chat"); });
     };
     d.querySelector('[data-a=add]').onclick = function(){
-      if(!p.fingerprint){ toast("对方未广播身份码，无法加好友","err"); return; }
+      if(!p.fingerprint){ toast(t("ui.devices.needFpAdd"),"err"); return; }
       addContact(p.fingerprint, p.name);
     };
     box.appendChild(d);
@@ -597,7 +837,7 @@ function switchTab(t){
 }
 function addContact(fp, name){
   return api("/api/chat/contact",{action:"add",fp:fp,name:name||""})
-    .then(function(){ toast("已加为好友","ok"); })
+    .then(function(){ toast(t("ui.chat.addedToast"),"ok"); })
     .catch(function(err){ toast(err.message,"err"); });
 }
 
@@ -609,15 +849,15 @@ function renderTasks(){
     var d=document.createElement("div");
     d.className="task "+(t.state==="done"?"done":(t.state==="running"?"":"failed"));
     var st = t.state==="running" ? pct+"%" :
-             t.state==="done" ? (t.verified?"完成":"完成(未校验)") :
-             t.state==="canceled" ? "已取消" : "失败";
+             t.state==="done" ? (t.verified?t("ui.tasks.done"):t("ui.tasks.doneUnverified")) :
+             t.state==="canceled" ? t("ui.tasks.canceled") : t("ui.tasks.failed");
     d.innerHTML =
-      '<span class="tag">'+(t.dir==="send"?"发":"收")+'</span>'+
+      '<span class="tag">'+(t.dir==="send"?esc(t("ui.tasks.send")):esc(t("ui.tasks.recv")))+'</span>'+
       '<span class="meta">'+esc(t.fileName||t.peer||"")+'</span>'+
       '<div class="pbar'+(t.state!=="running"?" hidden":"")+'"><i style="width:'+pct+'%"></i></div>'+
       '<span class="st muted">'+st+'</span>'+
       '<span class="muted small">'+esc(t.peer||"")+'</span>'+
-      (t.state==="running" ? '<button class="x" title="取消">✕</button>' : "")+
+      (t.state==="running" ? '<button class="x" title="'+esc(t("ui.common.cancel"))+'">✕</button>' : "")+
       (t.err ? '<span class="small" style="color:var(--err)" title="'+esc(t.err)+'">!</span>' : "");
     if(t.state==="running"){
       d.querySelector(".x").onclick = function(){ api("/api/cancel",{taskId:t.id}).catch(function(e){ toast(e.message,"err"); }); };
@@ -630,49 +870,49 @@ function renderHistory(items){
   var tb=$("#history tbody"); tb.innerHTML="";
   (items||[]).slice().reverse().slice(0,60).forEach(function(h){
     var tr=document.createElement("tr");
-    var label = h.kind==="text" ? "文本" : (h.kind==="drive" ? "网盘上传" : (h.fileName|| (h.fileCount+" 个文件")));
+    var label = h.kind==="text" ? t("ui.history.text") : (h.kind==="drive" ? t("ui.history.drive") : (h.fileName|| t("ui.history.files",{n:h.fileCount})));
     tr.innerHTML =
       '<td class="muted">'+fmtTime(h.time)+'</td>'+
-      '<td>'+(h.direction==="send"?"发送":"接收")+'</td>'+
+      '<td>'+(h.direction==="send"?esc(t("ui.history.sent")):esc(t("ui.history.recvLabel")))+'</td>'+
       '<td class="wrap">'+esc(label)+'</td>'+
       '<td class="wrap">'+esc(h.peer||"")+'</td>'+
       '<td class="muted">'+humanBytes(h.totalBytes)+'</td>'+
-      '<td>'+(h.ok?'<span style="color:var(--ok)">成功</span>':'<span style="color:var(--err)" title="'+esc(h.error||"")+'">失败</span>')+'</td>';
+      '<td>'+(h.ok?'<span style="color:var(--ok)">'+esc(t("ui.history.ok"))+'</span>':'<span style="color:var(--err)" title="'+esc(h.error||"")+'">'+esc(t("ui.history.fail"))+'</span>')+'</td>';
     tb.appendChild(tr);
   });
 }
 
 function renderTexts(){
   var box=$("#texts"); box.innerHTML="";
-  receivedTexts.forEach(function(t){
+  receivedTexts.forEach(function(tx){
     var d=document.createElement("div");
     d.style.cssText="border-bottom:1px solid var(--line);padding:8px 0";
     var pre=document.createElement("pre");
     pre.className="small"; pre.style.cssText="margin:0 0 4px;white-space:pre-wrap;word-break:break-all";
     pre.textContent=t.text;
     var b=document.createElement("button");
-    b.className="btn ghost small"; b.textContent="复制";
-    b.onclick=function(){ copyText(t.text); toast("已复制","ok"); };
+    b.className="btn ghost small"; b.textContent=t("ui.texts.copy");
+    b.onclick=function(){ copyText(tx.text); toast(t("ui.common.copied"),"ok"); };
     var time=document.createElement("span");
     time.className="muted small"; time.style.marginLeft="10px";
-    time.textContent=fmtClock(t.ts);
+    time.textContent=fmtClock(tx.ts);
     d.appendChild(pre); d.appendChild(b); d.appendChild(time);
     box.appendChild(d);
   });
   if(!receivedTexts.length){
-    box.innerHTML='<div class="muted small">还没有收到文本。对方发来的文字会出现在这里，并自动进剪贴板。</div>';
+    box.innerHTML='<div class="muted small">'+esc(t("ui.texts.empty"))+'</div>';
   }
 }
 
 /* ───────────────── 手动直连 ───────────────── */
-$("#manual-send-file").onclick = function(){
+  $("#manual-send-file").onclick = function(){
   var addr=$("#manual-addr").value.trim();
-  if(!addr){ toast("先填 IP:端口","err"); return; }
+  if(!addr){ toast(t("ui.devices.needAddr"),"err"); return; }
   openSendModal(addr, $("#manual-fp").value.trim(), addr);
 };
-$("#manual-send-text").onclick = function(){
+  $("#manual-send-text").onclick = function(){
   var addr=$("#manual-addr").value.trim();
-  if(!addr){ toast("先填 IP:端口","err"); return; }
+  if(!addr){ toast(t("ui.devices.needAddr"),"err"); return; }
   openTextModal(addr, $("#manual-fp").value.trim(), addr);
 };
 
@@ -688,42 +928,42 @@ function closeModal(){ var r=$("#modal-root"); r.classList.remove("show"); r.inn
 
 function openSendModal(addr, fp, label){
   var m=modal(
-    '<h3>发送文件给 '+esc(label||addr)+'</h3>'+
+    '<h3>'+esc(t("ui.send.title",{name:label||addr}))+'</h3>'+
     '<div class="frow"><input type="file" id="sm-files" multiple></div>'+
-    '<div class="frow uplog" id="sm-log">选中文件后点「开始发送」。大文件走 QUIC 直连，断点续传。</div>'+
-    '<div class="foot"><button class="btn ghost" id="sm-cancel">取消</button><button class="btn" id="sm-go">开始发送</button></div>');
+    '<div class="frow uplog" id="sm-log">'+esc(t("ui.send.hint"))+'</div>'+
+    '<div class="foot"><button class="btn ghost" id="sm-cancel">'+esc(t("ui.common.cancel"))+'</button><button class="btn" id="sm-go">'+esc(t("ui.send.go"))+'</button></div>');
   m.querySelector("#sm-cancel").onclick=closeModal;
   m.querySelector("#sm-go").onclick=function(){
     var files=m.querySelector("#sm-files").files;
-    if(!files.length){ toast("先选择文件","err"); return; }
+    if(!files.length){ toast(t("ui.send.needFiles"),"err"); return; }
     var fd=new FormData();
     fd.append("addr",addr); fd.append("fp",fp||"");
     for(var i=0;i<files.length;i++) fd.append("files",files[i],files[i].name);
     var log=m.querySelector("#sm-log");
     var go=m.querySelector("#sm-go"); go.disabled=true;
     xhrUpload("/api/send", fd, function(done,total){
-      log.textContent="本机接收上传中… "+Math.round(100*done/total)+"%";
+      log.textContent=t("ui.send.progress",{pct:Math.round(100*done/total)});
     }).then(function(){
       closeModal();
-      toast("已开始发送（见任务列表）","ok");
+      toast(t("ui.send.startedToast"),"ok");
     }).catch(function(err){
       go.disabled=false;
       log.textContent="";
-      toast("发送失败："+err.message,"err");
+      toast(t("ui.send.go")+": "+err.message,"err");
     });
   };
 }
 
 function openTextModal(addr, fp, label){
   var m=modal(
-    '<h3>发文本给 '+esc(label||addr)+'</h3>'+
-    '<div class="frow"><textarea id="st-text" rows="5" placeholder="对方收到后直接进剪贴板"></textarea></div>'+
-    '<div class="foot"><button class="btn ghost" id="st-cancel">取消</button><button class="btn" id="st-go">发送</button></div>');
+    '<h3>'+esc(t("ui.text.title",{name:label||addr}))+'</h3>'+
+    '<div class="frow"><textarea id="st-text" rows="5" placeholder="'+esc(t("ui.text.ph"))+'"></textarea></div>'+
+    '<div class="foot"><button class="btn ghost" id="st-cancel">'+esc(t("ui.common.cancel"))+'</button><button class="btn" id="st-go">'+esc(t("ui.common.send"))+'</button></div>');
   m.querySelector("#st-cancel").onclick=closeModal;
   m.querySelector("#st-go").onclick=function(){
     api("/api/send-text",{addr:addr,fp:fp||"",text:m.querySelector("#st-text").value})
-      .then(function(){ closeModal(); toast("已开始发送","ok"); })
-      .catch(function(err){ toast("发送失败："+err.message,"err"); });
+      .then(function(){ closeModal(); toast(t("ui.text.startedToast"),"ok"); })
+      .catch(function(err){ toast(err.message,"err"); });
   };
 }
 
@@ -737,12 +977,12 @@ function renderChatAddSelect(){
   });
   sel.innerHTML = online.length
     ? online.map(function(p){ return '<option value="'+esc(p.fingerprint)+'" data-name="'+esc(p.name)+'">'+esc(p.name)+"（"+esc(shortFp(p.fingerprint))+"）</option>"; }).join("")
-    : '<option value="">（附近没有可聊天的设备）</option>';
+    : '<option value="">'+esc(t("ui.chat.noCandidates1v1"))+'</option>';
 }
 $("#chat-add-btn").onclick=function(){
   var sel=$("#chat-add-src");
   var opt=sel.options[sel.selectedIndex];
-  if(!opt || !opt.value){ toast("没有可选的设备","err"); return; }
+  if(!opt || !opt.value){ toast(t("ui.chat.noCandidates1v1"),"err"); return; }
   addContact(opt.value, opt.dataset.name||"").then(function(){ openConversation(opt.value); });
 };
 
@@ -760,7 +1000,7 @@ function renderContacts(){
       unread:unread[c.fp]||c.unread||0, c:c});
   });
   if(!items.length){
-    box.innerHTML='<div class="muted small" style="padding:10px">还没有会话。对方给你发第一条消息时会自动加上（首次信任）；也可以「发起群聊」。</div>';
+    box.innerHTML='<div class="muted small" style="padding:10px">'+esc(t("ui.chat.emptyConv"))+'</div>';
     return;
   }
   items.sort(function(a,b){ return b.ts-a.ts; });
@@ -772,13 +1012,13 @@ function renderContacts(){
     if(isRoom){
       var r=it.r;
       var n=(r.members||[]).length;
-      sub = r.isHost ? ("我主持 · "+n+" 人")
-          : (r.hostOnline ? "群主在线 · "+n+" 人" : "群主离线 · "+n+" 人");
+      sub = r.isHost ? t("ui.chat.hosting",{n:n})
+          : (r.hostOnline ? t("ui.chat.hostOnline",{n:n}) : t("ui.chat.hostOffline",{n:n}));
     }else{
-      sub = it.c.online? "在线" : "离线";
+      sub = it.c.online? t("ui.chat.online") : t("ui.chat.offline");
       if(!it.c.online) offlineCls=" offline";
     }
-    var ava=isRoom? "群" : (it.name ? it.name.trim().charAt(0).toUpperCase() : "?");
+    var ava=isRoom? t("ui.chat.groupAvatar") : (it.name ? it.name.trim().charAt(0).toUpperCase() : "?");
     d.innerHTML=
       '<div class="ava'+(isRoom?" group":"")+'">'+esc(ava)+'</div>'+
       '<div class="nm'+offlineCls+'">'+esc(it.name||shortFp(it.id))+
@@ -803,8 +1043,8 @@ function openConversation(key){
   $("#conv-fp").classList.remove("hidden");
   $("#conv-fp").textContent=shortFp(key);
   $("#conv-fp").title=key;
-  $("#conv-fp").onclick=function(){ copyText(key); toast("已复制身份码","ok"); };
-  $("#conv-online").textContent=c&&c.online?"":"（离线：可以看记录，不能发）";
+  $("#conv-fp").onclick=function(){ copyText(key); toast(t("ui.chat.fpCopiedToast"),"ok"); };
+  $("#conv-online").textContent=c&&c.online?"":t("ui.chat.convOffline");
   $("#conv-members").classList.add("hidden");
   $("#conv-rename").classList.remove("hidden");
   $("#conv-leave").classList.add("hidden");
@@ -833,7 +1073,7 @@ function openRoom(r){
   $("#conv-members").classList.remove("hidden");
   $("#conv-rename").classList.add("hidden");
   $("#conv-leave").classList.remove("hidden");
-  $("#conv-leave").textContent=r.isHost? "解散" : "退群";
+  $("#conv-leave").textContent=r.isHost? t("ui.chat.disband") : t("ui.chat.leave");
   $("#conv-remove").classList.add("hidden");
   replyTo=null; $("#replybox").style.display="none";
   renderContacts();
@@ -859,14 +1099,14 @@ function renderConvMeta(r){
   if(!r || currentConv!==r.id) return;
   var n=(r.members||[]).length;
   $("#conv-online").textContent = r.isHost
-    ? ("我主持 · "+n+" 人")
-    : (r.hostOnline? "群主在线 · "+n+" 人" : "群主离线 · "+n+" 人");
+    ? t("ui.chat.hosting",{n:n})
+    : (r.hostOnline? t("ui.chat.hostOnline",{n:n}) : t("ui.chat.hostOffline",{n:n}));
   var notice=$("#conv-notice");
   if(r.notice){ notice.textContent="📢 "+r.notice; notice.classList.remove("hidden"); }
   else{ notice.classList.add("hidden"); }
   var gap=$("#conv-gap");
   if(r.gap>0){
-    $("#conv-gap-text").textContent="有 "+r.gap+" 条消息未同步（主机断线期间错过的）";
+    $("#conv-gap-text").textContent=t("ui.group.gapText",{n:r.gap});
     gap.classList.remove("hidden");
   }else{
     gap.classList.add("hidden");
@@ -877,7 +1117,7 @@ $("#conv-gap-pull").onclick=function(){
   if(!currentConv) return;
   var btn=this; btn.disabled=true;
   api("/api/chat/room/pull",{room:currentConv})
-    .then(function(res){ toast("已补拉 "+(res.count||0)+" 条消息","ok"); return loadRoomHistory(currentConv); })
+    .then(function(res){ toast(t("ui.group.pulledToast",{n:res.count||0}),"ok"); return loadRoomHistory(currentConv); })
     .catch(function(err){ toast(err.message,"err"); })
     .then(function(){ btn.disabled=false; });
 };
@@ -929,7 +1169,7 @@ function flashTitle(on){
   var flip=false;
   flashTimer=setInterval(function(){
     flip=!flip;
-    document.title=flip?"【新消息】拽一下":"拽一下 · YankDrop";
+    document.title=flip?t("ui.title.flash"):document.title;
   },900);
 }
 
@@ -973,13 +1213,13 @@ function renderMsg(m){
 
   if(m.replyTo){
     var rb=document.createElement("div"); rb.className="replybar";
-    rb.textContent="↪ "+(m.replyPreview||"引用消息");
+    rb.textContent="↪ "+(m.replyPreview||t("ui.chat.quote"));
     d.appendChild(rb);
   }
   var b=document.createElement("div"); b.className="bubble";
 
   if(m.state==="recalled"){
-    b.textContent="消息已撤回";
+    b.textContent=t("ui.chat.msgRecalled");
   }else if(m.kind==="text"){
     if(m.room){
       mentionsMe=renderRoomText(b, m);
@@ -989,7 +1229,7 @@ function renderMsg(m){
   }else if(m.kind==="image" && m.path){
     var img=document.createElement("img");
     img.src="/api/chat/file?path="+encodeURIComponent(m.path);
-    img.alt=m.name||"图片";
+    img.alt=m.name||t("ui.chat.sendImage");
     img.onclick=function(){ window.open(img.src); };
     b.appendChild(img);
   }else if(m.kind==="voice" && m.path){
@@ -999,23 +1239,23 @@ function renderMsg(m){
     b.appendChild(au);
   }else if(m.kind==="bigfile"){
     var wrap=document.createElement("div");
-    wrap.innerHTML='<div>📦 大文件</div><div class="fname">'+esc(m.name||"文件")+'</div>'+
+    wrap.innerHTML='<div>'+esc(t("ui.chat.bigfile"))+'</div><div class="fname">'+esc(m.name||"")+'</div>'+
       '<div class="muted small">'+humanBytes(m.size)+'</div>'+
       (m.path? '' : '<div class="pbar hidden" style="margin-top:6px"><i></i></div>');
     b.appendChild(wrap);
     if(!m.path){
       var btn=document.createElement("button");
-      btn.className="btn ghost small"; btn.textContent="下载";
+      btn.className="btn ghost small"; btn.textContent=t("ui.chat.download");
       btn.style.marginTop="6px";
       btn.onclick=function(){
-        btn.disabled=true; btn.textContent="拉取中…";
+        btn.disabled=true; btn.textContent=t("ui.chat.pulling");
         api("/api/chat/pull",{conv:convKeyOf(m),msgId:m.id})
-          .catch(function(err){ toast("拉取失败："+err.message,"err"); btn.disabled=false; btn.textContent="下载"; });
+          .catch(function(err){ toast(t("ui.chat.pullFailedPrefix")+err.message,"err"); btn.disabled=false; btn.textContent=t("ui.chat.download"); });
       };
       b.appendChild(btn);
     }else{
       var open=document.createElement("button");
-      open.className="btn ghost small"; open.textContent="打开";
+      open.className="btn ghost small"; open.textContent=t("ui.chat.open");
       open.style.marginTop="6px";
       open.onclick=function(){ window.open("/api/chat/file?path="+encodeURIComponent(m.path)); };
       b.appendChild(open);
@@ -1023,14 +1263,14 @@ function renderMsg(m){
   }else if(m.path){
     var fl=document.createElement("div");
     var a=document.createElement("span"); a.className="fname";
-    a.textContent=m.name||"文件";
+    a.textContent=m.name||t("ui.chat.attachment");
     a.onclick=function(){ window.open("/api/chat/file?path="+encodeURIComponent(m.path)); };
     fl.appendChild(a);
     var sz=document.createElement("div"); sz.className="muted small"; sz.textContent=humanBytes(m.size);
     fl.appendChild(sz);
     b.appendChild(fl);
   }else{
-    b.textContent="[不支持的消息类型]";
+    b.textContent=t("ui.chat.unsupported");
   }
 
   // 进度条（发送 / 拉取中的附件）
@@ -1050,7 +1290,7 @@ function renderMsg(m){
       var c=document.createElement("span");
       c.className="chip"+(agg[e2].some(function(r){ return r.actorFp===state.fingerprint; })?" mine":"");
       c.textContent=e2+(agg[e2].length>1? agg[e2].length:"");
-      c.title="回应 "+e2;
+      c.title=t("ui.chat.react")+" "+e2;
       c.onclick=function(){
         var mine=agg[e2].some(function(r){ return r.actorFp===state.fingerprint; });
         api("/api/chat/react",{conv:convKeyOf(m),msgId:m.id,emoji:e2,on:!mine})
@@ -1064,18 +1304,18 @@ function renderMsg(m){
   // 悬停工具条
   if(m.state!=="recalled"){
     var tools=document.createElement("div"); tools.className="mtools";
-    tools.appendChild(toolBtn("回应",function(){ reactQuick(m); }));
-    if(m.dir==="out" || m.state==="ok") tools.appendChild(toolBtn("引用",function(){
-      replyTo=m; $("#reply-preview").textContent="↪ "+(m.kind==="text"? (m.text||"").slice(0,80) : (m.name||"附件"));
+    tools.appendChild(toolBtn(t("ui.chat.react"),function(){ reactQuick(m); }));
+    if(m.dir==="out" || m.state==="ok") tools.appendChild(toolBtn(t("ui.chat.reply"),function(){
+      replyTo=m; $("#reply-preview").textContent="↪ "+(m.kind==="text"? (m.text||"").slice(0,80) : (m.name||t("ui.chat.attachment")));
       $("#replybox").style.display="flex";
     }));
-    if(m.kind==="text" && m.dir==="out" && m.state==="ok") tools.appendChild(toolBtn("编辑",function(){ editMsg(m); }));
-    if(m.dir==="out") tools.appendChild(toolBtn("撤回",function(){
+    if(m.kind==="text" && m.dir==="out" && m.state==="ok") tools.appendChild(toolBtn(t("ui.chat.edit"),function(){ editMsg(m); }));
+    if(m.dir==="out") tools.appendChild(toolBtn(t("ui.chat.recall"),function(){
       api("/api/chat/recall",{conv:convKeyOf(m),msgId:m.id})
         .catch(function(err){ toast(err.message,"err"); });
     }));
     if(m.dir==="out" && m.readAt) {
-      var rm=document.createElement("span"); rm.className="readmark"; rm.textContent="已读";
+      var rm=document.createElement("span"); rm.className="readmark"; rm.textContent=t("chat.read");
       tools.appendChild(rm);
     }
     if(m.dir==="out" && m.room && currentRoom){
@@ -1084,7 +1324,7 @@ function renderMsg(m){
       Object.keys(rs).forEach(function(a){ if(a!==m.actorFp) n++; });
       var total=Math.max(0,(currentRoom.members||[]).length-1);
       var rm2=document.createElement("span"); rm2.className="readmark";
-      rm2.textContent = total>0 ? ("已读 "+n+"/"+total) : "";
+      rm2.textContent = total>0 ? (t("chat.read")+" "+n+"/"+total) : "";
       tools.appendChild(rm2);
     }
     d.appendChild(tools);
@@ -1097,9 +1337,9 @@ function toolBtn(label, fn){
 var QUICK_REACTS=["👍","😂","❤️","🎉"];
 function reactQuick(m){
   var m2=modal(
-    '<h3>回应</h3><div class="row" style="font-size:24px;gap:14px">'+
+    '<h3>'+esc(t("ui.chat.reactionTitle"))+'</h3><div class="row" style="font-size:24px;gap:14px">'+
     QUICK_REACTS.map(function(e2){ return '<button class="chip" style="font-size:22px;padding:4px 10px" data-e="'+e2+'">'+e2+'</button>'; }).join("")+
-    '</div><div class="foot"><button class="btn ghost" id="rq-close">关闭</button></div>');
+    '</div><div class="foot"><button class="btn ghost" id="rq-close">'+esc(t("ui.common.close"))+'</button></div>');
   m2.querySelectorAll("[data-e]").forEach(function(b){
     b.onclick=function(){
       var emoji=b.dataset.e;
@@ -1113,8 +1353,8 @@ function reactQuick(m){
 }
 function editMsg(m){
   var m2=modal(
-    '<h3>编辑消息</h3><div class="frow"><textarea id="em-text" rows="3">'+esc(m.text)+'</textarea></div>'+
-    '<div class="foot"><button class="btn ghost" id="em-cancel">取消</button><button class="btn" id="em-go">保存</button></div>');
+    '<h3>'+esc(t("ui.chat.editTitle"))+'</h3><div class="frow"><textarea id="em-text" rows="3">'+esc(m.text)+'</textarea></div>'+
+    '<div class="foot"><button class="btn ghost" id="em-cancel">'+esc(t("ui.common.cancel"))+'</button><button class="btn" id="em-go">'+esc(t("ui.common.save"))+'</button></div>');
   m2.querySelector("#em-cancel").onclick=closeModal;
   m2.querySelector("#em-go").onclick=function(){
     api("/api/chat/edit",{conv:convKeyOf(m),msgId:m.id,text:m2.querySelector("#em-text").value})
@@ -1127,8 +1367,8 @@ $("#conv-rename").onclick=function(){
   if(!currentConv) return;
   var c=null; contacts.forEach(function(x){ if(x.fp===currentConv) c=x; });
   var m2=modal(
-    '<h3>备注名</h3><div class="frow"><input id="rn-name" value="'+esc(c?c.name:"")+'"></div>'+
-    '<div class="foot"><button class="btn ghost" id="rn-cancel">取消</button><button class="btn" id="rn-go">保存</button></div>');
+    '<h3>'+esc(t("ui.chat.aliasTitle"))+'</h3><div class="frow"><input id="rn-name" value="'+esc(c?c.name:"")+'"></div>'+
+    '<div class="foot"><button class="btn ghost" id="rn-cancel">'+esc(t("ui.common.cancel"))+'</button><button class="btn" id="rn-go">'+esc(t("ui.common.save"))+'</button></div>');
   m2.querySelector("#rn-cancel").onclick=closeModal;
   m2.querySelector("#rn-go").onclick=function(){
     api("/api/chat/contact",{action:"rename",fp:currentConv,name:m2.querySelector("#rn-name").value})
@@ -1140,7 +1380,7 @@ $("#conv-remove").onclick=function(){
   if(!currentConv) return;
   api("/api/chat/contact",{action:"remove",fp:currentConv})
     .then(function(){
-      toast("已删除好友（聊天记录保留在本机）","ok");
+      toast(t("ui.chat.deletedToast"),"ok");
       closeConversation();
     })
     .catch(function(err){ toast(err.message,"err"); });
@@ -1162,13 +1402,13 @@ function openRoomPicker(roomID){
   var create=!roomID;
   var cands=roomCandidates();
   var m=modal(
-    '<h3>'+(create?"发起群聊":"邀请加群")+'</h3>'+
-    (create?'<div class="frow"><label>群名（可留空，默认「群聊」）</label><input id="rp-name" maxlength="60" placeholder="例如：周五聚餐"></div>':"")+
-    '<div class="frow"><label>选择成员（'+cands.length+' 台在线设备）</label><div id="rp-list"></div></div>'+
-    '<div class="foot"><button class="btn ghost" id="rp-cancel">取消</button><button class="btn" id="rp-go">'+(create?"建群":"邀请")+'</button></div>');
+    '<h3>'+esc(t(create?"ui.group.createTitle":"ui.group.inviteTitle"))+'</h3>'+
+    (create?'<div class="frow"><label>'+esc(t("ui.group.nameLabel"))+'</label><input id="rp-name" maxlength="60" placeholder="'+esc(t("ui.group.namePh"))+'"></div>':"")+
+    '<div class="frow"><label>'+esc(t("ui.group.pickLabel",{n:cands.length}))+'</label><div id="rp-list"></div></div>'+
+    '<div class="foot"><button class="btn ghost" id="rp-cancel">'+esc(t("ui.common.cancel"))+'</button><button class="btn" id="rp-go">'+esc(t(create?"ui.group.goCreate":"ui.group.goInvite"))+'</button></div>');
   var list=m.querySelector("#rp-list");
   if(!cands.length){
-    list.innerHTML='<div class="muted small">附近没有可入群的设备（对方要开着拽一下且版本支持聊天）。</div>';
+    list.innerHTML='<div class="muted small">'+esc(t("ui.group.noCandidates"))+'</div>';
   }
   cands.forEach(function(p){
     var row=document.createElement("div"); row.className="pickrow";
@@ -1182,7 +1422,7 @@ function openRoomPicker(roomID){
     cands.forEach(function(p){
       if(m.querySelector("#rp-"+p.fingerprint).checked) members.push(p.fingerprint);
     });
-    if(!members.length){ toast("先勾选至少一位成员","err"); return; }
+    if(!members.length){ toast(t("ui.group.pickNone"),"err"); return; }
     var btn=m.querySelector("#rp-go"); btn.disabled=true;
     var body=create? {action:"create",name:m.querySelector("#rp-name").value.trim(),members:members}
                    : {action:"invite",room:roomID,members:members};
@@ -1190,9 +1430,9 @@ function openRoomPicker(roomID){
       closeModal();
       var errs=res.errors? Object.keys(res.errors):[];
       if(errs.length){
-        toast((create?"群已创建":"邀请已发出")+"；"+errs.length+" 位成员未送达（已记待邀请，上线自动补发）","err");
+        toast(t(create?"ui.group.partialCreate":"ui.group.partialInvite",{n:errs.length}),"err");
       }else{
-        toast(create?"群已创建":"邀请已发出","ok");
+        toast(t(create?"ui.group.createdToast":"ui.group.invitedToast"),"ok");
       }
       if(res.room) openConversation(res.room.id);
     }).catch(function(err){ btn.disabled=false; toast(err.message,"err"); });
@@ -1210,23 +1450,23 @@ function openRoomMembers(){
     var tools="";
     if(r.isHost && !self && !isHost){
       tools='<div class="grow"></div>'+
-        '<button class="btn ghost small" data-a="owner" data-fp="'+esc(mem.fp)+'">转群主</button>'+
-        '<button class="btn danger small" data-a="kick" data-fp="'+esc(mem.fp)+'">移出</button>';
+        '<button class="btn ghost small" data-a="owner" data-fp="'+esc(mem.fp)+'">'+esc(t("ui.group.makeOwner"))+'</button>'+
+        '<button class="btn danger small" data-a="kick" data-fp="'+esc(mem.fp)+'">'+esc(t("ui.group.kick"))+'</button>';
     }
     return '<div class="mbrow"><span class="dot'+(mem.online?" on":"")+'"></span>'+
       '<b>'+esc(mem.name||shortFp(mem.fp))+'</b>'+
-      (isHost?'<span class="tag">群主</span>':"")+(self?'<span class="tag">我</span>':"")+
-      '<span class="muted small">'+(mem.online?"在线":"离线")+'</span>'+tools+'</div>';
+      (isHost?'<span class="tag">'+esc(t("ui.group.hostTag"))+'</span>':"")+(self?'<span class="tag">'+esc(t("ui.group.selfTag"))+'</span>':"")+
+      '<span class="muted small">'+(mem.online?esc(t("ui.chat.online")):esc(t("ui.chat.offline")))+'</span>'+tools+'</div>';
   }).join("");
   var noticeHtml=r.isHost?
-    '<div class="frow"><label>群公告（随名册同步给成员）</label><textarea id="mb-notice" rows="2" maxlength="500">'+esc(r.notice||"")+'</textarea></div>':"";
+    '<div class="frow"><label>'+esc(t("ui.group.noticeLabel"))+'</label><textarea id="mb-notice" rows="2" maxlength="500">'+esc(r.notice||"")+'</textarea></div>':"";
   var m=modal(
-    '<h3>群成员（'+((r.members||[]).length)+' 人）</h3>'+
+    '<h3>'+esc(t("ui.group.membersTitle",{n:(r.members||[]).length}))+'</h3>'+
     noticeHtml+
     '<div>'+rows+'</div>'+
-    '<div class="foot"><button class="btn ghost" id="mb-invite">邀请加群</button>'+
-    (r.isHost?'<button class="btn" id="mb-notice-save">保存公告</button>':"")+
-    '<button class="btn" id="mb-close">关闭</button></div>');
+    '<div class="foot"><button class="btn ghost" id="mb-invite">'+esc(t("ui.group.inviteBtn"))+'</button>'+
+    (r.isHost?'<button class="btn" id="mb-notice-save">'+esc(t("ui.group.noticeSave"))+'</button>':"")+
+    '<button class="btn" id="mb-close">'+esc(t("ui.common.close"))+'</button></div>');
   m.querySelector("#mb-close").onclick=closeModal;
   m.querySelector("#mb-invite").onclick=function(){ closeModal(); openRoomPicker(r.id); };
   var nsave=m.querySelector("#mb-notice-save");
@@ -1234,7 +1474,7 @@ function openRoomMembers(){
     api("/api/chat/room",{action:"notice",room:r.id,text:m.querySelector("#mb-notice").value})
       .then(function(res){
         if(res.room) currentRoom=res.room;
-        closeModal(); toast("公告已保存","ok"); openRoomMembers();
+        closeModal(); toast(t("ui.group.noticeSavedToast"),"ok"); openRoomMembers();
       })
       .catch(function(err){ toast(err.message,"err"); });
   };
@@ -1246,7 +1486,7 @@ function openRoomMembers(){
       api("/api/chat/room",body).then(function(res){
         if(res.room) currentRoom=res.room;
         closeModal();
-        toast(act==="kick"?"已移出成员":"群主已转让","ok");
+        toast(t(act==="kick"?"ui.group.kickedToast":"ui.group.ownerToast"),"ok");
         if(currentConv===r.id) renderConvMeta(currentRoom);
         openRoomMembers();
       }).catch(function(err){ b.disabled=false; toast(err.message,"err"); });
@@ -1260,16 +1500,14 @@ $("#conv-leave").onclick=function(){
   var r=currentRoom;
   if(!r) return;
   var m=modal(
-    '<h3>'+(r.isHost?"解散群聊":"退出群聊")+'</h3>'+
-    '<div class="muted small">'+(r.isHost
-      ?"解散后这个群会从所有成员的列表里消失（各自的聊天记录保留）。"
-      :"退出后你将不再收到这个群的消息（本机聊天记录保留）。")+'</div>'+
-    '<div class="foot"><button class="btn ghost" id="lv-cancel">取消</button>'+
-    '<button class="btn danger" id="lv-go">'+(r.isHost?"解散":"退出")+'</button></div>');
+    '<h3>'+esc(t(r.isHost?"ui.group.disbandTitle":"ui.group.leaveTitle"))+'</h3>'+
+    '<div class="muted small">'+esc(t(r.isHost?"ui.group.disbandBody":"ui.group.leaveBody"))+'</div>'+
+    '<div class="foot"><button class="btn ghost" id="lv-cancel">'+esc(t("ui.common.cancel"))+'</button>'+
+    '<button class="btn danger" id="lv-go">'+esc(t(r.isHost?"ui.chat.disband":"ui.chat.leave"))+'</button></div>');
   m.querySelector("#lv-cancel").onclick=closeModal;
   m.querySelector("#lv-go").onclick=function(){
     api("/api/chat/room",{action:"leave",room:r.id})
-      .then(function(){ closeModal(); toast(r.isHost?"已解散":"已退出","ok"); closeConversation(); })
+      .then(function(){ closeModal(); toast(t(r.isHost?"ui.group.disbandedToast":"ui.group.leftToast"),"ok"); closeConversation(); })
       .catch(function(err){ toast(err.message,"err"); });
   };
 };
@@ -1291,10 +1529,11 @@ function sendCurrentText(){
   fetch(roomPath?"/api/chat/room/send":"/api/chat/send",{method:"POST",headers:{"X-Yankdrop-UI":"1"},body:fd})
     .then(function(r){ return r.json(); })
     .then(function(data){
-      if(data.ok===false) toast("发送失败："+(data.error||""),"err");
+      if(data.ok===false) toast((data.error||""),"err");
     })
-    .catch(function(err){ toast("发送失败："+err.message,"err"); });
+    .catch(function(err){ toast(err.message,"err"); });
 }
+
 $("#chat-send").onclick=sendCurrentText;
 $("#chat-input").addEventListener("keydown",function(e){
   if(e.key==="Enter" && !e.shiftKey){ e.preventDefault(); sendCurrentText(); }
@@ -1321,13 +1560,13 @@ function sendAttachment(kind, file){
   fd.append("kind",kind);
   fd.append("file",file,file.name);
   if(replyTo){ fd.append("replyTo",replyTo.id); replyTo=null; $("#replybox").style.display="none"; }
-  toast("开始发送 "+file.name);
+  toast(t("ui.send.go")+" "+file.name);
   fetch(roomPath?"/api/chat/room/send":"/api/chat/send",{method:"POST",headers:{"X-Yankdrop-UI":"1"},body:fd})
     .then(function(r){ return r.json(); })
     .then(function(data){
-      if(data.ok===false) toast("发送失败："+(data.error||""),"err");
+      if(data.ok===false) toast((data.error||""),"err");
     })
-    .catch(function(err){ toast("发送失败："+err.message,"err"); });
+    .catch(function(err){ toast(err.message,"err"); });
 }
 
 /* 语音 */
@@ -1336,7 +1575,7 @@ $("#pick-voice").onclick=function(){
   if(!currentConv) return;
   if(recOn){ mediaRec.stop(); return; }
   if(!navigator.mediaDevices || !window.MediaRecorder){
-    toast("这台浏览器不支持录音","err"); return;
+    toast(t("ui.chat.recUnsupported"),"err"); return;
   }
   navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){
     recChunks=[];
@@ -1347,14 +1586,14 @@ $("#pick-voice").onclick=function(){
       $("#pick-voice").classList.remove("rec");
       stream.getTracks().forEach(function(t){ t.stop(); });
       var blob=new Blob(recChunks,{type:"audio/webm"});
-      if(blob.size<800){ toast("录音太短","err"); return; }
-      sendAttachment("voice", new File([blob],"语音-"+Date.now()+".webm",{type:"audio/webm"}));
+      if(blob.size<800){ toast(t("ui.chat.recTooShort"),"err"); return; }
+      sendAttachment("voice", new File([blob],t("ui.chat.voiceName")+"-"+Date.now()+".webm",{type:"audio/webm"}));
     };
     mediaRec.start();
     recOn=true;
     $("#pick-voice").classList.add("rec");
-    toast("录音中…再点一次 🎤 结束");
-  }).catch(function(){ toast("拿不到麦克风（检查浏览器权限）","err"); });
+    toast(t("ui.chat.recording"));
+  }).catch(function(){ toast(t("ui.chat.micDenied"),"err"); });
 };
 
 /* ───────────────── 未读角标 ───────────────── */
@@ -1376,36 +1615,36 @@ function renderDrive(){
     api(on?"/api/drive/off":"/api/drive/on").then(function(){ refreshState(); })
       .catch(function(err){ toast(err.message,"err"); });
   };
-  $("#drive-state").textContent = on? "共享中（端口 "+d.port+"）":"未开启";
+  $("#drive-state").textContent = on? t("ui.drive.on",{port:d.port}) : t("ui.drive.off");
   $("#drive-rotate").classList.toggle("hidden", !on);
   $("#drive-open").classList.toggle("hidden", !on);
   if(on){ $("#drive-open").href=d.url; }
   $("#drive-on-panel").classList.toggle("hidden", !on);
-  $("#drive-pass").placeholder = (state&&state.uploadPassSet)? "已设置（留空保存 = 清除）" : "留空 = 只读（对方不能上传）";
+  $("#drive-pass").placeholder = (state&&state.uploadPassSet)? t("ui.drive.passSetPh") : t("ui.drive.passPh");
   if(on){
-    $("#drive-qr").innerHTML='<img src="/api/drive/qr.png?t='+Date.now()+'" width="180" height="180" alt="网盘二维码">';
+    $("#drive-qr").innerHTML='<img src="/api/drive/qr.png?t='+Date.now()+'" width="180" height="180" alt="">';
     $("#drive-url").textContent=d.url;
-    $("#drive-copy").onclick=function(){ copyText(d.url); toast("已复制链接","ok"); };
+    $("#drive-copy").onclick=function(){ copyText(d.url); toast(t("ui.drive.linkCopiedToast"),"ok"); };
     var left=Math.round((d.expiresAt*1000-Date.now())/3600000);
-    $("#drive-exp").textContent="约 "+(left>=24? Math.round(left/24)+" 天后":left+" 小时后")+"自动停止";
+    $("#drive-exp").textContent = left>=24 ? t("ui.drive.expDays",{n:Math.round(left/24)}) : t("ui.drive.expHours",{n:left});
   }else{
-    $("#drive-qr").innerHTML='<div class="qr-empty muted small">未开启</div>';
+    $("#drive-qr").innerHTML='<div class="qr-empty muted small">'+esc(t("ui.drive.qrOff"))+'</div>';
     $("#drive-url").textContent="";
     $("#drive-exp").textContent="";
   }
 }
 $("#drive-dir-save").onclick=function(){
   api("/api/settings",{driveDir:$("#drive-dir").value.trim()})
-    .then(function(){ toast("目录已保存","ok"); refreshState(); })
+    .then(function(){ toast(t("ui.drive.dirSavedToast"),"ok"); refreshState(); })
     .catch(function(err){ toast(err.message,"err"); });
 };
 $("#drive-pass-save").onclick=function(){
   api("/api/drive/pass",{pass:$("#drive-pass").value})
-    .then(function(){ $("#drive-pass").value=""; toast("口令已保存","ok"); refreshState(); })
+    .then(function(){ $("#drive-pass").value=""; toast(t("ui.drive.passSavedToast"),"ok"); refreshState(); })
     .catch(function(err){ toast(err.message,"err"); });
 };
 $("#drive-rotate").onclick=function(){
-  api("/api/drive/rotate").then(function(){ toast("已换新二维码，旧码立即失效","ok"); refreshState(); })
+  api("/api/drive/rotate").then(function(){ toast(t("ui.drive.rotate"),"ok"); refreshState(); })
     .catch(function(err){ toast(err.message,"err"); });
 };
 
@@ -1415,11 +1654,12 @@ $("#set-save").onclick=function(){
   api("/api/settings",{
     deviceName:$("#set-name").value.trim(),
     destDir:$("#set-dest").value.trim(),
-    listenPort:port
-  }).then(function(){ toast("设置已保存（接收端已按新设置重启）","ok"); refreshState(); })
+    listenPort:port,
+    language:$("#set-lang").value
+  }).then(function(){ toast(t("ui.settings.savedToast"),"ok"); refreshState(); })
     .catch(function(err){ toast(err.message,"err"); });
 };
-$("#set-fp-copy").onclick=function(){ if(state) copyText(state.fingerprint); toast("已复制","ok"); };
+$("#set-fp-copy").onclick=function(){ if(state) copyText(state.fingerprint); toast(t("ui.common.copied"),"ok"); };
 
 /* ───────────────── 首屏 ───────────────── */
 function refreshState(){
@@ -1428,7 +1668,7 @@ function refreshState(){
 }
 refreshState();
 fetch("/api/peers").then(function(r){ return r.json(); }).then(function(d){ peers=d.peers||[]; renderPeers(); renderChatAddSelect(); });
-fetch("/api/history").then(function(r){ return r.json(); }).then(function(d){ renderHistory(d.items||[]); });
+fetch("/api/history").then(function(r){ return r.json(); }).then(function(d){ histItems=d.items||[]; renderHistory(histItems); });
 api("/api/chat/contacts").then(function(d){ contacts=d.contacts||[]; renderContacts(); }).catch(function(){});
 api("/api/chat/rooms").then(function(d){ rooms=d.rooms||[]; renderContacts(); }).catch(function(){});
 </script>

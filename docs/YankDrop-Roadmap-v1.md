@@ -1238,3 +1238,27 @@ counter / gauge / histogram + 一段文本序列化。
 - frontend vitest 27/27 绿、eslint 0 错误；bindings 重生成。
 - `build-win7.sh --test --package` 通过（14 包闭包，Go 1.20 编译）。
 - 真机双向冒烟待做（manual-acceptance §8.3/§8.6 已补验收点）。
+
+## 20. webui 界面多语言（2026-11-21）
+
+> §16.4 的「结构与 GUI 的 i18n 键表对齐后再抄」落地。webui 的单页
+> （page.html，零构建链）接入了与 GUI 同构的键表机制：`键 → zh/en 词典 +
+> t(key, vars) + data-i18n* 静态节点刷写`，语言跟着 ui-settings 持久化。
+
+- **键表口径**：GUI 已有的键直接沿用（`chat.read` / `chat.delivered` /
+  `chat.typingHint` / `chat.typingHintRoom`），webui 专属概念用 `ui.*`
+  前缀（recv / devices / tasks / history / group / drive / settings 七个
+  域，约 170 键）。`chat.voiceFailed` 式的 `{vars}` 占位由 t() 支持。
+- **语言持久化**：Config.Language → ui-settings.json 的 `language` 键；
+  首次启动取 GUI settings.json 的 language 当默认，之后 ui 自己的值说了
+  算；/api/state 带出（空串规范成 zh），/api/settings 接受修改（未知值
+  回落 zh，与 GUI 的 normalizeLanguage 同口径），改语言不动接收端。
+- **页面机制**：静态节点 `data-i18n / data-i18n-ph / data-i18n-title` 三
+  种刷写；动态渲染层（设备卡 / 任务 / 记录表 / 会话列表 / 气泡 / 弹层 /
+  toast）全部改走 t()。设置页新增「界面语言」下拉（中文 / English）。
+- **边界如实声明**：Go 侧的错误文案（校验错误、传输失败原因）仍是中文
+  ——那些是后端的话，翻译它要动 errcode 体系，留给后续；本表覆盖页面
+  的全部静态与动态文案。
+- 验证：`node --check` 校验内嵌脚本语法；webui 新增
+  TestLanguageRoundtrip（默认 zh → 切 en → 未知值回落 zh）；
+  vitest 27/27；build-win7.sh --test 通过（内嵌页面随 Go 1.20 构建）。

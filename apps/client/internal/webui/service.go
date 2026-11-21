@@ -68,6 +68,10 @@ type Config struct {
 	DestDir         string
 	DriveDir        string
 	DriveUploadPass string
+	// Language 是页面界面语言（"zh" / "en"）；空串按 zh 处理。
+	// 落 ui-settings.json；首次启动取 GUI settings.json 的 language 当默认，
+	// 之后 ui 自己的值说了算。
+	Language string
 	// ListenPort 是 QUIC 传输监听端口（0 = 系统分配），与 GUI 同义。
 	ListenPort int
 	// UIPort 是本地界面端口（0 = 默认 8588）。
@@ -109,6 +113,7 @@ func LoadConfig() Config {
 			DriveDir        string `json:"driveDir"`
 			DriveUploadPass string `json:"driveUploadPass"`
 			ListenPort      int    `json:"listenPort"`
+			Language        string `json:"language"`
 		}
 		if json.Unmarshal(b, &gui) == nil {
 			if strings.TrimSpace(gui.DeviceName) != "" {
@@ -126,6 +131,9 @@ func LoadConfig() Config {
 			if gui.ListenPort > 0 && gui.ListenPort < 65536 {
 				cfg.ListenPort = gui.ListenPort
 			}
+			if strings.TrimSpace(gui.Language) != "" {
+				cfg.Language = strings.TrimSpace(gui.Language)
+			}
 		}
 	}
 	// 自己的配置覆盖在上面。指针字段 = 「键存在」，空串也是有效值。
@@ -137,6 +145,7 @@ func LoadConfig() Config {
 			DriveUploadPass *string `json:"driveUploadPass"`
 			ListenPort      *int    `json:"listenPort"`
 			UIPort          *int    `json:"uiPort"`
+			Language        string  `json:"language"`
 		}
 		if json.Unmarshal(b, &disk) == nil {
 			if strings.TrimSpace(disk.DeviceName) != "" {
@@ -156,6 +165,9 @@ func LoadConfig() Config {
 			}
 			if disk.UIPort != nil && *disk.UIPort >= 0 && *disk.UIPort < 65536 {
 				cfg.UIPort = *disk.UIPort
+			}
+			if strings.TrimSpace(disk.Language) != "" {
+				cfg.Language = strings.TrimSpace(disk.Language)
 			}
 		}
 	}
@@ -263,6 +275,7 @@ type StateDTO struct {
 	DriveDir         string        `json:"driveDir"`
 	ListenPort       int           `json:"listenPort"`
 	UIPort           int           `json:"uiPort"`
+	Language         string        `json:"language"`
 	Receiving        bool          `json:"receiving"`
 	ReceivePort      int           `json:"receivePort"`
 	ChatReady        bool          `json:"chatReady"`
@@ -631,6 +644,8 @@ func (s *Service) stateLocked() StateDTO {
 		DriveDir:         s.cfg.DriveDir,
 		ListenPort:       s.cfg.ListenPort,
 		UIPort:           s.cfg.UIPort,
+		// 空串按 zh 下发（页面端 t() 也兜底，但 state 里给规范值省得各处判断）。
+		Language:         normalizeUILanguage(s.cfg.Language),
 		Receiving:        s.receiving,
 		ReceivePort:      s.recvPort,
 		ChatReady:        s.chatSrv != nil && s.chatPort > 0,
@@ -852,6 +867,7 @@ func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 		DriveDir        *string `json:"driveDir"`
 		DriveUploadPass *string `json:"driveUploadPass"`
 		ListenPort      *int    `json:"listenPort"`
+		Language        *string `json:"language"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
 		fail(w, http.StatusBadRequest, "请求格式无效")
@@ -900,6 +916,11 @@ func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			s.cfg.ListenPort = *in.ListenPort
 		}
+		if in.Language != nil {
+			// 只认 zh / en，未知值回落 zh（与 GUI 的 normalizeLanguage 同口径）。
+			// 改语言不动接收端，SSE 的 state 快照会把新语言带下去。
+			s.cfg.Language = normalizeUILanguage(*in.Language)
+		}
 	}()
 	if bad != "" {
 		fail(w, http.StatusBadRequest, bad)
@@ -931,9 +952,17 @@ func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 	okJSON(w, nil)
 }
 
+// normalizeUILanguage 把任意输入收敛成受支持的界面语言（zh / en），
+// 未知值一律回落中文（与 GUI 的 normalizeLanguage 同口径）。
+func normalizeUILanguage(v string) string {
+	if strings.EqualFold(strings.TrimSpace(v), "en") {
+		return "en"
+	}
+	return "zh"
+}
+
 // Receiving 报告接收端当前是否开着（cmd 层与页面都可用）。
-func (s *Service) Receiving() bool {
-	s.mu.Lock()
+func (s *Service) Receiving() bool {	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.receiving
 }

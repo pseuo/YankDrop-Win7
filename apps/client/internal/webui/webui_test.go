@@ -562,6 +562,32 @@ func TestChatRoomFlowViaHTTP(t *testing.T) {
 	s.Stop()
 }
 
+/* ── 界面语言 ── */
+
+func TestLanguageRoundtrip(t *testing.T) {
+	s, h := newTestService(t)
+	_ = s
+	// 默认 zh。
+	if st := get(t, h, "/api/state"); !strings.Contains(st.Body.String(), `"language":"zh"`) {
+		t.Fatalf("默认语言应为 zh：%s", st.Body.String())
+	}
+	// 切 en：state 跟着变，且落盘到 ui-settings.json（重启保留）。
+	if rec := postJSON(t, h, "/api/settings", map[string]any{"language": "en"}); rec.Code != 200 {
+		t.Fatalf("切语言失败：%s", rec.Body.String())
+	}
+	if st := get(t, h, "/api/state"); !strings.Contains(st.Body.String(), `"language":"en"`) {
+		t.Fatalf("语言没切过去：%s", st.Body.String())
+	}
+	// 未知语言回落 zh（与 GUI 的 normalizeLanguage 同口径）。
+	if rec := postJSON(t, h, "/api/settings", map[string]any{"language": "fr"}); rec.Code != 200 {
+		t.Fatalf("未知语言应回落而不是报错：%s", rec.Body.String())
+	}
+	if st := get(t, h, "/api/state"); !strings.Contains(st.Body.String(), `"language":"zh"`) {
+		t.Fatalf("未知语言应回落 zh：%s", st.Body.String())
+	}
+	s.Stop()
+}
+
 /* ── 页面资源 ── */
 
 func TestPageServed(t *testing.T) {
