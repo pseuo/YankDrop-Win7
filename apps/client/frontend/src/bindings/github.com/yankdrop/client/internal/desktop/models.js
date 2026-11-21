@@ -321,6 +321,51 @@ export class BookmarkDTO {
 }
 
 /**
+ * ChatBackupDTO 是备份/恢复操作的结果摘要。
+ */
+export class ChatBackupDTO {
+    /**
+     * Creates a new ChatBackupDTO instance.
+     * @param {Partial<ChatBackupDTO>} [$$source = {}] - The source object to create the ChatBackupDTO.
+     */
+    constructor($$source = {}) {
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["path"] = undefined;
+        }
+        if (!("fileCount" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["fileCount"] = 0;
+        }
+        if (!("totalBytes" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["totalBytes"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ChatBackupDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {ChatBackupDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ChatBackupDTO(/** @type {Partial<ChatBackupDTO>} */($$parsedSource));
+    }
+}
+
+/**
  * ChatContactDTO 是联系人列表的一行，已与当前在线设备合并：
  * Online / Addr / ChatPort 由 peers 快照按指纹回填，列表不必再拉一次设备。
  */
@@ -407,6 +452,96 @@ export class ChatContactDTO {
     static createFrom($$source = {}) {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new ChatContactDTO(/** @type {Partial<ChatContactDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * ChatUnreadDTO 是未读汇总快照（EventChatUnread 的载荷，也是 ChatUnreadState 的返回值）。
+ */
+export class ChatUnreadDTO {
+    /**
+     * Creates a new ChatUnreadDTO instance.
+     * @param {Partial<ChatUnreadDTO>} [$$source = {}] - The source object to create the ChatUnreadDTO.
+     */
+    constructor($$source = {}) {
+        if (!("total" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["total"] = 0;
+        }
+        if (!("items" in $$source)) {
+            /**
+             * @member
+             * @type {ChatUnreadItemDTO[]}
+             */
+            this["items"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ChatUnreadDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {ChatUnreadDTO}
+     */
+    static createFrom($$source = {}) {
+        const $$createField1_0 = $$createType1;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("items" in $$parsedSource) {
+            $$parsedSource["items"] = $$createField1_0($$parsedSource["items"]);
+        }
+        return new ChatUnreadDTO(/** @type {Partial<ChatUnreadDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * ChatUnreadItemDTO 是一个有未读的会话。
+ */
+export class ChatUnreadItemDTO {
+    /**
+     * Creates a new ChatUnreadItemDTO instance.
+     * @param {Partial<ChatUnreadItemDTO>} [$$source = {}] - The source object to create the ChatUnreadItemDTO.
+     */
+    constructor($$source = {}) {
+        if (!("id" in $$source)) {
+            /**
+             * ID 是会话键：1 对 1 是对端指纹（小写），群聊是房间 ID。
+             * @member
+             * @type {string}
+             */
+            this["id"] = "";
+        }
+        if (!("name" in $$source)) {
+            /**
+             * Name 是展示名（联系人备注 / 房间名），供托盘菜单直接点名。
+             * @member
+             * @type {string}
+             */
+            this["name"] = "";
+        }
+        if (!("count" in $$source)) {
+            /**
+             * Count 是这个会话的未读条数。
+             * @member
+             * @type {number}
+             */
+            this["count"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ChatUnreadItemDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {ChatUnreadItemDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ChatUnreadItemDTO(/** @type {Partial<ChatUnreadItemDTO>} */($$parsedSource));
     }
 }
 
@@ -649,12 +784,95 @@ export class ClientNoticeFeedDTO {
      * @returns {ClientNoticeFeedDTO}
      */
     static createFrom($$source = {}) {
-        const $$createField0_0 = $$createType1;
+        const $$createField0_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("notices" in $$parsedSource) {
             $$parsedSource["notices"] = $$createField0_0($$parsedSource["notices"]);
         }
         return new ClientNoticeFeedDTO(/** @type {Partial<ClientNoticeFeedDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * DriveStateDTO 是网盘共享的当前状态。
+ */
+export class DriveStateDTO {
+    /**
+     * Creates a new DriveStateDTO instance.
+     * @param {Partial<DriveStateDTO>} [$$source = {}] - The source object to create the DriveStateDTO.
+     */
+    constructor($$source = {}) {
+        if (!("active" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["active"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["url"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["port"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["token"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * Root 是共享根目录（未设置时为空，前端据此引导先选目录）。
+             * @member
+             * @type {string | undefined}
+             */
+            this["root"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * UploadEnabled 表示对方页面上是否存在上传卡（主人设置了口令）。
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["uploadEnabled"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["error"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * ExpiresAt 是令牌过期时间（Unix 秒），0 表示未知。网盘令牌 7 天一换。
+             * @member
+             * @type {number | undefined}
+             */
+            this["expiresAt"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new DriveStateDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {DriveStateDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new DriveStateDTO(/** @type {Partial<DriveStateDTO>} */($$parsedSource));
     }
 }
 
@@ -700,6 +918,45 @@ export class FileDTO {
     static createFrom($$source = {}) {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new FileDTO(/** @type {Partial<FileDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * FileDigestDTO 是「文件名 + sha256」一行，传输报告与历史记录共用。
+ * Name 是清单里的相对路径（与发送时的待传清单一致）。
+ */
+export class FileDigestDTO {
+    /**
+     * Creates a new FileDigestDTO instance.
+     * @param {Partial<FileDigestDTO>} [$$source = {}] - The source object to create the FileDigestDTO.
+     */
+    constructor($$source = {}) {
+        if (!("name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["name"] = "";
+        }
+        if (!("sha256" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["sha256"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new FileDigestDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {FileDigestDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new FileDigestDTO(/** @type {Partial<FileDigestDTO>} */($$parsedSource));
     }
 }
 
@@ -816,6 +1073,25 @@ export class HistoryDTO {
              */
             this["peerFingerprint"] = undefined;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * PeerAddr 是本次发送的直连地址（IP:端口）。设备名会变、mDNS 不一定
+             * 还在，但「上次是连这个地址发的」永远是可用的重发兜底。
+             * @member
+             * @type {string | undefined}
+             */
+            this["peerAddr"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * Digests 是发送成功时的逐文件 sha256（接收侧为空：它落盘后随时能重算）。
+             * 留在历史里，「传输报告一键复制」对过去的任意一笔发送都可用，
+             * 与 web 端记录详情（A4）的审计口径对齐。
+             * @member
+             * @type {FileDigestDTO[] | undefined}
+             */
+            this["digests"] = undefined;
+        }
 
         Object.assign(this, $$source);
     }
@@ -826,12 +1102,90 @@ export class HistoryDTO {
      * @returns {HistoryDTO}
      */
     static createFrom($$source = {}) {
-        const $$createField12_0 = $$createType2;
+        const $$createField12_0 = $$createType4;
+        const $$createField15_0 = $$createType6;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("paths" in $$parsedSource) {
             $$parsedSource["paths"] = $$createField12_0($$parsedSource["paths"]);
         }
+        if ("digests" in $$parsedSource) {
+            $$parsedSource["digests"] = $$createField15_0($$parsedSource["digests"]);
+        }
         return new HistoryDTO(/** @type {Partial<HistoryDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * HistoryFilterDTO 是记录导出的过滤条件，口径与记录页界面上那组筛选一致
+ * （搜索框 / 设备下拉 / 方向与失败段选 / 时间窗）。前端传当前筛选，
+ * 导出的就是「看到的」——导出内容与界面显示对不上，审计就会出错。
+ */
+export class HistoryFilterDTO {
+    /**
+     * Creates a new HistoryFilterDTO instance.
+     * @param {Partial<HistoryFilterDTO>} [$$source = {}] - The source object to create the HistoryFilterDTO.
+     */
+    constructor($$source = {}) {
+        if (/** @type {any} */(false)) {
+            /**
+             * Direction 是 send / recv；空 = 不限。
+             * @member
+             * @type {string | undefined}
+             */
+            this["direction"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * FailOnly 为 true 时只导出失败记录（界面的「失败」段选）。
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["failOnly"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * Peer 是对端名精确匹配（与设备下拉一致）；空 = 不限。
+             * @member
+             * @type {string | undefined}
+             */
+            this["peer"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * Query 是包含式搜索（文件名 / 设备 / 路径 / 错误，大小写不敏感），与搜索框一致。
+             * @member
+             * @type {string | undefined}
+             */
+            this["query"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * Since / Until 是 Unix 秒时间窗，0 = 不限。「今天 / 近 7 天 / 近 30 天」
+             * 由前端换算成 Since 传入，与界面同一套边界。
+             * @member
+             * @type {number | undefined}
+             */
+            this["since"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["until"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new HistoryFilterDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {HistoryFilterDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new HistoryFilterDTO(/** @type {Partial<HistoryFilterDTO>} */($$parsedSource));
     }
 }
 
@@ -895,6 +1249,24 @@ export class InstallerDTO {
              * @type {number}
              */
             this["size"] = 0;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * Version 是从 zip 内 VERSION 条目或文件名解析出的安装包版本；
+             * 两处都解析不出时为空（不猜——猜错就是把旧版发出去）。
+             * @member
+             * @type {string | undefined}
+             */
+            this["version"] = undefined;
+        }
+        if (!("versionMatch" in $$source)) {
+            /**
+             * VersionMatch 表示 Version 与当前客户端一致。不一致时后端拒绝直传：
+             * 「发他新版」发出去一份旧包，等于亲手加剧版本碎片。
+             * @member
+             * @type {boolean}
+             */
+            this["versionMatch"] = false;
         }
 
         Object.assign(this, $$source);
@@ -1029,6 +1401,65 @@ export class LanShareStateDTO {
     static createFrom($$source = {}) {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new LanShareStateDTO(/** @type {Partial<LanShareStateDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * MountStateDTO 是网络盘映射状态，不返回密码。
+ */
+export class MountStateDTO {
+    /**
+     * Creates a new MountStateDTO instance.
+     * @param {Partial<MountStateDTO>} [$$source = {}] - The source object to create the MountStateDTO.
+     */
+    constructor($$source = {}) {
+        if (!("active" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["active"] = false;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["protocol"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["source"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["mountPoint"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["error"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new MountStateDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {MountStateDTO}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new MountStateDTO(/** @type {Partial<MountStateDTO>} */($$parsedSource));
     }
 }
 
@@ -1277,7 +1708,7 @@ export class ReactEventDTO {
      * @returns {ReactEventDTO}
      */
     static createFrom($$source = {}) {
-        const $$createField2_0 = $$createType4;
+        const $$createField2_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("reactions" in $$parsedSource) {
             $$parsedSource["reactions"] = $$createField2_0($$parsedSource["reactions"]);
@@ -1352,6 +1783,15 @@ export class ReceiveStateDTO {
              * @type {string | undefined}
              */
             this["fingerprint"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * Mode 是当前接收三态（online/dnd/invisible）。空值按 online 处理；
+             * 前端据此在收件页显示「勿扰中 / 隐身中」徽标。
+             * @member
+             * @type {string | undefined}
+             */
+            this["mode"] = undefined;
         }
 
         Object.assign(this, $$source);
@@ -1483,7 +1923,7 @@ export class RoomDTO {
      * @returns {RoomDTO}
      */
     static createFrom($$source = {}) {
-        const $$createField4_0 = $$createType6;
+        const $$createField4_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("members" in $$parsedSource) {
             $$parsedSource["members"] = $$createField4_0($$parsedSource["members"]);
@@ -1526,8 +1966,8 @@ export class RoomInviteResult {
      * @returns {RoomInviteResult}
      */
     static createFrom($$source = {}) {
-        const $$createField0_0 = $$createType7;
-        const $$createField1_0 = $$createType8;
+        const $$createField0_0 = $$createType11;
+        const $$createField1_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("room" in $$parsedSource) {
             $$parsedSource["room"] = $$createField0_0($$parsedSource["room"]);
@@ -1633,8 +2073,8 @@ export class RoomThreadDTO {
      * @returns {RoomThreadDTO}
      */
     static createFrom($$source = {}) {
-        const $$createField0_0 = $$createType7;
-        const $$createField1_0 = $$createType10;
+        const $$createField0_0 = $$createType11;
+        const $$createField1_0 = $$createType14;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("room" in $$parsedSource) {
             $$parsedSource["room"] = $$createField0_0($$parsedSource["room"]);
@@ -1643,6 +2083,112 @@ export class RoomThreadDTO {
             $$parsedSource["messages"] = $$createField1_0($$parsedSource["messages"]);
         }
         return new RoomThreadDTO(/** @type {Partial<RoomThreadDTO>} */($$parsedSource));
+    }
+}
+
+/**
+ * ScheduledSendDTO 是一条定时发送任务。
+ */
+export class ScheduledSendDTO {
+    /**
+     * Creates a new ScheduledSendDTO instance.
+     * @param {Partial<ScheduledSendDTO>} [$$source = {}] - The source object to create the ScheduledSendDTO.
+     */
+    constructor($$source = {}) {
+        if (!("id" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["id"] = "";
+        }
+        if (!("at" in $$source)) {
+            /**
+             * 计划发送时刻（Unix 秒）
+             * @member
+             * @type {number}
+             */
+            this["at"] = 0;
+        }
+        if (!("addrs" in $$source)) {
+            /**
+             * Addrs 是目标地址（IP:端口 或设备名解析前的原样地址）；Fingerprints
+             * 是 addr → 期望指纹（可缺省：靠 mDNS/书签兜底解析）。
+             * @member
+             * @type {string[]}
+             */
+            this["addrs"] = [];
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {{ [_ in string]?: string } | undefined}
+             */
+            this["fingerprints"] = undefined;
+        }
+        if (!("files" in $$source)) {
+            /**
+             * @member
+             * @type {FileDTO[]}
+             */
+            this["files"] = [];
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["note"] = undefined;
+        }
+        if (!("createdAt" in $$source)) {
+            /**
+             * CreatedAt 是任务创建时刻（Unix 秒，列表排序用）。
+             * @member
+             * @type {number}
+             */
+            this["createdAt"] = 0;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * State: pending / sent / failed / canceled / expired。终态保留给
+             * 前端展示，直到用户清掉或被新的任务挤出。
+             * @member
+             * @type {string | undefined}
+             */
+            this["state"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * Error 是终态失败时的一次性原因（不重试，避免深夜静默重传）。
+             * @member
+             * @type {string | undefined}
+             */
+            this["error"] = undefined;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ScheduledSendDTO instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {ScheduledSendDTO}
+     */
+    static createFrom($$source = {}) {
+        const $$createField2_0 = $$createType4;
+        const $$createField3_0 = $$createType12;
+        const $$createField4_0 = $$createType16;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("addrs" in $$parsedSource) {
+            $$parsedSource["addrs"] = $$createField2_0($$parsedSource["addrs"]);
+        }
+        if ("fingerprints" in $$parsedSource) {
+            $$parsedSource["fingerprints"] = $$createField3_0($$parsedSource["fingerprints"]);
+        }
+        if ("files" in $$parsedSource) {
+            $$parsedSource["files"] = $$createField4_0($$parsedSource["files"]);
+        }
+        return new ScheduledSendDTO(/** @type {Partial<ScheduledSendDTO>} */($$parsedSource));
     }
 }
 
@@ -1833,6 +2379,42 @@ export class SettingsDTO {
         }
         if (/** @type {any} */(false)) {
             /**
+             * *
+             * 	 * RecvSpeedLimitMBps 是**接收**限速（MB/s），0 表示不限。
+             * 	 * 发送限速管的是「我发出去多快」；这一条管「别人发进来我收多快」——
+             * 	 * 一边录屏/开会一边收大文件时，磁盘与网卡不该被吃满。
+             * @member
+             * @type {number | undefined}
+             */
+            this["recvSpeedLimitMBps"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
+             * 	 * CopyHashOnReceive 为 true 时，一笔校验通过的接收完成后，
+             * 	 * 把首个落盘文件的 sha256 复制进剪贴板（并发到 toast）。
+             * 	 * 对接「传完要登记/比对」的工作流：哈希收端本来就算了，复制是零成本。
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["copyHashOnReceive"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
+             * 	 * RecvCommand 是接收完成后执行的自定义命令（留空 = 不执行）。
+             * 	 *
+             * 	 * 环境变量注入：YANKDROP_FILES（分号分隔的落盘路径）、YANKDROP_DEST
+             * 	 * （收件目录）、YANKDROP_COUNT（文件数）。异步执行、30 秒超时，
+             * 	 * 失败只记日志不弹错——收件本身已经成功，后处理不该让它标红。
+             * 	 * 典型用途：落盘后自动跑一遍杀毒扫描 / 归档脚本。
+             * @member
+             * @type {string | undefined}
+             */
+            this["recvCommand"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
              * LanShareEnabled 决定是否开启「手机扫码互传」（内嵌 HTTP 页面）。默认关。
              * @member
              * @type {boolean | undefined}
@@ -1849,11 +2431,120 @@ export class SettingsDTO {
         }
         if (/** @type {any} */(false)) {
             /**
+             * *
+             * 	 * DriveEnabled 决定是否开启「网盘」共享（internal/drive 的内嵌页面）。
+             * 	 *
+             * 	 * 与手机互传的分工：互传是「临时的、明确的」（开放哪几个文件、开多久
+             * 	 * 都由当次操作决定），网盘是「常驻的、按目录的」——指定一个文件夹，
+             * 	 * 里面的一切自动可被同网设备浏览下载。默认关：常驻共享必须显式打开。
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["driveEnabled"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * DrivePort 是网盘页面用的端口，0 = 随接收端口偏移（互传占 +1，网盘占 +2）。
+             * @member
+             * @type {number | undefined}
+             */
+            this["drivePort"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * DriveDir 是网盘的共享根目录，空 = 未设置（开启时会被要求先选）。
+             * 只把这个目录里的内容共享出去，目录之外的任何路径一律不可达。
+             * @member
+             * @type {string | undefined}
+             */
+            this["driveDir"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
+             * 	 * DriveUploadPass 是网盘的上传口令，空 = 上传功能整体关闭（默认只读）。
+             * 	 *
+             * 	 * 存放在 settings.json（0600，与 TransferPassphrase 同级的本机秘密），
+             * 	 * 只在局域网页面里参与核对，永不出网、永不入日志。对方页面拿到口令后
+             * 	 * 只存在浏览器内存里、逐请求携带——借用手机的人默认没有写权限。
+             * @member
+             * @type {string | undefined}
+             */
+            this["driveUploadPass"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * DriveDuration 是本次网盘开放时长：30m / 2h / today / 7d（默认）。
+             * @member
+             * @type {string | undefined}
+             */
+            this["driveDuration"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * MountProtocol 是远程网络盘协议：smb 或 webdav。
+             * @member
+             * @type {string | undefined}
+             */
+            this["mountProtocol"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * MountSource 是 SMB UNC 路径或 WebDAV http(s) 地址。
+             * @member
+             * @type {string | undefined}
+             */
+            this["mountSource"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["mountUsername"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * MountPassword 仅存本机设置文件，不会进入状态 DTO、命令行或日志。
+             * @member
+             * @type {string | undefined}
+             */
+            this["mountPassword"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * MountPoint 是 Windows 盘符，如 Z:。
+             * @member
+             * @type {string | undefined}
+             */
+            this["mountPoint"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
              * HotkeyEnabled 决定是否注册全局热键「把剪贴板发给上次那台设备」。
+             * 主开关：下面的三个加速键只在它为 true 时注册。
              * @member
              * @type {boolean | undefined}
              */
             this["hotkeyEnabled"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * HotkeyShow / HotkeyShot 是可选的全局热键（Wails 加速键格式，
+             * 如 "CmdOrCtrl+Shift+Y"），空 = 未启用。Show 呼出主窗口，
+             * Shot 触发聊天截图流程。与 HotkeyEnabled 同一口径：注册失败
+             * 只发 toast，绝不阻断启动。
+             * @member
+             * @type {string | undefined}
+             */
+            this["hotkeyShow"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["hotkeyShot"] = undefined;
         }
         if (/** @type {any} */(false)) {
             /**
@@ -1925,6 +2616,20 @@ export class SettingsDTO {
         if (/** @type {any} */(false)) {
             /**
              * *
+             * 	 * ChatRetentionDays 是聊天消息的保留期（天），0 = 永久保留（默认）。
+             * 	 *
+             * 	 * 聊天是常驻落盘的（会话 JSONL + 附件目录），与「传完即焚」的产品叙事
+             * 	 * 分属两个世界；这个设置把数据足迹的最小化承诺补回到聊天上：
+             * 	 * 用户显式选择保留期后，超期消息与不再被引用的附件由每日清理静默移除。
+             * 	 * 默认 0 是刻意保守——静默删用户聊天历史这种事，绝不能替用户做主。
+             * @member
+             * @type {number | undefined}
+             */
+            this["chatRetentionDays"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
              * 	 * TransferPassphrase 是可选的传输口令。
              * 	 *
              * 	 * 双方设置同一口令后，发送端在 manifest 握手里携带口令派生的 HMAC 证明，
@@ -1955,6 +2660,23 @@ export class SettingsDTO {
         if (/** @type {any} */(false)) {
             /**
              * *
+             * 	 * ReceiveMode 是接收的三态：online（默认）/ dnd（勿扰）/ invisible（隐身）。
+             * 	 *
+             * 	 * 场景很日常：开会、给别人演示、只想当发送方。逐单确认（RequireConfirm）
+             * 	 * 与白名单（TrustedOnly）都回答不了「接下来一小时谁都别发我」：
+             * 	 *   - 勿扰：监听与广播照开，投递一律自动拒收——对端拿到明确的「对方拒绝接收」，
+             * 	 *     本机不弹窗、不弹 toast（弹了就违背了勿扰的本意）；
+             * 	 *   - 隐身：停掉 mDNS 广播，设备表里看不见你；监听仍开着，知道直连地址的
+             * 	 *     设备照样能发，自己主动发别人完全不受影响。
+             * 	 * 存在设置里持久化，托盘与收件页都能一键切换（SetReceiveMode）。
+             * @member
+             * @type {string | undefined}
+             */
+            this["receiveMode"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * *
              * 	 * AutoRules 是「自动接收规则」。
              * 	 *
              * 	 * 默认全关：开了规则就意味着「有些投递不问你了」，
@@ -1974,10 +2696,10 @@ export class SettingsDTO {
      * @returns {SettingsDTO}
      */
     static createFrom($$source = {}) {
-        const $$createField29_0 = $$createType11;
+        const $$createField46_0 = $$createType17;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("autoRules" in $$parsedSource) {
-            $$parsedSource["autoRules"] = $$createField29_0($$parsedSource["autoRules"]);
+            $$parsedSource["autoRules"] = $$createField46_0($$parsedSource["autoRules"]);
         }
         return new SettingsDTO(/** @type {Partial<SettingsDTO>} */($$parsedSource));
     }
@@ -2134,7 +2856,7 @@ export class StatsDTO {
      * @returns {StatsDTO}
      */
     static createFrom($$source = {}) {
-        const $$createField8_0 = $$createType12;
+        const $$createField8_0 = $$createType18;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("perDay" in $$parsedSource) {
             $$parsedSource["perDay"] = $$createField8_0($$parsedSource["perDay"]);
@@ -2305,16 +3027,22 @@ export class UpdateDTO {
 }
 
 // Private type creation functions
-const $$createType0 = ClientNoticeDTO.createFrom;
+const $$createType0 = ChatUnreadItemDTO.createFrom;
 const $$createType1 = $Create.Array($$createType0);
-const $$createType2 = $Create.Array($Create.Any);
-const $$createType3 = chat$0.Reaction.createFrom;
-const $$createType4 = $Create.Array($$createType3);
-const $$createType5 = RoomMemberDTO.createFrom;
+const $$createType2 = ClientNoticeDTO.createFrom;
+const $$createType3 = $Create.Array($$createType2);
+const $$createType4 = $Create.Array($Create.Any);
+const $$createType5 = FileDigestDTO.createFrom;
 const $$createType6 = $Create.Array($$createType5);
-const $$createType7 = RoomDTO.createFrom;
-const $$createType8 = $Create.Map($Create.Any, $Create.Any);
-const $$createType9 = chat$0.Message.createFrom;
+const $$createType7 = chat$0.Reaction.createFrom;
+const $$createType8 = $Create.Array($$createType7);
+const $$createType9 = RoomMemberDTO.createFrom;
 const $$createType10 = $Create.Array($$createType9);
-const $$createType11 = AutoRulesDTO.createFrom;
-const $$createType12 = $Create.Array($Create.Any);
+const $$createType11 = RoomDTO.createFrom;
+const $$createType12 = $Create.Map($Create.Any, $Create.Any);
+const $$createType13 = chat$0.Message.createFrom;
+const $$createType14 = $Create.Array($$createType13);
+const $$createType15 = FileDTO.createFrom;
+const $$createType16 = $Create.Array($$createType15);
+const $$createType17 = AutoRulesDTO.createFrom;
+const $$createType18 = $Create.Array($Create.Any);

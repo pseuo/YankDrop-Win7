@@ -4,7 +4,7 @@ import js from '@eslint/js';
 //
 // 定位是**兜底护栏**而不是风格警察：格式交给 Prettier（暂未引入），
 // 这里只拦会真出事的——未定义变量、未使用变量、误用 ==、丢 await 等。
-// main.js 有四千行存量代码，规则刻意保守：能全绿地跑起来，才有资格拦新代码。
+// main.js 已按域拆分（2026-11-20），存量警告为 35 条 no-unused-vars/no-useless-assignment 类，规则仍刻意保守，逐步收紧。
 
 // 浏览器全局（Wails WebView2 环境 + Web API）。不引入 globals 包，
 // 按本项目实际用到的列，少一个再补一个。
@@ -13,7 +13,7 @@ const browserGlobals = {
   location: 'readonly', history: 'readonly', localStorage: 'readonly',
   console: 'readonly', alert: 'readonly', confirm: 'readonly',
   fetch: 'readonly', URL: 'readonly', URLSearchParams: 'readonly',
-  FormData: 'readonly', Blob: 'readonly', File: 'readonly', Image: 'readonly',
+  FormData: 'readonly', Blob: 'readonly', File: 'readonly', Image: 'readonly', MediaRecorder: 'readonly',
   Event: 'readonly', CustomEvent: 'readonly', HTMLElement: 'readonly',
   Element: 'readonly', MutationObserver: 'readonly', ResizeObserver: 'readonly',
   IntersectionObserver: 'readonly', matchMedia: 'readonly',

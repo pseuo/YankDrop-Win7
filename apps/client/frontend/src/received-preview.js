@@ -1,4 +1,7 @@
-const PREVIEW_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf']);
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const VIDEO_TYPES = new Set(['video/mp4', 'video/webm']);
+const AUDIO_TYPES = new Set(['audio/mpeg', 'audio/wav', 'audio/ogg']);
+const PREVIEW_TYPES = new Set([...IMAGE_TYPES, ...VIDEO_TYPES, ...AUDIO_TYPES, 'application/pdf']);
 
 export async function openReceivedPreview({ api, path, name = '', language = 'zh', onClose = () => {} }) {
   if (!api || typeof api.readReceivedAttachment !== 'function') {
@@ -45,11 +48,25 @@ export async function openReceivedPreview({ api, path, name = '', language = 'zh
     content.src = url;
     content.setAttribute('sandbox', '');
     Object.assign(content.style, { width: 'min(100%, 1100px)', height: '100%', minHeight: '300px', border: '0', background: '#fff' });
-  } else {
+  } else if (VIDEO_TYPES.has(attachment.mime) || AUDIO_TYPES.has(attachment.mime)) {
+    content = document.createElement(VIDEO_TYPES.has(attachment.mime) ? 'video' : 'audio');
+    content.controls = true;
+    content.preload = 'metadata';
+    content.src = url;
+    if (VIDEO_TYPES.has(attachment.mime)) {
+      content.playsInline = true;
+      Object.assign(content.style, { display: 'block', maxWidth: '100%', maxHeight: '100%' });
+    } else {
+      content.setAttribute('aria-label', name || (language === 'en' ? 'Audio preview' : '音频预览'));
+      content.style.width = 'min(100%, 720px)';
+    }
+  } else if (IMAGE_TYPES.has(attachment.mime)) {
     content = document.createElement('img');
     content.alt = name || '';
     content.src = url;
     Object.assign(content.style, { display: 'block', maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' });
+  } else {
+    throw new Error('文件无法预览');
   }
   stage.append(content);
   overlay.append(header, stage);

@@ -27,6 +27,13 @@ export const Kind = {
      * 需要 4.0 及以上两端支持；老版本收到会拒收该消息（ack 报不支持类型）。
      */
     KindBigFile: "bigfile",
+
+    /**
+     * KindVoice 是语音消息：与 image / file 同通道传字节（≤ MaxAttachmentBytes），
+     * 前端录制成 webm/opus 后按附件发送，气泡上直接内嵌播放。
+     * 与 bigfile 同款降级：老版本对端拒收（ack 报不支持类型）。
+     */
+    KindVoice: "voice",
 };
 
 /**
@@ -174,6 +181,23 @@ export class Message {
              */
             this["reactions"] = undefined;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * Mentions 是被 @ 的成员指纹列表（随帧透传落库；接收端判断「有人 @ 我」）。
+             * @member
+             * @type {string[] | undefined}
+             */
+            this["mentions"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * ReadAt 是对端确认已读的时刻（Unix 毫秒，仅 out 消息有值）。
+             * 独立于会话 JSONL 存（reads.json），落库时由读取层合入，同 Reactions。
+             * @member
+             * @type {number | undefined}
+             */
+            this["readAt"] = undefined;
+        }
         if (!("ts" in $$source)) {
             /**
              * TS 是消息时刻（Unix 毫秒）。收到的消息以**本机收到**的时刻为准。
@@ -208,9 +232,13 @@ export class Message {
      */
     static createFrom($$source = {}) {
         const $$createField17_0 = $$createType1;
+        const $$createField18_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("reactions" in $$parsedSource) {
             $$parsedSource["reactions"] = $$createField17_0($$parsedSource["reactions"]);
+        }
+        if ("mentions" in $$parsedSource) {
+            $$parsedSource["mentions"] = $$createField18_0($$parsedSource["mentions"]);
         }
         return new Message(/** @type {Partial<Message>} */($$parsedSource));
     }
@@ -274,3 +302,4 @@ export class Reaction {
 // Private type creation functions
 const $$createType0 = Reaction.createFrom;
 const $$createType1 = $Create.Array($$createType0);
+const $$createType2 = $Create.Array($Create.Any);

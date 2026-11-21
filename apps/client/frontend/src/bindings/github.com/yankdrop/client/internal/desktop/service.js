@@ -69,6 +69,15 @@ export function BookmarkAddr(addr, name, fingerprint) {
 }
 
 /**
+ * CancelScheduledSend 取消一条 pending 任务（终态任务返回 false）。
+ * @param {string} id
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function CancelScheduledSend(id) {
+    return $Call.ByID(602240423, id);
+}
+
+/**
  * CancelTransfer 取消当前所有进行中的传输（发送批次 / 接收中的这一笔）。
  * @returns {$CancellablePromise<void>}
  */
@@ -91,6 +100,17 @@ export function ChatAddContact(fp, name) {
 }
 
 /**
+ * ChatBackup 把聊天数据整棵打包成一个 zip，存到用户选择的位置。
+ * 附件可能很大：流式拷贝（zip.Writer 支持流式 entry），不整读进内存。
+ * @returns {$CancellablePromise<$models.ChatBackupDTO | null>}
+ */
+export function ChatBackup() {
+    return $Call.ByID(860667052).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType3($result);
+    }));
+}
+
+/**
  * ChatCaptureScreenshot 抓取全部显示器的拼接画面，存为聊天附件并返回信息。
  * 多显示器时按系统排列横向拼接——聊天场景几乎总是单屏，多屏只是不丢内容。
  * 
@@ -101,8 +121,18 @@ export function ChatAddContact(fp, name) {
  */
 export function ChatCaptureScreenshot(hideSelf) {
     return $Call.ByID(855396844, hideSelf).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType3($result);
+        return $$createType5($result);
     }));
+}
+
+/**
+ * ChatClearUnread 是前端的托盘未读清零入口：打开会话 / 群会话在打开状态下
+ * 收到新消息时调用。conv 为空 = 全部清零（页面重载后对账）。
+ * @param {string} conv
+ * @returns {$CancellablePromise<void>}
+ */
+export function ChatClearUnread(conv) {
+    return $Call.ByID(1997579224, conv);
 }
 
 /**
@@ -111,8 +141,17 @@ export function ChatCaptureScreenshot(hideSelf) {
  */
 export function ChatContacts() {
     return $Call.ByID(3532592563).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType4($result);
+        return $$createType6($result);
     }));
+}
+
+/**
+ * ChatCopyAttachmentToDrive publishes one local chat attachment into the active drive root.
+ * @param {string} path
+ * @returns {$CancellablePromise<string>}
+ */
+export function ChatCopyAttachmentToDrive(path) {
+    return $Call.ByID(4049678989, path);
 }
 
 /**
@@ -125,7 +164,7 @@ export function ChatContacts() {
  */
 export function ChatCreateRoom(name, memberFPs) {
     return $Call.ByID(1848209989, name, memberFPs).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType6($result);
+        return $$createType8($result);
     }));
 }
 
@@ -143,8 +182,19 @@ export function ChatCreateRoom(name, memberFPs) {
  */
 export function ChatCropShot(path, x, y, w, h) {
     return $Call.ByID(517489364, path, x, y, w, h).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType3($result);
+        return $$createType5($result);
     }));
+}
+
+/**
+ * ChatEdit 修改自己发出的一条文本消息（1 对 1 / 群聊均可）。
+ * @param {string} conv
+ * @param {string} msgID
+ * @param {string} text
+ * @returns {$CancellablePromise<void>}
+ */
+export function ChatEdit(conv, msgID, text) {
+    return $Call.ByID(3021698870, conv, msgID, text);
 }
 
 /**
@@ -167,7 +217,7 @@ export function ChatExport(conv, format) {
  */
 export function ChatHistory(fp, limit) {
     return $Call.ByID(1221512330, fp, limit).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType8($result);
+        return $$createType10($result);
     }));
 }
 
@@ -180,7 +230,20 @@ export function ChatHistory(fp, limit) {
  */
 export function ChatInviteMembers(roomID, memberFPs) {
     return $Call.ByID(3233617054, roomID, memberFPs).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType6($result);
+        return $$createType8($result);
+    }));
+}
+
+/**
+ * ChatKickMember 把一位成员移出群聊（仅群主）。被踢者在线时收到 gkick
+ * 删房保历史；离线者收不到，但名册已无它，下次同步自然出局。
+ * @param {string} roomID
+ * @param {string} memberFP
+ * @returns {$CancellablePromise<$models.RoomDTO | null>}
+ */
+export function ChatKickMember(roomID, memberFP) {
+    return $Call.ByID(2789302550, roomID, memberFP).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType12($result);
     }));
 }
 
@@ -195,6 +258,18 @@ export function ChatInviteMembers(roomID, memberFPs) {
  */
 export function ChatLeaveRoom(roomID) {
     return $Call.ByID(777804718, roomID);
+}
+
+/**
+ * ChatMarkRead 把一批「我已读的 1 对 1 来信」落盘并尽力回执给对端。
+ * 前端在会话打开且窗口聚焦时调用；reads.json 去重，重复调用只回执增量。
+ * 只对真实存在的来信回执：凭空的 ID 不落盘也不外发（防灌帧）。
+ * @param {string} fp
+ * @param {string[]} msgIDs
+ * @returns {$CancellablePromise<void>}
+ */
+export function ChatMarkRead(fp, msgIDs) {
+    return $Call.ByID(271497511, fp, msgIDs);
 }
 
 /**
@@ -246,7 +321,7 @@ export function ChatPullRoom(roomID) {
  */
 export function ChatReact(conv, msgID, emoji, on) {
     return $Call.ByID(362743541, conv, msgID, emoji, on).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType10($result);
+        return $$createType14($result);
     }));
 }
 
@@ -261,7 +336,7 @@ export function ChatReact(conv, msgID, emoji, on) {
  */
 export function ChatReadAttachment(path) {
     return $Call.ByID(3484355071, path).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType12($result);
+        return $$createType16($result);
     }));
 }
 
@@ -275,7 +350,7 @@ export function ChatReadAttachment(path) {
  */
 export function ChatReadShot(path) {
     return $Call.ByID(1114418250, path).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType12($result);
+        return $$createType16($result);
     }));
 }
 
@@ -285,6 +360,16 @@ export function ChatReadShot(path) {
  */
 export function ChatReady() {
     return $Call.ByID(413915041);
+}
+
+/**
+ * ChatRecall 撤回一条自己发出的消息（1 对 1 / 群聊均可，不限时）。
+ * @param {string} conv
+ * @param {string} msgID
+ * @returns {$CancellablePromise<void>}
+ */
+export function ChatRecall(conv, msgID) {
+    return $Call.ByID(559016151, conv, msgID);
 }
 
 /**
@@ -309,6 +394,18 @@ export function ChatRenameContact(fp, name) {
 }
 
 /**
+ * ChatRestore 从用户选择的备份 zip 恢复聊天数据（覆盖同名文件）。
+ * 校验从严：entry 名、白名单、总量任一不过闸就整包拒绝——恢复是
+ * 覆盖性操作，半包数据比不恢复更糟。
+ * @returns {$CancellablePromise<$models.ChatBackupDTO | null>}
+ */
+export function ChatRestore() {
+    return $Call.ByID(3895976288).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType3($result);
+    }));
+}
+
+/**
  * ChatRoomHistory 返回房间会话（房间元数据 + 消息，时间正序）。
  * @param {string} roomID
  * @param {number} limit
@@ -316,7 +413,7 @@ export function ChatRenameContact(fp, name) {
  */
 export function ChatRoomHistory(roomID, limit) {
     return $Call.ByID(285425355, roomID, limit).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType14($result);
+        return $$createType18($result);
     }));
 }
 
@@ -326,7 +423,7 @@ export function ChatRoomHistory(roomID, limit) {
  */
 export function ChatRooms() {
     return $Call.ByID(1323640286).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType16($result);
+        return $$createType19($result);
     }));
 }
 
@@ -341,7 +438,7 @@ export function ChatRooms() {
  */
 export function ChatSearch(query, conv, fromTS, toTS) {
     return $Call.ByID(2960044914, query, conv, fromTS, toTS).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType8($result);
+        return $$createType10($result);
     }));
 }
 
@@ -370,7 +467,7 @@ export function ChatSelfFP() {
  */
 export function ChatSend(fp, addr, kind, text, filePath, replyTo) {
     return $Call.ByID(3809758168, fp, addr, kind, text, filePath, replyTo).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType17($result);
+        return $$createType20($result);
     }));
 }
 
@@ -389,7 +486,20 @@ export function ChatSend(fp, addr, kind, text, filePath, replyTo) {
  */
 export function ChatSendRoom(roomID, kind, text, filePath, replyTo) {
     return $Call.ByID(3586923723, roomID, kind, text, filePath, replyTo).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType17($result);
+        return $$createType20($result);
+    }));
+}
+
+/**
+ * ChatSetRoomNotice 设置群公告（仅群主）。公告随 invite 名册同步下发，
+ * 在线成员立刻收到，离线成员由待邀请补发机制兜底。
+ * @param {string} roomID
+ * @param {string} notice
+ * @returns {$CancellablePromise<$models.RoomDTO | null>}
+ */
+export function ChatSetRoomNotice(roomID, notice) {
+    return $Call.ByID(3852747797, roomID, notice).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType12($result);
     }));
 }
 
@@ -405,24 +515,62 @@ export function ChatTogglePin(conv, pinned) {
 }
 
 /**
+ * ChatTransferOwner 把群主转让给一位成员（仅群主）。本机先改群主，
+ * 再向全体成员扇出 gowner（新主机从转让时刻的 Seq 继续编序）。
+ * @param {string} roomID
+ * @param {string} newHostFP
+ * @returns {$CancellablePromise<$models.RoomDTO | null>}
+ */
+export function ChatTransferOwner(roomID, newHostFP) {
+    return $Call.ByID(669824984, roomID, newHostFP).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType12($result);
+    }));
+}
+
+/**
+ * ChatTyping 发送「正在输入」提示（仅 1 对 1）。前端节流：输入中每 3 秒
+ * 至多调一次；对端离线或发送失败一律静默——这是提示，不是消息。
+ * @param {string} fp
+ * @returns {$CancellablePromise<void>}
+ */
+export function ChatTyping(fp) {
+    return $Call.ByID(3042653661, fp);
+}
+
+/**
+ * ChatUnreadState 返回托盘未读快照（前端首屏对账用；应用内角标以自己的为准）。
+ * @returns {$CancellablePromise<$models.ChatUnreadDTO>}
+ */
+export function ChatUnreadState() {
+    return $Call.ByID(3337586090).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType21($result);
+    }));
+}
+
+/**
  * CheckUpdate 检查是否有新版本。
  * 
  * 三条硬约束：
- * 1. ServerURL 为空 → 直接返回 not-configured，一个包都不发（纯局域网默认）。
- * 2. 失败一律吞掉并返回 offline，绝不弹 toast——「检查更新」失败不该打扰传文件的人。
- * 3. 只 GET 元数据，请求里不带任何本机标识（设备名/IP/对端/统计）。
- * 4. 明文 http 只对回环/局域网地址放行；公网走 http 视为链路不可信，
- *    返回 insecure 拒绝拉取（见 update.go 的 plainHTTPAllowed）。
+ *  1. ServerURL 为空 → 直接返回 not-configured，一个包都不发（纯局域网默认）。
+ *  2. 失败一律吞掉并返回 offline，绝不弹 toast——「检查更新」失败不该打扰传文件的人。
+ *  3. 只 GET 元数据，请求里不带任何本机标识（设备名/IP/对端/统计）。
+ *  4. 明文 http 只对回环/局域网地址放行；公网走 http 视为链路不可信，
+ *     返回 insecure 拒绝拉取（见 update.go 的 plainHTTPAllowed）。
  * @returns {$CancellablePromise<$models.UpdateDTO>}
  */
 export function CheckUpdate() {
     return $Call.ByID(2367906885).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType18($result);
+        return $$createType22($result);
     }));
 }
 
 /**
  * CheckUpdateAsync 在启动后台跑一次检查；静默跳过是常态，不打扰用户。
+ * 
+ * 之后每天静默复查一次：AirDrop 式常驻的托盘用户可能几周不重启，
+ * 只在启动后 1.2 秒查那一次，他们永远看不到新版——版本碎片治理
+ * 对这批最需要它的用户失效。复查仍是纯拉取，同一个新版只提示一次
+ * （lastUpdateNotified 去重），不重复弹条。
  * @returns {$CancellablePromise<void>}
  */
 export function CheckUpdateAsync() {
@@ -436,7 +584,7 @@ export function CheckUpdateAsync() {
  */
 export function CleanupPreview(days) {
     return $Call.ByID(4093729732, days).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType19($result);
+        return $$createType23($result);
     }));
 }
 
@@ -451,7 +599,7 @@ export function CleanupPreview(days) {
  */
 export function CleanupReceived(days) {
     return $Call.ByID(2070970139, days).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType19($result);
+        return $$createType23($result);
     }));
 }
 
@@ -484,7 +632,7 @@ export function CopyText(text) {
  */
 export function DescribePaths(paths) {
     return $Call.ByID(589724695, paths).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType21($result);
+        return $$createType25($result);
     }));
 }
 
@@ -523,6 +671,15 @@ export function ExportHistoryCSV() {
 }
 
 /**
+ * ExportHistoryCSVFiltered 按当前筛选导出传输记录（保存对话框与旧接口同一套）。
+ * @param {$models.HistoryFilterDTO} f
+ * @returns {$CancellablePromise<string>}
+ */
+export function ExportHistoryCSVFiltered(f) {
+    return $Call.ByID(1434500933, f);
+}
+
+/**
  * ExportSettings 通过原生保存对话框导出非敏感设置，不包含口令或身份密钥。
  * @returns {$CancellablePromise<string>}
  */
@@ -536,11 +693,17 @@ export function ExportSettings() {
  * 查找顺序：可执行文件同目录 → 用户下载目录。只认 zip，且文件名带 yankdrop
  * （避免把用户桌面随便一个 zip 当成安装包发出去）。
  * 便携包本身就放在发布目录搭档 exe，因此「解压即用」的用户天然具备直传能力。
+ * 
+ * 版本守卫（防「发他新版」发出去的是旧版）：每个候选都解出 VERSION 与
+ * 当前版本比对，**版本一致的优先**，同级才按修改时间。全部不一致时仍返回
+ * 最新的一个，但 VersionMatch=false——SendInstaller 会拒绝直传，前端转而
+ * 引导去下载页。Downloads 里躺着一份改过时间的旧 zip 时，单靠「取最新」
+ * 会反向加剧版本碎片，这一步是硬闸门。
  * @returns {$CancellablePromise<$models.InstallerDTO>}
  */
 export function FindInstaller() {
     return $Call.ByID(3468170865).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType22($result);
+        return $$createType26($result);
     }));
 }
 
@@ -559,7 +722,7 @@ export function ForgetTrusted(fingerprint) {
  */
 export function GetAppInfo() {
     return $Call.ByID(2329427111).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType23($result);
+        return $$createType27($result);
     }));
 }
 
@@ -568,7 +731,7 @@ export function GetAppInfo() {
  */
 export function GetAutoDrop() {
     return $Call.ByID(3287276182).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType24($result);
+        return $$createType28($result);
     }));
 }
 
@@ -581,7 +744,17 @@ export function GetAutoDrop() {
  */
 export function GetClientNotices() {
     return $Call.ByID(987301764).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType25($result);
+        return $$createType29($result);
+    }));
+}
+
+/**
+ * GetDrive 返回当前状态（前端首屏主动拉一次，避免只依赖事件）。
+ * @returns {$CancellablePromise<$models.DriveStateDTO>}
+ */
+export function GetDrive() {
+    return $Call.ByID(7194704).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType30($result);
     }));
 }
 
@@ -591,7 +764,17 @@ export function GetClientNotices() {
  */
 export function GetLanShare() {
     return $Call.ByID(3743668642).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType26($result);
+        return $$createType31($result);
+    }));
+}
+
+/**
+ * GetMount 返回当前网络盘映射状态。
+ * @returns {$CancellablePromise<$models.MountStateDTO>}
+ */
+export function GetMount() {
+    return $Call.ByID(450513829).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType32($result);
     }));
 }
 
@@ -601,17 +784,16 @@ export function GetLanShare() {
  */
 export function GetReceiveState() {
     return $Call.ByID(3801450054).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType27($result);
+        return $$createType33($result);
     }));
 }
 
 /**
- * GetSettings 返回当前设置。
  * @returns {$CancellablePromise<$models.SettingsDTO>}
  */
 export function GetSettings() {
     return $Call.ByID(908291749).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType28($result);
+        return $$createType34($result);
     }));
 }
 
@@ -637,7 +819,7 @@ export function InstallUpdate() {
  */
 export function ListBookmarks() {
     return $Call.ByID(4066219181).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType30($result);
+        return $$createType36($result);
     }));
 }
 
@@ -647,7 +829,7 @@ export function ListBookmarks() {
  */
 export function ListDevices() {
     return $Call.ByID(4098628663).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType32($result);
+        return $$createType38($result);
     }));
 }
 
@@ -657,7 +839,7 @@ export function ListDevices() {
  */
 export function ListHistory() {
     return $Call.ByID(3187141940).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType34($result);
+        return $$createType40($result);
     }));
 }
 
@@ -667,7 +849,17 @@ export function ListHistory() {
  */
 export function ListInterfaces() {
     return $Call.ByID(2331794684).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType36($result);
+        return $$createType42($result);
+    }));
+}
+
+/**
+ * ListScheduledSends 返回全部定时任务（按计划时刻正序）。
+ * @returns {$CancellablePromise<$models.ScheduledSendDTO[]>}
+ */
+export function ListScheduledSends() {
+    return $Call.ByID(1913657158).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType44($result);
     }));
 }
 
@@ -677,7 +869,7 @@ export function ListInterfaces() {
  */
 export function ListTrusted() {
     return $Call.ByID(3096859903).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType38($result);
+        return $$createType46($result);
     }));
 }
 
@@ -715,6 +907,18 @@ export function OpenNoticeLink(raw) {
 }
 
 /**
+ * OpenPendingText 处理外部唤起携带来的文本（yankdrop://send?text=…）：
+ * 主窗口叫到前台，把文本推给前端预填进发送页。
+ * URL 协议是给脚本 / 其他工具用的「一键发文本」入口；
+ * 选设备这一步仍然交给用户，不替他做决定。
+ * @param {string} text
+ * @returns {$CancellablePromise<void>}
+ */
+export function OpenPendingText(text) {
+    return $Call.ByID(2897734928, text);
+}
+
+/**
  * *
  *  * PauseTransfer 暂停/继续一笔正在发送的传输。
  *  *
@@ -749,12 +953,31 @@ export function PickDestDir() {
 }
 
 /**
+ * PickDriveDir 打开原生目录选择对话框并落盘为网盘根目录。
+ * 与 PickDestDir 同一套交互：选中即保存，并按需重启页面。
+ * @returns {$CancellablePromise<string>}
+ */
+export function PickDriveDir() {
+    return $Call.ByID(768486902);
+}
+
+/**
  * PickFiles 打开原生文件选择对话框，返回用户选中的文件（含路径）。
  * @returns {$CancellablePromise<$models.FileDTO[]>}
  */
 export function PickFiles() {
     return $Call.ByID(3206578288).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType21($result);
+        return $$createType25($result);
+    }));
+}
+
+/**
+ * PickFolderArchive packages a selected directory into a ZIP next to the source.
+ * @returns {$CancellablePromise<$models.FileDTO | null>}
+ */
+export function PickFolderArchive() {
+    return $Call.ByID(1926303597).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType47($result);
     }));
 }
 
@@ -783,7 +1006,7 @@ export function PinBookmark(addr, pinned) {
  */
 export function ProbeAddr(addr, fingerprint) {
     return $Call.ByID(451255693, addr, fingerprint).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType39($result);
+        return $$createType48($result);
     }));
 }
 
@@ -813,7 +1036,7 @@ export function QueueFiles(paths) {
 }
 
 /**
- * ReadReceivedAttachment 读取一条成功收件历史中实际落盘的图片或 PDF。
+ * ReadReceivedAttachment reads a small image, PDF, audio, or video file from successful receive history.
  * 
  * path 必须同时满足：
  *   - 出现在 OK=true、direction=recv 的历史记录 Paths 中；
@@ -827,7 +1050,7 @@ export function QueueFiles(paths) {
  */
 export function ReadReceivedAttachment(path) {
     return $Call.ByID(1621141078, path).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType12($result);
+        return $$createType16($result);
     }));
 }
 
@@ -882,6 +1105,21 @@ export function RevealPath(path) {
 
 /**
  * *
+ *  * RotateDriveToken 换一个令牌，旧二维码立即失效。
+ *  *
+ *  * 网盘的二维码可能贴在墙上、压在 NAS 标签下，比互传码更容易长期流传。
+ *  * 用户发现「刚才那个码谁都能扫」时，需要的是「换一把钥匙，其他都不变」：
+ *  * 目录、端口、口令都不动，只重建令牌。
+ * @returns {$CancellablePromise<$models.DriveStateDTO>}
+ */
+export function RotateDriveToken() {
+    return $Call.ByID(1782619270).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType30($result);
+    }));
+}
+
+/**
+ * *
  *  * RotateShareToken 换一个一次性令牌，旧二维码立即失效。
  *  *
  *  * 二维码会被拍照、被转发到群里、被投到会议大屏上。用户发现「刚才那个码
@@ -892,7 +1130,7 @@ export function RevealPath(path) {
  */
 export function RotateShareToken() {
     return $Call.ByID(4141058471).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType26($result);
+        return $$createType31($result);
     }));
 }
 
@@ -904,8 +1142,58 @@ export function RotateShareToken() {
  */
 export function SaveImageFile(name, b64) {
     return $Call.ByID(1051189672, name, b64).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType40($result);
+        return $$createType47($result);
     }));
+}
+
+/**
+ * SaveRecordingFile 把一段录音（base64 或 dataURL）写到临时目录，
+ * 返回待传清单项。语音消息的落盘点：前端 MediaRecorder 产出 webm/opus，
+ * 走这里落成临时文件后按 chat kind=voice 发送。
+ * 
+ * 内容嗅探不照搬 SaveImageFile：MediaRecorder 的音频容器是 webm，
+ * http.DetectContentType 会把 EBML 头认成 video/webm——这里放宽到
+ * audio/* 与 video/webm 都收，其余类型拒绝（防把任意二进制灌进聊天）。
+ * @param {string} name
+ * @param {string} b64
+ * @returns {$CancellablePromise<$models.FileDTO | null>}
+ */
+export function SaveRecordingFile(name, b64) {
+    return $Call.ByID(2618837990, name, b64).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType47($result);
+    }));
+}
+
+/**
+ * SaveShotEdit 把前端标注完成的截图（PNG base64 / dataURL）写回截图
+ * 暂存目录，返回与 ChatCaptureScreenshot 同形状的 ShotDTO——标注后的
+ * 图片沿用截图的既有发送 / 复用通道，落点必须过 shotDir 白名单。
+ * 
+ * 只收 PNG：标注器的画布固定导出 PNG，其他内容类型一律拒绝，
+ * 不给「往临时目录写任意文件」留口子。
+ * @param {string} name
+ * @param {string} b64
+ * @returns {$CancellablePromise<$models.ShotDTO | null>}
+ */
+export function SaveShotEdit(name, b64) {
+    return $Call.ByID(3965896813, name, b64).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType5($result);
+    }));
+}
+
+/**
+ * ScheduleSend 把一批文件排到 atUnix（Unix 秒）时刻发送。
+ * 地址与指纹的解析不在排程时做——到点发的时候再用当次的设备表解析
+ * （设备可能中途换 IP），这里只做形状校验。
+ * @param {number} atUnix
+ * @param {string[]} addrs
+ * @param {$models.FileDTO[]} files
+ * @param {string} note
+ * @param {{ [_ in string]?: string }} fingerprints
+ * @returns {$CancellablePromise<string>}
+ */
+export function ScheduleSend(atUnix, addrs, files, note, fingerprints) {
+    return $Call.ByID(1529790371, atUnix, addrs, files, note, fingerprints);
 }
 
 /**
@@ -918,7 +1206,7 @@ export function SaveImageFile(name, b64) {
  */
 export function SelfCheck() {
     return $Call.ByID(2316283006).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType42($result);
+        return $$createType50($result);
     }));
 }
 
@@ -997,7 +1285,7 @@ export function SendInstaller(addr) {
  */
 export function SendInstallerToAll() {
     return $Call.ByID(397091690).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType43($result);
+        return $$createType51($result);
     }));
 }
 
@@ -1025,6 +1313,20 @@ export function SendText(addr, text, fingerprint) {
  */
 export function SetDeviceAlias(fingerprint, name) {
     return $Call.ByID(3697449658, fingerprint, name);
+}
+
+/**
+ * SetReceiveMode 一键切换接收三态（托盘与收件页的「在线 / 勿扰 / 隐身」）。
+ * 
+ * 与 SetSettings 的关系：它只是 ReceiveMode 一个键的便捷入口，但生效路径
+ * 必须独立——隐身/恢复广播要重建监听（广播挂在 StartReceive 里），
+ * 勿扰虽是逐笔判断也顺手重建，省掉「哪些行为重启才生效」的分支说明。
+ * 切换结果通过 receive:state 事件推送，收件页与设置页无需再拉一次。
+ * @param {string} mode
+ * @returns {$CancellablePromise<void>}
+ */
+export function SetReceiveMode(mode) {
+    return $Call.ByID(2698028246, mode);
 }
 
 /**
@@ -1082,11 +1384,25 @@ export function StartAutoDrop(folder, addr, fingerprint) {
 }
 
 /**
- * StartDiscovery 开始扫描局域网，设备变化通过 devices:found 事件推送。
  * @returns {$CancellablePromise<void>}
  */
 export function StartDiscovery() {
     return $Call.ByID(918267874);
+}
+
+/**
+ * StartDrive 开启网盘共享页面。
+ * 
+ * 端口规则与互传一致：显式 DrivePort 优先；否则随接收端口偏移（互传占
+ * +1，网盘占 +2，重启后端口才有可能稳定）；接收端口随机时网盘也随机。
+ * 共享目录没设置或不存在时拒绝开启——「共享一个不存在的文件夹」只会
+ * 让对方看到空白页，把错误留在开启的这一刻才好修。
+ * @returns {$CancellablePromise<$models.DriveStateDTO>}
+ */
+export function StartDrive() {
+    return $Call.ByID(3151976248).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType30($result);
+    }));
 }
 
 /**
@@ -1098,13 +1414,21 @@ export function StartDiscovery() {
  */
 export function StartLanShare() {
     return $Call.ByID(429589882).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType26($result);
+        return $$createType31($result);
     }));
 }
 
 /**
- * StartReceive 启动接收端：在后台监听 QUIC + 广播 mDNS，状态通过 receive:state 事件推送。
- * 
+ * StartMount 将远程 WebDAV/SMB 共享挂载到系统路径。
+ * @returns {$CancellablePromise<$models.MountStateDTO>}
+ */
+export function StartMount() {
+    return $Call.ByID(3568261453).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType32($result);
+    }));
+}
+
+/**
  * 与旧版的差别：accept 循环不再「收完一笔再 accept 下一笔」，而是每笔连接一个
  * goroutine + 容量为 1 的信号量。第二台设备来的时候立刻回「我正忙」，
  * 而不是让它排在 Accept 队列里干等——对端 5 秒拿不到 resume 就会退化成
@@ -1121,7 +1445,7 @@ export function StartReceive() {
  */
 export function Stats30d() {
     return $Call.ByID(118576320).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType44($result);
+        return $$createType52($result);
     }));
 }
 
@@ -1142,11 +1466,27 @@ export function StopDiscovery() {
 }
 
 /**
+ * StopDrive 关闭网盘共享页面。
+ * @returns {$CancellablePromise<void>}
+ */
+export function StopDrive() {
+    return $Call.ByID(3705743660);
+}
+
+/**
  * StopLanShare 关闭手机互传页面。
  * @returns {$CancellablePromise<void>}
  */
 export function StopLanShare() {
     return $Call.ByID(2028318246);
+}
+
+/**
+ * StopMount 解除当前系统网络盘映射。
+ * @returns {$CancellablePromise<void>}
+ */
+export function StopMount() {
+    return $Call.ByID(935152769);
 }
 
 /**
@@ -1167,64 +1507,72 @@ export function StopReceive() {
  */
 export function TakeQueuedFiles() {
     return $Call.ByID(3805845337).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType21($result);
+        return $$createType25($result);
     }));
 }
 
 /**
- * 供前端显示「当前版本 → 最新版本」。
+ * 供前端显示「当前版本 → 最新版本」与「上次检查更新」。
  * @returns {$CancellablePromise<{ [_ in string]?: string }>}
  */
 export function VersionInfo() {
     return $Call.ByID(75717212).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType45($result);
+        return $$createType53($result);
     }));
 }
 
 // Private type creation functions
 const $$createType0 = $models.ChatContactDTO.createFrom;
 const $$createType1 = $Create.Nullable($$createType0);
-const $$createType2 = $models.ShotDTO.createFrom;
+const $$createType2 = $models.ChatBackupDTO.createFrom;
 const $$createType3 = $Create.Nullable($$createType2);
-const $$createType4 = $Create.Array($$createType0);
-const $$createType5 = $models.RoomInviteResult.createFrom;
-const $$createType6 = $Create.Nullable($$createType5);
-const $$createType7 = chat$0.Message.createFrom;
-const $$createType8 = $Create.Array($$createType7);
-const $$createType9 = $models.ReactEventDTO.createFrom;
-const $$createType10 = $Create.Nullable($$createType9);
-const $$createType11 = $models.AttachmentDataDTO.createFrom;
+const $$createType4 = $models.ShotDTO.createFrom;
+const $$createType5 = $Create.Nullable($$createType4);
+const $$createType6 = $Create.Array($$createType0);
+const $$createType7 = $models.RoomInviteResult.createFrom;
+const $$createType8 = $Create.Nullable($$createType7);
+const $$createType9 = chat$0.Message.createFrom;
+const $$createType10 = $Create.Array($$createType9);
+const $$createType11 = $models.RoomDTO.createFrom;
 const $$createType12 = $Create.Nullable($$createType11);
-const $$createType13 = $models.RoomThreadDTO.createFrom;
+const $$createType13 = $models.ReactEventDTO.createFrom;
 const $$createType14 = $Create.Nullable($$createType13);
-const $$createType15 = $models.RoomDTO.createFrom;
-const $$createType16 = $Create.Array($$createType15);
-const $$createType17 = $Create.Nullable($$createType7);
-const $$createType18 = $models.UpdateDTO.createFrom;
-const $$createType19 = $models.CleanupStatDTO.createFrom;
-const $$createType20 = $models.FileDTO.createFrom;
-const $$createType21 = $Create.Array($$createType20);
-const $$createType22 = $models.InstallerDTO.createFrom;
-const $$createType23 = $models.AppInfoDTO.createFrom;
-const $$createType24 = $models.AutoDropDTO.createFrom;
-const $$createType25 = $models.ClientNoticeFeedDTO.createFrom;
-const $$createType26 = $models.LanShareStateDTO.createFrom;
-const $$createType27 = $models.ReceiveStateDTO.createFrom;
-const $$createType28 = $models.SettingsDTO.createFrom;
-const $$createType29 = $models.BookmarkDTO.createFrom;
-const $$createType30 = $Create.Array($$createType29);
-const $$createType31 = $models.PeerDTO.createFrom;
-const $$createType32 = $Create.Array($$createType31);
-const $$createType33 = $models.HistoryDTO.createFrom;
-const $$createType34 = $Create.Array($$createType33);
-const $$createType35 = $models.InterfaceDTO.createFrom;
+const $$createType15 = $models.AttachmentDataDTO.createFrom;
+const $$createType16 = $Create.Nullable($$createType15);
+const $$createType17 = $models.RoomThreadDTO.createFrom;
+const $$createType18 = $Create.Nullable($$createType17);
+const $$createType19 = $Create.Array($$createType11);
+const $$createType20 = $Create.Nullable($$createType9);
+const $$createType21 = $models.ChatUnreadDTO.createFrom;
+const $$createType22 = $models.UpdateDTO.createFrom;
+const $$createType23 = $models.CleanupStatDTO.createFrom;
+const $$createType24 = $models.FileDTO.createFrom;
+const $$createType25 = $Create.Array($$createType24);
+const $$createType26 = $models.InstallerDTO.createFrom;
+const $$createType27 = $models.AppInfoDTO.createFrom;
+const $$createType28 = $models.AutoDropDTO.createFrom;
+const $$createType29 = $models.ClientNoticeFeedDTO.createFrom;
+const $$createType30 = $models.DriveStateDTO.createFrom;
+const $$createType31 = $models.LanShareStateDTO.createFrom;
+const $$createType32 = $models.MountStateDTO.createFrom;
+const $$createType33 = $models.ReceiveStateDTO.createFrom;
+const $$createType34 = $models.SettingsDTO.createFrom;
+const $$createType35 = $models.BookmarkDTO.createFrom;
 const $$createType36 = $Create.Array($$createType35);
-const $$createType37 = $models.TrustedPeerDTO.createFrom;
+const $$createType37 = $models.PeerDTO.createFrom;
 const $$createType38 = $Create.Array($$createType37);
-const $$createType39 = $models.ProbeDTO.createFrom;
-const $$createType40 = $Create.Nullable($$createType20);
-const $$createType41 = $models.CheckDTO.createFrom;
+const $$createType39 = $models.HistoryDTO.createFrom;
+const $$createType40 = $Create.Array($$createType39);
+const $$createType41 = $models.InterfaceDTO.createFrom;
 const $$createType42 = $Create.Array($$createType41);
-const $$createType43 = $models.InstallerBatchDTO.createFrom;
-const $$createType44 = $models.StatsDTO.createFrom;
-const $$createType45 = $Create.Map($Create.Any, $Create.Any);
+const $$createType43 = $models.ScheduledSendDTO.createFrom;
+const $$createType44 = $Create.Array($$createType43);
+const $$createType45 = $models.TrustedPeerDTO.createFrom;
+const $$createType46 = $Create.Array($$createType45);
+const $$createType47 = $Create.Nullable($$createType24);
+const $$createType48 = $models.ProbeDTO.createFrom;
+const $$createType49 = $models.CheckDTO.createFrom;
+const $$createType50 = $Create.Array($$createType49);
+const $$createType51 = $models.InstallerBatchDTO.createFrom;
+const $$createType52 = $models.StatsDTO.createFrom;
+const $$createType53 = $Create.Map($Create.Any, $Create.Any);
