@@ -714,7 +714,11 @@ function openTextModal(addr, fp, label){
 /* ───────────────── 聊天 ───────────────── */
 function renderChatAddSelect(){
   var sel=$("#chat-add-src");
-  var online=peers.filter(function(p){ return p.chatPort>0 && p.fingerprint; });
+  // 排除自己：mDNS 回环会把自己的广播也收进设备表（真机 + 双实例都能看到），
+  // 「加好友」加自己没有意义。state 未到时先不过滤（SSE 马上会补一帧）。
+  var online=peers.filter(function(p){
+    return p.chatPort>0 && p.fingerprint && (!state || !fpEq(p.fingerprint, state.fingerprint));
+  });
   sel.innerHTML = online.length
     ? online.map(function(p){ return '<option value="'+esc(p.fingerprint)+'" data-name="'+esc(p.name)+'">'+esc(p.name)+"（"+esc(shortFp(p.fingerprint))+"）</option>"; }).join("")
     : '<option value="">（附近没有可聊天的设备）</option>';
