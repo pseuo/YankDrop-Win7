@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/yankdrop/client/internal/transfer"
@@ -16,6 +17,13 @@ import (
  */
 
 // TestParseConflictPolicy 认不出来的策略必须报错，不能静默退回默认。
+func TestRecvRejectsExtraDestinations(t *testing.T) {
+	err := cmdRecv([]string{"first", "second"})
+	if err == nil || !strings.Contains(err.Error(), "最多接受一个目标目录") {
+		t.Fatalf("多余位置参数应清晰报错，实际：%v", err)
+	}
+}
+
 func TestParseConflictPolicy(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -85,7 +93,7 @@ func TestNormalizeRaw(t *testing.T) {
 
 // TestIsValidHost 主机部分的校验。
 func TestIsValidHost(t *testing.T) {
-	for _, ok := range []string{"192.168.1.1", "10.0.0.255", "host", "a-b.c", "fe80::1"} {
+	for _, ok := range []string{"192.168.1.1", "10.0.0.255", "host", "a-b.c", "fe80::1", "2001:db8::1234", "node9.example2.com"} {
 		if !isValidHost(ok) {
 			t.Errorf("「%q」应被认成合法主机", ok)
 		}

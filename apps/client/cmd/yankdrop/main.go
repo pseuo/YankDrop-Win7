@@ -32,8 +32,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/yankdrop/client/internal/crash"
-	"github.com/yankdrop/client/internal/diskfree"
 	"github.com/yankdrop/client/internal/discovery"
+	"github.com/yankdrop/client/internal/diskfree"
 	"github.com/yankdrop/client/internal/transfer"
 	"github.com/yankdrop/client/internal/version"
 )
@@ -110,6 +110,8 @@ func run() error {
 		return cmdWhoami(os.Args[2:])
 	case "push":
 		return cmdPush(os.Args[2:])
+	case "ui":
+		return cmdUI(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Printf("yankdrop %s\n", cliVersion)
 		return nil
@@ -142,14 +144,22 @@ func usage() {
     yankdrop logout              清除本机保存的令牌
 
   yankdrop version             版本号
+  yankdrop ui                  浏览器图形界面（聊天 / 网盘 / 传输；Win7 版的 GUI）
 
 常见参数：
   send --to <地址>            直接连 ip:端口（绕过 mDNS 自动发现）
   send --limit <MB/s>         发送限速（共享 Wi-Fi 时别把链路占满）
   send --note <一句话>        给对方留一句话（对方在接收弹层里能看到）
+  send --json                 结果折成 JSON 到 stdout（给 CI / 脚本用）
+  recv --max-mb <MB>          单批接收上限（超过直接拒收，0 = 不限）
   recv --conflict <策略>      同名文件：rename（默认，改名保底）/ overwrite / skip
   recv --share <目录>         允许别人用 pull 从这个目录里取文件
   list --json                 输出机器可读的 JSON（给脚本用）
+
+脚本化（详见 README「脚本化」一节）：
+  yankdrop list --json | jq '.peers[].addr'
+  yankdrop send --json --quiet 文件.zip || echo "发送失败"
+  退出码：0 成功 · 1 业务失败 · 2 参数错误 · 130 用户中断
 
 两条通道的区别：
   send 只在同一片局域网内工作，文件一个字节都不过服务器；
@@ -175,10 +185,22 @@ func cmdRecv(args []string) error {
 	conflict := fs.String("conflict", "rename",
 		"同名文件的处理策略：rename（改名保底，默认）/ overwrite（覆盖）/ skip（跳过）")
 	share := fs.String("share", "", "允许别人用 pull 从这个目录里取文件（留空 = 不开放）")
+	// --max-mb 与 GUI 的 MaxReceiveMB 同一语义：单批上限，超出直接拒收。
+	// 防的是脚本循环里误传一个目录把接收盘写满——GUI 有这道闸，脚本化接收不该裸奔。
+	maxMB := fs.Int("max-mb", 0, "单批接收上限（MB，0 = 不限）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() > 0 {
+	// 参数级校验放在监听启动**之前**：监听挂出去之后再报参数错误，
+	// 用户看到的是「等了一会儿才说不行」，脚本还会白白占一个端口。
+	// 注意 0 是「不限」而不是「限 0」。
+	if *maxMB < 0 {
+		return errors.New("--max-mb 不能是负数（0 = 不限）")
+	}
+	if fs.NArg() > 1 {
+		return errors.New("recv 最多接受一个目标目录：yankdrop recv [--dest <目录>]")
+	}
+	if fs.NArg() == 1 {
 		*dest = fs.Arg(0)
 	}
 
@@ -226,6 +248,9 @@ func cmdRecv(args []string) error {
 	fmt.Printf("\x1b[36m等着拽过来\x1b[0m  %s\n", *name)
 	fmt.Printf("  保存在  %s\n", absDest)
 	fmt.Printf("  同名处理  %s\n", conflictLabel(policy))
+	if *maxMB > 0 {
+		fmt.Printf("  单批上限  %d MB\n", *maxMB)
+	}
 	if shareRoot != "" {
 		fmt.Printf("  开放取件  %s\n", shareRoot)
 	}
@@ -241,6 +266,10 @@ func cmdRecv(args []string) error {
 		// 收之前先看盘：写满之后用户拿到的是一堆 .ydpart 和一句「磁盘已满」。
 		FreeSpace: func() int64 { return diskfree.Free(absDest) },
 		ShareRoot: shareRoot,
+	}
+	// 单批上限：与 GUI 的 MaxReceiveMB 同源（协议层的 MaxBytes）。
+	if *maxMB > 0 {
+		opts.MaxBytes = int64(*maxMB) * 1024 * 1024
 	}
 
 	for {
@@ -288,6 +317,10 @@ func cmdSend(args []string) error {
 	quiet := fs.Bool("quiet", false, "不打印进度")
 	limit := fs.Float64("limit", 0, "发送限速（MB/s，0 = 不限）")
 	note := fs.String("note", "", "给对方留一句话（对方在接收弹层里能看到）")
+	// --json 把结果折成一段 JSON 到 stdout（给 CI / 脚本判断成败与取校验值）。
+	// JSON 模式下进度与人话提示一律静默：stdout 里只能是可解析的 JSON，
+	// 其余输出（错误详情）走 stderr——两路各归各，管道才可靠。
+	asJSON := fs.Bool("json", false, "输出机器可读的 JSON 结果（给脚本用）")
 	// flag 包在第一个非 flag 参数处停止，所以用它解析完再拿文件列表
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -317,12 +350,16 @@ func cmdSend(args []string) error {
 		}
 	}
 
-	fmt.Printf("准备拽 %d 个文件 · %s\n", len(entries), humanBytes(total))
-	if *note != "" {
-		fmt.Printf("留言：%s\n", *note)
-	}
-	if bytesPerSecond > 0 {
-		fmt.Printf("限速：%.1f MB/s\n", *limit)
+	// JSON 模式下 stdout 只准有最终那段 JSON：人话横幅与进度全部让位
+	//（进度走 progressPrinter，传 quiet 就不给回调）。
+	if !*asJSON {
+		fmt.Printf("准备拽 %d 个文件 · %s\n", len(entries), humanBytes(total))
+		if *note != "" {
+			fmt.Printf("留言：%s\n", *note)
+		}
+		if bytesPerSecond > 0 {
+			fmt.Printf("限速：%.1f MB/s\n", *limit)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -341,7 +378,9 @@ func cmdSend(args []string) error {
 	if manual := parseAddr(*to); manual != "" {
 		addr = manual
 		peerName = manual
-		fmt.Printf("手动直连 %s（没有指纹可校验）\n\n", manual)
+		if !*asJSON {
+			fmt.Printf("手动直连 %s（没有指纹可校验）\n\n", manual)
+		}
 	} else {
 		browser, err := discovery.Browse(ctx)
 		if err != nil {
@@ -349,7 +388,9 @@ func cmdSend(args []string) error {
 		}
 		defer browser.Close()
 
-		fmt.Printf("正在局域网里找设备（最多等 %s）……\n", *wait)
+		if !*asJSON {
+			fmt.Printf("正在局域网里找设备（最多等 %s）……\n", *wait)
+		}
 		peer, err := findPeer(ctx, browser, *to, *wait)
 		if err != nil {
 			return err
@@ -363,7 +404,9 @@ func cmdSend(args []string) error {
 		addr = peer.Addr()
 		fingerprint = peer.Fingerprint
 		peerName = peer.Name
-		fmt.Printf("找到 \x1b[36m%s\x1b[0m  %s\n\n", peer.Name, peer.Addr())
+		if !*asJSON {
+			fmt.Printf("找到 \x1b[36m%s\x1b[0m  %s\n\n", peer.Name, peer.Addr())
+		}
 	}
 
 	// 带上 mDNS 广播的指纹：对端如果不是「刚才广播的那台」，握手就会失败。
@@ -374,9 +417,43 @@ func cmdSend(args []string) error {
 		FromName:            from,
 		BytesPerSecond:      bytesPerSecond,
 		Note:                *note,
-	}, progressPrinter(*quiet))
+	}, progressPrinter(*quiet || *asJSON))
 	if err != nil {
+		// 失败也要给脚本一份可解析的结论：JSON 走 stdout，错误详情照常
+		// 走 stderr（main 会打印并置退出码 1）。两路都有，jq 和人都好办。
+		if *asJSON {
+			_ = encodeSendJSON(sendJSONResult{
+				OK:    false,
+				Error: err.Error(),
+				Peer:  sendPeerJSON{Name: peerName, Addr: addr, Fingerprint: fingerprint},
+			})
+		}
 		return err
+	}
+
+	if *asJSON {
+		out := sendJSONResult{
+			OK:         true,
+			Peer:       sendPeerJSON{Name: peerName, Addr: addr, Fingerprint: fingerprint},
+			FileCount:  res.FileCount,
+			TotalBytes: res.TotalBytes,
+			DurationMS: res.Duration.Milliseconds(),
+			Verified:   res.Verified,
+		}
+		// 内容不一致的文件名清单：脚本可以据此直接决定重传哪个。
+		for _, idx := range res.Mismatches {
+			if idx >= 0 && idx < len(entries) {
+				out.Mismatches = append(out.Mismatches, entries[idx].Name)
+			}
+		}
+		// 逐文件 sha256：发送时为校验算过（SendDigests），带出来省得
+		// 脚本再对整批文件重算一遍哈希。
+		for i := range entries {
+			if sum, ok := res.SendDigests[i]; ok {
+				out.Digests = append(out.Digests, sendDigestJSON{Name: entries[i].Name, Sha256: sum})
+			}
+		}
+		return encodeSendJSON(out)
 	}
 
 	fmt.Printf("\n\x1b[32m拽过去了\x1b[0m  %d 个文件 · %s · %s\n",
@@ -398,6 +475,38 @@ func cmdSend(args []string) error {
 	}
 	_ = peerName
 	return nil
+}
+
+// sendJSONResult 是 send --json 的输出形状。
+// 字段与 GUI 的 ResultDTO 子集对齐；ok=false 时只有 peer 与 error（已知的都给）。
+type sendJSONResult struct {
+	OK         bool             `json:"ok"`
+	Peer       sendPeerJSON     `json:"peer"`
+	FileCount  int              `json:"fileCount,omitempty"`
+	TotalBytes int64            `json:"totalBytes,omitempty"`
+	DurationMS int64            `json:"durationMs,omitempty"`
+	Verified   bool             `json:"verified"`
+	Mismatches []string         `json:"mismatches,omitempty"`
+	Digests    []sendDigestJSON `json:"digests,omitempty"`
+	Error      string           `json:"error,omitempty"`
+}
+
+type sendPeerJSON struct {
+	Name        string `json:"name,omitempty"`
+	Addr        string `json:"addr,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+type sendDigestJSON struct {
+	Name   string `json:"name"`
+	Sha256 string `json:"sha256"`
+}
+
+// encodeSendJSON 把结果折成一段缩进 JSON 写到 stdout（单行结束，方便日志截取）。
+func encodeSendJSON(v sendJSONResult) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 // findPeer 按名字找对端；名字为空时取第一个。
@@ -457,22 +566,29 @@ func cmdList(args []string) error {
 	 * JSON 输出：给脚本用（"这台设备在不在"是运维最常问的问题）。
 	 *
 	 * 字段与 GUI 的 PeerDTO 对齐的子集：名字、地址、协议版本、app 版本、
-	 * 指纹短码、是否兼容。管道出去直接 jq 就能用。
+	 * 指纹短码、是否兼容，另带 os 与 lastSeen——探测机型的脚本与
+	 * 「设备多久没上线了」的巡检都问这两件事。管道出去直接 jq 就能用。
 	 */
 	if *asJSON {
 		type peerJSON struct {
-			Name       string `json:"name"`
-			Addr       string `json:"addr"`
-			Version    string `json:"version"`
-			AppVersion string `json:"appVersion,omitempty"`
+			Name        string `json:"name"`
+			Addr        string `json:"addr"`
+			Version     string `json:"version"`
+			AppVersion  string `json:"appVersion,omitempty"`
 			Fingerprint string `json:"fingerprint,omitempty"`
-			Compatible bool   `json:"compatible"`
+			Compatible  bool   `json:"compatible"`
+			OS          string `json:"os,omitempty"`
+			LastSeen    int64  `json:"lastSeen"`
 		}
 		out := struct {
 			Count int        `json:"count"`
 			Peers []peerJSON `json:"peers"`
 		}{Peers: []peerJSON{}}
 		for _, p := range peers {
+			seen := p.LastSeen.Unix()
+			if p.LastSeen.IsZero() {
+				seen = time.Now().Unix()
+			}
 			out.Peers = append(out.Peers, peerJSON{
 				Name:        p.Name,
 				Addr:        p.Addr(),
@@ -480,6 +596,8 @@ func cmdList(args []string) error {
 				AppVersion:  p.AppVersion,
 				Fingerprint: p.Fingerprint,
 				Compatible:  p.Compatible(),
+				OS:          p.OS,
+				LastSeen:    seen,
 			})
 		}
 		out.Count = len(out.Peers)

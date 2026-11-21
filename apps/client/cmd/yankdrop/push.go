@@ -122,7 +122,6 @@ func cmdLogin(args []string) error {
 	return nil
 }
 
-
 /* ─────────────── logout ─────────────── */
 
 func cmdLogout(_ []string) error {

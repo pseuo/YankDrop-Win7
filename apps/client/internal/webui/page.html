@@ -1,0 +1,1104 @@
+<!doctype html>
+<!--
+  拽一下 · YankDrop —— Win7 版本地界面（单页，零外部依赖）。
+
+  为什么长得「朴素」：这个页面必须被编译进 exe、由 Win7 上能装的最后
+  一代浏览器（Chrome 109 / Firefox 115 ESR）渲染，所以用纯原生 JS +
+  CSS 变量，不用任何构建链与外部资源。dark 主题与桌面版同一色系。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>拽一下 · YankDrop</title>
+<style>
+:root{
+  --bg:#0b0f16; --bg2:#111826; --card:#151d2c; --card2:#1b2537;
+  --line:#26304a; --text:#e6ecf7; --muted:#8b98b5;
+  --acc:#4f8cff; --acc2:#7ab0ff; --ok:#3ecf8e; --warn:#f0b34e; --err:#f26d6d;
+  --radius:12px;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;background:linear-gradient(180deg,var(--bg),#0e1420);
+  color:var(--text);
+  font:14px/1.55 "Microsoft YaHei","PingFang SC","Segoe UI",sans-serif;
+}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+input,textarea,select{font:inherit;color:var(--text);background:var(--bg2);
+  border:1px solid var(--line);border-radius:8px;padding:7px 10px;outline:none}
+input:focus,textarea:focus,select:focus{border-color:var(--acc)}
+a{color:var(--acc2);text-decoration:none}
+.muted{color:var(--muted)}
+.small{font-size:12px}
+.mono{font-family:Consolas,monospace}
+.hidden{display:none!important}
+
+header{
+  display:flex;align-items:center;gap:14px;padding:12px 18px;
+  border-bottom:1px solid var(--line);background:rgba(13,18,28,.7);
+}
+header .logo{font-size:17px;font-weight:700;letter-spacing:.5px}
+header .logo i{font-style:normal;color:var(--acc)}
+#hdr-fp{cursor:pointer}
+nav{display:flex;gap:4px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--bg2)}
+nav button{padding:7px 16px;border-radius:8px;color:var(--muted);position:relative}
+nav button.on{background:var(--card);color:var(--text);font-weight:600}
+nav .badge{
+  position:absolute;top:2px;right:4px;background:var(--err);color:#fff;
+  border-radius:9px;font-size:11px;padding:0 5px;min-width:16px;text-align:center
+}
+main{padding:16px 18px;max-width:1080px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;margin-bottom:14px}
+.card h3{margin:0 0 10px;font-size:14px;color:var(--acc2)}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.grow{flex:1}
+.btn{background:var(--acc);border-radius:8px;padding:7px 14px;font-weight:600;white-space:nowrap}
+.btn:hover{background:var(--acc2)}
+.btn.ghost{background:transparent;border:1px solid var(--line);color:var(--text);font-weight:400}
+.btn.ghost:hover{border-color:var(--acc)}
+.btn.danger{background:transparent;border:1px solid var(--err);color:var(--err)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+
+/* 设备卡片 */
+#devices{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px}
+.dev{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.dev .name{font-weight:700;display:flex;align-items:center;gap:8px}
+.dev .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
+.dev .incompat{background:var(--warn)}
+.dev .actions{display:flex;gap:6px;margin-top:8px}
+.dev .actions button{background:var(--bg2);border:1px solid var(--line);border-radius:7px;padding:4px 10px;font-size:12px}
+.dev .actions button:hover{border-color:var(--acc)}
+.tag{font-size:11px;border-radius:6px;padding:1px 6px;background:var(--bg2);border:1px solid var(--line);color:var(--muted)}
+
+/* 开关 */
+.switch{position:relative;width:42px;height:22px;background:var(--line);border-radius:11px;transition:.2s;flex:none}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--muted);transition:.2s}
+.switch.on{background:var(--ok)}
+.switch.on::after{left:22px;background:#fff}
+
+/* 任务 */
+.task{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.task:last-child{border-bottom:0}
+.task .meta{min-width:130px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pbar{flex:1;height:8px;background:var(--bg2);border-radius:4px;overflow:hidden}
+.pbar>i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),var(--acc2));width:0;transition:width .2s}
+.task.done .pbar>i{background:var(--ok)}
+.task.failed .pbar>i{background:var(--err)}
+.task .st{font-size:12px;min-width:64px;text-align:right}
+.task .x{color:var(--muted);padding:2px 6px}
+.task .x:hover{color:var(--err)}
+
+/* 表格 */
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--muted);font-weight:400}
+td.wrap{white-space:normal;word-break:break-all}
+
+/* 聊天 */
+#chat{display:flex;gap:14px;height:calc(100vh - 210px);min-height:420px}
+#conv-list{width:250px;flex:none;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+#conv-list .head{padding:10px;border-bottom:1px solid var(--line)}
+#contacts{overflow-y:auto;flex:1}
+.contact{padding:9px 12px;display:flex;align-items:center;gap:9px;cursor:pointer;border-left:2px solid transparent}
+.contact:hover{background:var(--card2)}
+.contact.on{background:var(--card2);border-left-color:var(--acc)}
+.contact .ava{width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#2b3c5f,#4f8cff);display:flex;align-items:center;justify-content:center;font-weight:700;flex:none}
+.contact .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.contact .ub{background:var(--err);color:#fff;border-radius:9px;font-size:11px;padding:0 5px;min-width:16px;text-align:center}
+.contact .off .dot,.contact .offline{opacity:.45}
+#conv{flex:1;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+#conv-head{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)}
+#msgs{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:8px}
+.msg{max-width:72%;display:flex;flex-direction:column}
+.msg.out{align-self:flex-end;align-items:flex-end}
+.bubble{background:var(--card2);border-radius:12px;padding:8px 12px;word-break:break-all}
+.msg.out .bubble{background:#2b4a7d}
+.msg.failed .bubble{border:1px solid var(--err)}
+.msg.recalled .bubble{color:var(--muted);font-style:italic}
+.bubble img{max-width:280px;max-height:220px;border-radius:8px;display:block;cursor:zoom-in}
+.bubble audio{width:240px;display:block}
+.bubble .fname{color:var(--acc2);cursor:pointer;text-decoration:underline}
+.replybar{font-size:11px;color:var(--muted);border-left:2px solid var(--acc);padding:1px 6px;margin-bottom:2px}
+.chips{display:flex;gap:4px;margin-top:3px;flex-wrap:wrap}
+.chip{background:var(--bg2);border:1px solid var(--line);border-radius:9px;padding:0 7px;font-size:12px;cursor:pointer}
+.chip.mine{border-color:var(--acc)}
+.mtools{display:flex;gap:2px;opacity:0;transition:.15s;font-size:11px;margin-top:2px}
+.msg:hover .mtools{opacity:1}
+.mtools button{color:var(--muted);padding:1px 5px}
+.mtools button:hover{color:var(--acc2)}
+.readmark{font-size:11px;color:var(--muted)}
+.typing{font-size:12px;color:var(--muted);padding:2px 6px}
+#composer{border-top:1px solid var(--line);padding:10px;display:flex;flex-direction:column;gap:8px}
+#replybox{display:none;align-items:center;gap:8px;font-size:12px;color:var(--muted);background:var(--bg2);border-radius:8px;padding:4px 10px}
+#replybox button{color:var(--err)}
+#inputrow{display:flex;gap:8px;align-items:flex-end}
+#chat-input{flex:1;resize:none;min-height:38px;max-height:120px}
+.tool{width:36px;height:36px;border-radius:8px;background:var(--bg2);border:1px solid var(--line);font-size:16px;flex:none}
+.tool:hover{border-color:var(--acc)}
+.tool.rec{color:var(--err);animation:pulse 1s infinite alternate}
+@keyframes pulse{to{opacity:.5}}
+
+/* 网盘 */
+#drive-qr{background:#fff;border-radius:10px;padding:8px;display:inline-block}
+.qr-empty{width:180px;height:180px;display:flex;align-items:center;justify-content:center;color:#556}
+
+/* Toast / 模态 */
+#toasts{position:fixed;right:16px;bottom:16px;display:flex;flex-direction:column;gap:8px;z-index:50}
+.toast{background:var(--card2);border:1px solid var(--line);border-left:3px solid var(--acc);border-radius:10px;padding:10px 14px;max-width:340px;box-shadow:0 6px 24px rgba(0,0,0,.4);animation:slidein .2s}
+.toast.err{border-left-color:var(--err)}
+.toast.ok{border-left-color:var(--ok)}
+@keyframes slidein{from{transform:translateY(8px);opacity:0}}
+#modal-root{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);z-index:60}
+#modal-root.show{display:flex}
+.modal{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;width:min(440px,92vw);max-height:88vh;overflow:auto}
+.modal h3{margin:0 0 12px}
+.modal .frow{margin-bottom:10px}
+.modal .frow label{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+.modal .frow input,.modal .frow textarea,.modal .frow select{width:100%}
+.modal .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.uplog{font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">拽一下<i> · YankDrop</i></div>
+  <div class="grow"></div>
+  <span class="tag" id="hdr-name"></span>
+  <span class="tag mono" id="hdr-fp" title="点击复制完整身份码"></span>
+  <span class="tag" id="hdr-ver"></span>
+</header>
+
+<nav>
+  <button data-tab="transfer" class="on">传输</button>
+  <button data-tab="chat">聊天<span class="badge hidden" id="nav-chat-badge"></span></button>
+  <button data-tab="drive">网盘</button>
+  <button data-tab="settings">设置</button>
+</nav>
+
+<main>
+
+<!-- ═══════════ 传输 ═══════════ -->
+<section id="tab-transfer">
+  <div class="card">
+    <h3>接收</h3>
+    <div class="row">
+      <div class="switch" id="recv-toggle" role="button" title="开 / 关接收"></div>
+      <div>
+        <div id="recv-line" class="muted small"></div>
+        <div id="recv-dest" class="muted small"></div>
+      </div>
+      <div class="grow"></div>
+      <span class="tag" id="recv-state-tag"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>局域网设备</h3>
+    <div id="devices"></div>
+    <div id="no-devices" class="muted small" style="margin-top:8px">还没发现其他设备——对方也需要开着拽一下（同一片局域网）。</div>
+    <div class="row" style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+      <span class="muted small">手动直连：</span>
+      <input id="manual-addr" placeholder="IP:端口" style="width:170px">
+      <input id="manual-fp" placeholder="身份码（可选，防冒充）" style="width:230px" class="mono">
+      <button class="btn ghost" id="manual-send-file">发文件</button>
+      <button class="btn ghost" id="manual-send-text">发文本</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>传输任务</h3>
+    <div id="tasks"></div>
+    <div id="no-tasks" class="muted small">还没有传输。</div>
+  </div>
+
+  <div class="card" id="texts-card">
+    <h3>收到的文本</h3>
+    <div id="texts"><div class="muted small">还没有收到文本。对方发来的文字会出现在这里，并自动进剪贴板。</div></div>
+  </div>
+
+  <div class="card">
+    <h3>记录</h3>
+    <table id="history"><thead><tr><th>时间</th><th>方向</th><th>内容</th><th>对方</th><th>大小</th><th>结果</th></tr></thead><tbody></tbody></table>
+  </div>
+</section>
+
+<!-- ═══════════ 聊天 ═══════════ -->
+<section id="tab-chat" class="hidden">
+  <div id="chat">
+    <div id="conv-list">
+      <div class="head">
+        <div class="row">
+          <select id="chat-add-src" class="grow small"></select>
+          <button class="btn ghost small" id="chat-add-btn">加好友</button>
+        </div>
+      </div>
+      <div id="contacts"><div class="muted small" style="padding:10px">还没有联系人。对方给你发第一条消息时会自动加上（首次信任）。</div></div>
+    </div>
+    <div id="conv">
+      <div id="conv-empty" class="muted" style="margin:auto;text-align:center">
+        左边选一个联系人开始聊天。<br>
+        <span class="small">聊天只走局域网直连，消息与附件只落在本机。</span>
+      </div>
+      <div id="conv-active" class="hidden" style="display:flex;flex-direction:column;height:100%">
+        <div id="conv-head">
+          <b id="conv-name"></b>
+          <span class="tag mono small" id="conv-fp"></span>
+          <span class="muted small" id="conv-online"></span>
+          <div class="grow"></div>
+          <button class="btn ghost small" id="conv-rename">备注</button>
+          <button class="btn danger small" id="conv-remove">删除</button>
+        </div>
+        <div id="msgs"></div>
+        <div class="typing hidden" id="typing-line">对方正在输入…</div>
+        <div id="composer">
+          <div id="replybox"><span id="reply-preview"></span><button id="reply-cancel">✕</button></div>
+          <div id="inputrow">
+            <button class="tool" id="pick-file" title="发文件">📎</button>
+            <button class="tool" id="pick-image" title="发图片">🖼️</button>
+            <button class="tool" id="pick-voice" title="按住录音，点击开始/停止">🎤</button>
+            <textarea id="chat-input" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+            <button class="btn" id="chat-send">发送</button>
+          </div>
+          <input type="file" id="file-input" class="hidden">
+          <input type="file" id="image-input" accept="image/*" class="hidden">
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════ 网盘 ═══════════ -->
+<section id="tab-drive" class="hidden">
+  <div class="card">
+    <h3>共享设置</h3>
+    <div class="row">
+      <span class="muted small">共享文件夹：</span>
+      <input id="drive-dir" class="grow mono" placeholder="例如 D:\Share">
+      <button class="btn ghost" id="drive-dir-save">保存目录</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <span class="muted small">上传口令：</span>
+      <input id="drive-pass" type="password" placeholder="留空 = 只读（对方不能上传）" style="width:260px">
+      <button class="btn ghost" id="drive-pass-save">保存口令</button>
+      <span class="muted small">口令只存本机，对方页面里逐请求携带。</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div class="switch" id="drive-toggle" role="button"></div>
+      <b id="drive-state"></b>
+      <div class="grow"></div>
+      <button class="btn ghost hidden" id="drive-rotate">换个二维码</button>
+      <a class="btn hidden" id="drive-open" target="_blank">打开网盘页</a>
+    </div>
+    <div id="drive-on-panel" class="hidden">
+      <div class="row" style="margin-top:12px">
+        <div id="drive-qr"><div class="qr-empty muted small">未开启</div></div>
+        <div>
+          <div class="muted small">手机 / 其他设备扫码访问（同一片局域网）：</div>
+          <div class="mono small" id="drive-url" style="margin:6px 0;word-break:break-all"></div>
+          <button class="btn ghost small" id="drive-copy">复制链接</button>
+          <div class="muted small" id="drive-exp" style="margin-top:8px"></div>
+          <div class="muted small" style="margin-top:6px">只认同网来源；令牌 7 天有效，可随时「换个二维码」作废旧码。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════ 设置 ═══════════ -->
+<section id="tab-settings" class="hidden">
+  <div class="card">
+    <h3>本机</h3>
+    <div class="row"><span class="muted small">设备名：</span><input id="set-name" style="width:220px"></div>
+    <div class="row" style="margin-top:8px"><span class="muted small">接收目录：</span><input id="set-dest" class="grow mono"></div>
+    <div class="row" style="margin-top:8px"><span class="muted small">固定接收端口：</span><input id="set-port" type="number" min="0" max="65535" style="width:120px"><span class="muted small">0 = 自动分配</span></div>
+    <div class="row" style="margin-top:12px"><button class="btn" id="set-save">保存设置</button></div>
+  </div>
+  <div class="card">
+    <h3>身份</h3>
+    <div class="row"><span class="muted small">身份码（sha256 指纹，发送时用于校验防冒充）：</span></div>
+    <div class="row" style="margin-top:6px"><span class="mono small" id="set-fp" class="mono"></span><button class="btn ghost small" id="set-fp-copy">复制</button></div>
+  </div>
+  <div class="card">
+    <h3>说明</h3>
+    <div class="muted small">
+      · 首次运行 Windows 防火墙会弹「允许访问网络」，必须允许，否则收不到设备广播。<br>
+      · 本页面只绑定本机（127.0.0.1），局域网里其他设备看不到这个管理页面。<br>
+      · 聊天与文件全部走局域网直连，不经过任何服务器；聊天记录与附件落在用户目录的 yankdrop 配置目录里。<br>
+      · 群聊在 Win7 版暂不支持（GUI 版群发到本机时会提示对方不支持）。
+    </div>
+  </div>
+</section>
+
+</main>
+
+<div id="toasts"></div>
+<div id="modal-root"></div>
+
+<script>
+"use strict";
+/* ───────────────── 工具 ───────────────── */
+function $(sel){ return document.querySelector(sel); }
+function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function humanBytes(n){
+  if(!n || n<=0) return "0 B";
+  var u=["B","KB","MB","GB","TB"], i=0;
+  while(n>=1024 && i<u.length-1){ n/=1024; i++; }
+  return (i===0? n : n.toFixed(1)) + " " + u[i];
+}
+function fmtTime(ts){
+  var d=new Date(ts*1000);
+  function p(x){ return (x<10?"0":"")+x; }
+  return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())+" "+p(d.getHours())+":"+p(d.getMinutes());
+}
+function fmtClock(ms){
+  var d=new Date(ms);
+  function p(x){ return (x<10?"0":"")+x; }
+  return p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds());
+}
+function shortFp(fp){ return fp ? fp.slice(0,8)+"…"+fp.slice(-8) : ""; }
+function toast(text, cls){
+  var el=document.createElement("div");
+  el.className="toast"+(cls?" "+cls:"");
+  el.textContent=text;
+  $("#toasts").appendChild(el);
+  setTimeout(function(){ el.style.opacity="0"; el.style.transition="opacity .3s"; setTimeout(function(){ el.remove(); },320); }, 4200);
+}
+async function api(path, body){
+  var res = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json","X-Yankdrop-UI":"1"}, body: JSON.stringify(body||{})});
+  var data = await res.json().catch(function(){ return {}; });
+  if(!res.ok || data.ok===false) throw new Error(data.error || ("HTTP "+res.status));
+  return data;
+}
+function xhrUpload(path, formData, onProgress){
+  return new Promise(function(resolve, reject){
+    var x = new XMLHttpRequest();
+    x.open("POST", path);
+    x.setRequestHeader("X-Yankdrop-UI","1");
+    x.upload.onprogress = function(e){ if(e.lengthComputable && onProgress) onProgress(e.loaded, e.total); };
+    x.onload = function(){
+      var data={};
+      try{ data=JSON.parse(x.responseText); }catch(e){}
+      if(x.status>=200 && x.status<300 && data.ok!==false) resolve(data);
+      else reject(new Error(data.error || ("HTTP "+x.status)));
+    };
+    x.onerror = function(){ reject(new Error("网络错误")); };
+    x.send(formData);
+  });
+}
+function copyText(t){
+  if(navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(t).catch(function(){ legacyCopy(t); });
+  legacyCopy(t);
+}
+function legacyCopy(t){
+  var ta=document.createElement("textarea");
+  ta.value=t; document.body.appendChild(ta); ta.select();
+  try{ document.execCommand("copy"); }catch(e){}
+  ta.remove();
+}
+
+/* ───────────────── 全局状态 ───────────────── */
+var state = null;          // /api/state 快照
+var peers = [];            // 设备表
+var tasks = [];            // 任务表
+var contacts = [];         // 联系人
+var unread = {};           // convKey -> count
+var currentConv = null;    // 当前打开的会话（fp）
+var convMessages = [];     // 当前会话消息
+var replyTo = null;        // 引用回复目标
+var typingTimer = null;
+var lastTypingSent = 0;
+var receivedTexts = [];
+var unreadTotal = 0;
+var flashTimer = null;
+
+/* ───────────────── SSE ───────────────── */
+var es = new EventSource("/api/events");
+es.addEventListener("state", function(e){ state=JSON.parse(e.data); renderState(); });
+es.addEventListener("peers", function(e){ peers=JSON.parse(e.data).peers||[]; renderPeers(); renderChatAddSelect(); });
+es.addEventListener("tasks", function(e){ tasks=JSON.parse(e.data).tasks||[]; renderTasks(); });
+es.addEventListener("history", function(e){ renderHistory(JSON.parse(e.data).items||[]); });
+es.addEventListener("chat-contacts", function(e){ contacts=JSON.parse(e.data).contacts||[]; renderContacts(); });
+es.addEventListener("chat-msg", function(e){ onChatMsg(JSON.parse(e.data)); });
+es.addEventListener("chat-typing", function(e){
+  var d=JSON.parse(e.data);
+  if(currentConv && d.peerFp===currentConv){
+    var t=$("#typing-line"); t.classList.remove("hidden");
+    clearTimeout(typingTimer);
+    typingTimer=setTimeout(function(){ t.classList.add("hidden"); },4000);
+  }
+});
+es.addEventListener("chat-react", function(e){
+  var d=JSON.parse(e.data);
+  applyReactions(d.conv, d.msgId, d.reactions||[]);
+});
+es.addEventListener("chat-read", function(e){
+  var d=JSON.parse(e.data);
+  if(currentConv && d.conv===currentConv){
+    var ids={}; (d.ids||[]).forEach(function(id){ ids[id]=1; });
+    convMessages.forEach(function(m){ if(ids[m.id]) m.readAt=d.ts; });
+    renderMessages();
+  }
+});
+es.addEventListener("chat-progress", function(e){
+  var d=JSON.parse(e.data);
+  var b=document.querySelector('.bubble[data-id="'+d.id+'"] .pbar>i');
+  if(b && d.total>0){
+    var box=b.parentNode;
+    box.classList.remove("hidden");
+    b.style.width=Math.round(100*d.sent/d.total)+"%";
+  }
+});
+es.addEventListener("chat-unread", function(e){ unread=JSON.parse(e.data).unread||{}; updateUnread(); });
+es.addEventListener("toast", function(e){ var d=JSON.parse(e.data); toast(d.text||""); });
+es.addEventListener("text", function(e){
+  var d=JSON.parse(e.data);
+  receivedTexts.unshift({text:d.text, ts:Date.now()});
+  renderTexts();
+  toast("收到一段文本，已放进剪贴板","ok");
+});
+
+/* ───────────────── Tab 切换 ───────────────── */
+document.querySelectorAll("nav button").forEach(function(b){
+  b.addEventListener("click", function(){
+    document.querySelectorAll("nav button").forEach(function(x){ x.classList.remove("on"); });
+    b.classList.add("on");
+    ["transfer","chat","drive","settings"].forEach(function(t){
+      $("#tab-"+t).classList.toggle("hidden", t!==b.dataset.tab);
+    });
+  });
+});
+
+/* ───────────────── 状态 / 设备 / 任务 / 历史 ───────────────── */
+function renderState(){
+  if(!state) return;
+  $("#hdr-name").textContent = state.deviceName;
+  $("#hdr-fp").textContent = shortFp(state.fingerprint);
+  $("#hdr-fp").onclick = function(){ copyText(state.fingerprint); toast("已复制完整身份码","ok"); };
+  $("#hdr-ver").textContent = "v"+state.version;
+  // 接收
+  var tg=$("#recv-toggle");
+  tg.classList.toggle("on", !!state.receiving);
+  tg.onclick = function(){ api("/api/receive",{on:!state.receiving}).catch(function(err){ toast(err.message,"err"); }); };
+  $("#recv-line").textContent = state.receiving
+    ? "接收中 · 端口 "+state.receivePort+"（局域网设备能看到你）"
+    : "接收已关闭——别人发现不了你，也不会收到投递";
+  $("#recv-dest").textContent = "保存到 "+state.destDir;
+  $("#recv-state-tag").textContent = state.chatReady ? "聊天已就绪" : "聊天未启动";
+  // 网盘
+  renderDrive();
+  // 设置
+  $("#set-name").value = state.deviceName;
+  $("#set-dest").value = state.destDir;
+  $("#set-port").value = state.listenPort||0;
+  $("#set-fp").textContent = state.fingerprint;
+  $("#drive-dir").value = state.driveDir||"";
+}
+
+function renderPeers(){
+  var box=$("#devices"); box.innerHTML="";
+  $("#no-devices").style.display = peers.length? "none":"block";
+  peers.forEach(function(p){
+    var d=document.createElement("div"); d.className="dev";
+    var name = esc(p.name||p.addr);
+    var chatTag = p.chatPort>0 ? '<span class="tag">可聊天</span>' : "";
+    var compatTag = p.compatible
+      ? ""
+      : ' <span class="dot incompat" title="协议版本不兼容"></span>';
+    d.innerHTML =
+      '<div class="name"><span class="dot'+(p.compatible?"":" incompat")+'"></span>'+name+compatTag+chatTag+'</div>'+
+      '<div class="muted small mono">'+esc(p.addr)+' · '+esc(shortFp(p.fingerprint))+'</div>'+
+      '<div class="actions">'+
+        '<button data-a="send">发文件</button>'+
+        '<button data-a="text">发文本</button>'+
+        '<button data-a="chat">聊天</button>'+
+        '<button data-a="add">加好友</button>'+
+      '</div>';
+    d.querySelector('[data-a=send]').onclick = function(){ openSendModal(p.addr, p.fingerprint, p.name); };
+    d.querySelector('[data-a=text]').onclick = function(){ openTextModal(p.addr, p.fingerprint, p.name); };
+    d.querySelector('[data-a=chat]').onclick = function(){
+      if(!p.fingerprint){ toast("对方未广播身份码，无法聊天","err"); return; }
+      addContact(p.fingerprint, p.name).then(function(){ openConversation(p.fingerprint); switchTab("chat"); });
+    };
+    d.querySelector('[data-a=add]').onclick = function(){
+      if(!p.fingerprint){ toast("对方未广播身份码，无法加好友","err"); return; }
+      addContact(p.fingerprint, p.name);
+    };
+    box.appendChild(d);
+  });
+}
+function switchTab(t){
+  var b=document.querySelector('nav button[data-tab='+t+']');
+  if(b) b.click();
+}
+function addContact(fp, name){
+  return api("/api/chat/contact",{action:"add",fp:fp,name:name||""})
+    .then(function(){ toast("已加为好友","ok"); })
+    .catch(function(err){ toast(err.message,"err"); });
+}
+
+function renderTasks(){
+  var box=$("#tasks"); box.innerHTML="";
+  $("#no-tasks").style.display = tasks.length? "none":"block";
+  tasks.forEach(function(t){
+    var pct = t.bytesTotal>0 ? Math.round(100*t.bytesDone/t.bytesTotal) : 0;
+    var d=document.createElement("div");
+    d.className="task "+(t.state==="done"?"done":(t.state==="running"?"":"failed"));
+    var st = t.state==="running" ? pct+"%" :
+             t.state==="done" ? (t.verified?"完成":"完成(未校验)") :
+             t.state==="canceled" ? "已取消" : "失败";
+    d.innerHTML =
+      '<span class="tag">'+(t.dir==="send"?"发":"收")+'</span>'+
+      '<span class="meta">'+esc(t.fileName||t.peer||"")+'</span>'+
+      '<div class="pbar'+(t.state!=="running"?" hidden":"")+'"><i style="width:'+pct+'%"></i></div>'+
+      '<span class="st muted">'+st+'</span>'+
+      '<span class="muted small">'+esc(t.peer||"")+'</span>'+
+      (t.state==="running" ? '<button class="x" title="取消">✕</button>' : "")+
+      (t.err ? '<span class="small" style="color:var(--err)" title="'+esc(t.err)+'">!</span>' : "");
+    if(t.state==="running"){
+      d.querySelector(".x").onclick = function(){ api("/api/cancel",{taskId:t.id}).catch(function(e){ toast(e.message,"err"); }); };
+    }
+    box.appendChild(d);
+  });
+}
+
+function renderHistory(items){
+  var tb=$("#history tbody"); tb.innerHTML="";
+  (items||[]).slice().reverse().slice(0,60).forEach(function(h){
+    var tr=document.createElement("tr");
+    var label = h.kind==="text" ? "文本" : (h.kind==="drive" ? "网盘上传" : (h.fileName|| (h.fileCount+" 个文件")));
+    tr.innerHTML =
+      '<td class="muted">'+fmtTime(h.time)+'</td>'+
+      '<td>'+(h.direction==="send"?"发送":"接收")+'</td>'+
+      '<td class="wrap">'+esc(label)+'</td>'+
+      '<td class="wrap">'+esc(h.peer||"")+'</td>'+
+      '<td class="muted">'+humanBytes(h.totalBytes)+'</td>'+
+      '<td>'+(h.ok?'<span style="color:var(--ok)">成功</span>':'<span style="color:var(--err)" title="'+esc(h.error||"")+'">失败</span>')+'</td>';
+    tb.appendChild(tr);
+  });
+}
+
+function renderTexts(){
+  var box=$("#texts"); box.innerHTML="";
+  receivedTexts.forEach(function(t){
+    var d=document.createElement("div");
+    d.style.cssText="border-bottom:1px solid var(--line);padding:8px 0";
+    var pre=document.createElement("pre");
+    pre.className="small"; pre.style.cssText="margin:0 0 4px;white-space:pre-wrap;word-break:break-all";
+    pre.textContent=t.text;
+    var b=document.createElement("button");
+    b.className="btn ghost small"; b.textContent="复制";
+    b.onclick=function(){ copyText(t.text); toast("已复制","ok"); };
+    var time=document.createElement("span");
+    time.className="muted small"; time.style.marginLeft="10px";
+    time.textContent=fmtClock(t.ts);
+    d.appendChild(pre); d.appendChild(b); d.appendChild(time);
+    box.appendChild(d);
+  });
+  if(!receivedTexts.length){
+    box.innerHTML='<div class="muted small">还没有收到文本。对方发来的文字会出现在这里，并自动进剪贴板。</div>';
+  }
+}
+
+/* ───────────────── 手动直连 ───────────────── */
+$("#manual-send-file").onclick = function(){
+  var addr=$("#manual-addr").value.trim();
+  if(!addr){ toast("先填 IP:端口","err"); return; }
+  openSendModal(addr, $("#manual-fp").value.trim(), addr);
+};
+$("#manual-send-text").onclick = function(){
+  var addr=$("#manual-addr").value.trim();
+  if(!addr){ toast("先填 IP:端口","err"); return; }
+  openTextModal(addr, $("#manual-fp").value.trim(), addr);
+};
+
+/* ───────────────── 发送模态 ───────────────── */
+function modal(html){
+  var root=$("#modal-root");
+  root.innerHTML='<div class="modal">'+html+'</div>';
+  root.classList.add("show");
+  root.onclick=function(e){ if(e.target===root) closeModal(); };
+  return root.querySelector(".modal");
+}
+function closeModal(){ var r=$("#modal-root"); r.classList.remove("show"); r.innerHTML=""; }
+
+function openSendModal(addr, fp, label){
+  var m=modal(
+    '<h3>发送文件给 '+esc(label||addr)+'</h3>'+
+    '<div class="frow"><input type="file" id="sm-files" multiple></div>'+
+    '<div class="frow uplog" id="sm-log">选中文件后点「开始发送」。大文件走 QUIC 直连，断点续传。</div>'+
+    '<div class="foot"><button class="btn ghost" id="sm-cancel">取消</button><button class="btn" id="sm-go">开始发送</button></div>');
+  m.querySelector("#sm-cancel").onclick=closeModal;
+  m.querySelector("#sm-go").onclick=function(){
+    var files=m.querySelector("#sm-files").files;
+    if(!files.length){ toast("先选择文件","err"); return; }
+    var fd=new FormData();
+    fd.append("addr",addr); fd.append("fp",fp||"");
+    for(var i=0;i<files.length;i++) fd.append("files",files[i],files[i].name);
+    var log=m.querySelector("#sm-log");
+    var go=m.querySelector("#sm-go"); go.disabled=true;
+    xhrUpload("/api/send", fd, function(done,total){
+      log.textContent="本机接收上传中… "+Math.round(100*done/total)+"%";
+    }).then(function(){
+      closeModal();
+      toast("已开始发送（见任务列表）","ok");
+    }).catch(function(err){
+      go.disabled=false;
+      log.textContent="";
+      toast("发送失败："+err.message,"err");
+    });
+  };
+}
+
+function openTextModal(addr, fp, label){
+  var m=modal(
+    '<h3>发文本给 '+esc(label||addr)+'</h3>'+
+    '<div class="frow"><textarea id="st-text" rows="5" placeholder="对方收到后直接进剪贴板"></textarea></div>'+
+    '<div class="foot"><button class="btn ghost" id="st-cancel">取消</button><button class="btn" id="st-go">发送</button></div>');
+  m.querySelector("#st-cancel").onclick=closeModal;
+  m.querySelector("#st-go").onclick=function(){
+    api("/api/send-text",{addr:addr,fp:fp||"",text:m.querySelector("#st-text").value})
+      .then(function(){ closeModal(); toast("已开始发送","ok"); })
+      .catch(function(err){ toast("发送失败："+err.message,"err"); });
+  };
+}
+
+/* ───────────────── 聊天 ───────────────── */
+function renderChatAddSelect(){
+  var sel=$("#chat-add-src");
+  var online=peers.filter(function(p){ return p.chatPort>0 && p.fingerprint; });
+  sel.innerHTML = online.length
+    ? online.map(function(p){ return '<option value="'+esc(p.fingerprint)+'" data-name="'+esc(p.name)+'">'+esc(p.name)+"（"+esc(shortFp(p.fingerprint))+"）</option>"; }).join("")
+    : '<option value="">（附近没有可聊天的设备）</option>';
+}
+$("#chat-add-btn").onclick=function(){
+  var sel=$("#chat-add-src");
+  var opt=sel.options[sel.selectedIndex];
+  if(!opt || !opt.value){ toast("没有可选的设备","err"); return; }
+  addContact(opt.value, opt.dataset.name||"").then(function(){ openConversation(opt.value); });
+};
+
+function renderContacts(){
+  var box=$("#contacts"); box.innerHTML="";
+  if(!contacts.length){
+    box.innerHTML='<div class="muted small" style="padding:10px">还没有联系人。对方给你发第一条消息时会自动加上（首次信任）。</div>';
+    return;
+  }
+  contacts.forEach(function(c){
+    var d=document.createElement("div");
+    d.className="contact"+(currentConv===c.fp?" on":"");
+    var ava=c.name ? c.name.trim().charAt(0).toUpperCase() : "?";
+    d.innerHTML=
+      '<div class="ava">'+esc(ava)+'</div>'+
+      '<div class="nm'+(c.online?"":" offline")+'">'+esc(c.name||shortFp(c.fp))+
+        '<div class="muted small">'+(c.online?"在线":"离线")+'</div></div>'+
+      (c.unread? '<span class="ub">'+c.unread+'</span>' : "");
+    d.onclick=function(){ openConversation(c.fp); };
+    box.appendChild(d);
+  });
+}
+
+function openConversation(fp){
+  currentConv=fp;
+  var c=null;
+  contacts.forEach(function(x){ if(x.fp===fp) c=x; });
+  var name = c? c.name : shortFp(fp);
+  $("#conv-empty").classList.add("hidden");
+  $("#conv-active").classList.remove("hidden");
+  $("#conv-name").textContent=name;
+  $("#conv-fp").textContent=shortFp(fp);
+  $("#conv-fp").title=fp;
+  $("#conv-fp").onclick=function(){ copyText(fp); toast("已复制身份码","ok"); };
+  $("#conv-online").textContent=c&&c.online?"":"（离线：可以看记录，不能发）";
+  replyTo=null; $("#replybox").style.display="none";
+  renderContacts();
+  loadHistory(fp);
+}
+function loadHistory(fp){
+  api("/api/chat/history",{conv:fp,limit:200}).then(function(res){
+    if(currentConv!==fp) return;
+    convMessages=res.messages||[];
+    renderMessages();
+    markConvRead(fp);
+  }).catch(function(err){ toast(err.message,"err"); });
+}
+function markConvRead(fp){
+  var ids=convMessages.filter(function(m){ return m.dir==="in"; }).map(function(m){ return m.id; });
+  if(!ids.length) return;
+  api("/api/chat/read",{conv:fp,ids:ids}).catch(function(){});
+}
+function msgById(id){
+  for(var i=0;i<convMessages.length;i++) if(convMessages[i].id===id) return convMessages[i];
+  return null;
+}
+function onChatMsg(m){
+  // 定稿 / 更新已有消息（pending → ok/failed、撤回、编辑、拉取完成都靠它）
+  var existed=msgById(m.id);
+  if(existed){
+    Object.keys(m).forEach(function(k){ existed[k]=m[k]; });
+  }else{
+    if(currentConv && (m.peerFp===currentConv || m.room===currentConv)){
+      convMessages.push(m);
+    }
+  }
+  if(currentConv && (m.peerFp===currentConv)){
+    renderMessages();
+    if(m.dir==="in" && document.hasFocus()) markConvRead(currentConv);
+  }
+  renderContacts();
+  updateUnread();
+  // 会话没开时闪标题
+  if(m.dir==="in" && (!currentConv || m.peerFp!==currentConv)) flashTitle(true);
+}
+function applyReactions(conv, msgId, reactions){
+  if(currentConv && conv===currentConv){
+    var m=msgById(msgId);
+    if(m){ m.reactions=reactions; renderMessages(); }
+  }
+}
+function flashTitle(on){
+  if(!on){ if(flashTimer){ clearInterval(flashTimer); flashTimer=null; } document.title="拽一下 · YankDrop"; return; }
+  if(flashTimer) return;
+  var flip=false;
+  flashTimer=setInterval(function(){
+    flip=!flip;
+    document.title=flip?"【新消息】拽一下":"拽一下 · YankDrop";
+  },900);
+}
+
+function renderMessages(){
+  var box=$("#msgs"); box.innerHTML="";
+  convMessages.forEach(function(m){ box.appendChild(renderMsg(m)); });
+  box.scrollTop=box.scrollHeight;
+}
+function renderMsg(m){
+  var d=document.createElement("div");
+  d.className="msg "+(m.dir==="out"?"out":"in")+
+    (m.state==="failed"?" failed":"")+(m.state==="recalled"?" recalled":"");
+  d.dataset.id=m.id;
+
+  if(m.replyTo){
+    var rb=document.createElement("div"); rb.className="replybar";
+    rb.textContent="↪ "+(m.replyPreview||"引用消息");
+    d.appendChild(rb);
+  }
+  var b=document.createElement("div"); b.className="bubble";
+
+  if(m.state==="recalled"){
+    b.textContent="消息已撤回";
+  }else if(m.kind==="text"){
+    b.textContent=m.text||"";
+  }else if(m.kind==="image" && m.path){
+    var img=document.createElement("img");
+    img.src="/api/chat/file?path="+encodeURIComponent(m.path);
+    img.alt=m.name||"图片";
+    img.onclick=function(){ window.open(img.src); };
+    b.appendChild(img);
+  }else if(m.kind==="voice" && m.path){
+    var au=document.createElement("audio");
+    au.controls=true;
+    au.src="/api/chat/file?path="+encodeURIComponent(m.path);
+    b.appendChild(au);
+  }else if(m.kind==="bigfile"){
+    var wrap=document.createElement("div");
+    wrap.innerHTML='<div>📦 大文件</div><div class="fname">'+esc(m.name||"文件")+'</div>'+
+      '<div class="muted small">'+humanBytes(m.size)+'</div>'+
+      (m.path? '' : '<div class="pbar hidden" style="margin-top:6px"><i></i></div>');
+    b.appendChild(wrap);
+    if(!m.path){
+      var btn=document.createElement("button");
+      btn.className="btn ghost small"; btn.textContent="下载";
+      btn.style.marginTop="6px";
+      btn.onclick=function(){
+        btn.disabled=true; btn.textContent="拉取中…";
+        api("/api/chat/pull",{conv:m.peerFp||currentConv,msgId:m.id})
+          .catch(function(err){ toast("拉取失败："+err.message,"err"); btn.disabled=false; btn.textContent="下载"; });
+      };
+      b.appendChild(btn);
+    }else{
+      var open=document.createElement("button");
+      open.className="btn ghost small"; open.textContent="打开";
+      open.style.marginTop="6px";
+      open.onclick=function(){ window.open("/api/chat/file?path="+encodeURIComponent(m.path)); };
+      b.appendChild(open);
+    }
+  }else if(m.path){
+    var fl=document.createElement("div");
+    var a=document.createElement("span"); a.className="fname";
+    a.textContent=m.name||"文件";
+    a.onclick=function(){ window.open("/api/chat/file?path="+encodeURIComponent(m.path)); };
+    fl.appendChild(a);
+    var sz=document.createElement("div"); sz.className="muted small"; sz.textContent=humanBytes(m.size);
+    fl.appendChild(sz);
+    b.appendChild(fl);
+  }else{
+    b.textContent="[不支持的消息类型]";
+  }
+
+  // 进度条（发送 / 拉取中的附件）
+  if(m.dir==="out" && m.kind!=="text" && m.state!=="recalled" && !m.path && m.kind!=="bigfile"){
+    var pb=document.createElement("div"); pb.className="pbar"; pb.style.marginTop="4px";
+    pb.innerHTML='<i></i>'; b.appendChild(pb);
+  }
+  d.appendChild(b);
+
+  // 回应 chips
+  if(m.reactions && m.reactions.length){
+    var chips=document.createElement("div"); chips.className="chips";
+    var agg={};
+    m.reactions.forEach(function(r){ (agg[r.emoji]=agg[r.emoji]||[]).push(r); });
+    Object.keys(agg).forEach(function(e2){
+      var c=document.createElement("span");
+      c.className="chip"+(agg[e2].some(function(r){ return r.actorFp===state.fingerprint; })?" mine":"");
+      c.textContent=e2+(agg[e2].length>1? agg[e2].length:"");
+      c.title="回应 "+e2;
+      c.onclick=function(){
+        var mine=agg[e2].some(function(r){ return r.actorFp===state.fingerprint; });
+        api("/api/chat/react",{conv:m.peerFp||currentConv,msgId:m.id,emoji:e2,on:!mine})
+          .catch(function(err){ toast(err.message,"err"); });
+      };
+      chips.appendChild(c);
+    });
+    d.appendChild(chips);
+  }
+
+  // 悬停工具条
+  if(m.state!=="recalled"){
+    var tools=document.createElement("div"); tools.className="mtools";
+    tools.appendChild(toolBtn("回应",function(){ reactQuick(m); }));
+    if(m.dir==="out" || m.state==="ok") tools.appendChild(toolBtn("引用",function(){
+      replyTo=m; $("#reply-preview").textContent="↪ "+(m.kind==="text"? (m.text||"").slice(0,80) : (m.name||"附件"));
+      $("#replybox").style.display="flex";
+    }));
+    if(m.kind==="text" && m.dir==="out" && m.state==="ok") tools.appendChild(toolBtn("编辑",function(){ editMsg(m); }));
+    if(m.dir==="out") tools.appendChild(toolBtn("撤回",function(){
+      api("/api/chat/recall",{conv:m.peerFp||currentConv,msgId:m.id})
+        .catch(function(err){ toast(err.message,"err"); });
+    }));
+    if(m.dir==="out" && m.readAt) {
+      var rm=document.createElement("span"); rm.className="readmark"; rm.textContent="已读";
+      tools.appendChild(rm);
+    }
+    d.appendChild(tools);
+  }
+  return d;
+}
+function toolBtn(label, fn){
+  var b=document.createElement("button"); b.textContent=label; b.onclick=fn; return b;
+}
+var QUICK_REACTS=["👍","😂","❤️","🎉"];
+function reactQuick(m){
+  var m2=modal(
+    '<h3>回应</h3><div class="row" style="font-size:24px;gap:14px">'+
+    QUICK_REACTS.map(function(e2){ return '<button class="chip" style="font-size:22px;padding:4px 10px" data-e="'+e2+'">'+e2+'</button>'; }).join("")+
+    '</div><div class="foot"><button class="btn ghost" id="rq-close">关闭</button></div>');
+  m2.querySelectorAll("[data-e]").forEach(function(b){
+    b.onclick=function(){
+      var emoji=b.dataset.e;
+      var mine=m.reactions && m.reactions.some(function(r){ return r.emoji===emoji && r.actorFp===state.fingerprint; });
+      api("/api/chat/react",{conv:m.peerFp||currentConv,msgId:m.id,emoji:emoji,on:!mine})
+        .catch(function(err){ toast(err.message,"err"); });
+      closeModal();
+    };
+  });
+  m2.querySelector("#rq-close").onclick=closeModal;
+}
+function editMsg(m){
+  var m2=modal(
+    '<h3>编辑消息</h3><div class="frow"><textarea id="em-text" rows="3">'+esc(m.text)+'</textarea></div>'+
+    '<div class="foot"><button class="btn ghost" id="em-cancel">取消</button><button class="btn" id="em-go">保存</button></div>');
+  m2.querySelector("#em-cancel").onclick=closeModal;
+  m2.querySelector("#em-go").onclick=function(){
+    api("/api/chat/edit",{conv:m.peerFp||currentConv,msgId:m.id,text:m2.querySelector("#em-text").value})
+      .then(closeModal)
+      .catch(function(err){ toast(err.message,"err"); });
+  };
+}
+
+$("#conv-rename").onclick=function(){
+  if(!currentConv) return;
+  var c=null; contacts.forEach(function(x){ if(x.fp===currentConv) c=x; });
+  var m2=modal(
+    '<h3>备注名</h3><div class="frow"><input id="rn-name" value="'+esc(c?c.name:"")+'"></div>'+
+    '<div class="foot"><button class="btn ghost" id="rn-cancel">取消</button><button class="btn" id="rn-go">保存</button></div>');
+  m2.querySelector("#rn-cancel").onclick=closeModal;
+  m2.querySelector("#rn-go").onclick=function(){
+    api("/api/chat/contact",{action:"rename",fp:currentConv,name:m2.querySelector("#rn-name").value})
+      .then(function(){ closeModal(); openConversation(currentConv); })
+      .catch(function(err){ toast(err.message,"err"); });
+  };
+};
+$("#conv-remove").onclick=function(){
+  if(!currentConv) return;
+  api("/api/chat/contact",{action:"remove",fp:currentConv})
+    .then(function(){
+      toast("已删除好友（聊天记录保留在本机）","ok");
+      currentConv=null; convMessages=[];
+      $("#conv-active").classList.add("hidden");
+      $("#conv-empty").classList.remove("hidden");
+      renderContacts();
+    })
+    .catch(function(err){ toast(err.message,"err"); });
+};
+$("#reply-cancel").onclick=function(){ replyTo=null; $("#replybox").style.display="none"; };
+
+/* 发送文本 */
+function sendCurrentText(){
+  var input=$("#chat-input");
+  var text=input.value;
+  if(!text.trim() || !currentConv) return;
+  input.value="";
+  var reply=replyTo; replyTo=null; $("#replybox").style.display="none";
+  var fd=new FormData();
+  fd.append("conv",currentConv);
+  fd.append("kind","text");
+  fd.append("text",text);
+  if(reply) fd.append("replyTo",reply.id);
+  fetch("/api/chat/send",{method:"POST",headers:{"X-Yankdrop-UI":"1"},body:fd})
+    .then(function(r){ return r.json(); })
+    .then(function(data){
+      if(data.ok===false) toast("发送失败："+(data.error||""),"err");
+    })
+    .catch(function(err){ toast("发送失败："+err.message,"err"); });
+}
+$("#chat-send").onclick=sendCurrentText;
+$("#chat-input").addEventListener("keydown",function(e){
+  if(e.key==="Enter" && !e.shiftKey){ e.preventDefault(); sendCurrentText(); }
+});
+$("#chat-input").addEventListener("input",function(){
+  var now=Date.now();
+  if(currentConv && now-lastTypingSent>2800){
+    lastTypingSent=now;
+    api("/api/chat/typing",{conv:currentConv}).catch(function(){});
+  }
+});
+
+/* 发附件 */
+$("#pick-file").onclick=function(){ if(currentConv){ var f=$("#file-input"); f.accept=""; f.click(); } };
+$("#pick-image").onclick=function(){ if(currentConv){ $("#image-input").click(); } };
+$("#file-input").onchange=function(){ sendAttachment("file", this.files[0]); this.value=""; };
+$("#image-input").onchange=function(){ sendAttachment("image", this.files[0]); this.value=""; };
+function sendAttachment(kind, file){
+  if(!file || !currentConv) return;
+  var fd=new FormData();
+  fd.append("conv",currentConv);
+  fd.append("kind",kind);
+  fd.append("file",file,file.name);
+  if(replyTo){ fd.append("replyTo",replyTo.id); replyTo=null; $("#replybox").style.display="none"; }
+  toast("开始发送 "+file.name);
+  fetch("/api/chat/send",{method:"POST",headers:{"X-Yankdrop-UI":"1"},body:fd})
+    .then(function(r){ return r.json(); })
+    .then(function(data){
+      if(data.ok===false) toast("发送失败："+(data.error||""),"err");
+    })
+    .catch(function(err){ toast("发送失败："+err.message,"err"); });
+}
+
+/* 语音 */
+var mediaRec=null, recChunks=[], recOn=false;
+$("#pick-voice").onclick=function(){
+  if(!currentConv) return;
+  if(recOn){ mediaRec.stop(); return; }
+  if(!navigator.mediaDevices || !window.MediaRecorder){
+    toast("这台浏览器不支持录音","err"); return;
+  }
+  navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){
+    recChunks=[];
+    mediaRec=new MediaRecorder(stream);
+    mediaRec.ondataavailable=function(e){ if(e.data.size) recChunks.push(e.data); };
+    mediaRec.onstop=function(){
+      recOn=false;
+      $("#pick-voice").classList.remove("rec");
+      stream.getTracks().forEach(function(t){ t.stop(); });
+      var blob=new Blob(recChunks,{type:"audio/webm"});
+      if(blob.size<800){ toast("录音太短","err"); return; }
+      sendAttachment("voice", new File([blob],"语音-"+Date.now()+".webm",{type:"audio/webm"}));
+    };
+    mediaRec.start();
+    recOn=true;
+    $("#pick-voice").classList.add("rec");
+    toast("录音中…再点一次 🎤 结束");
+  }).catch(function(){ toast("拿不到麦克风（检查浏览器权限）","err"); });
+};
+
+/* ───────────────── 未读角标 ───────────────── */
+function updateUnread(){
+  var total=0;
+  Object.keys(unread).forEach(function(k){ total+=unread[k]; });
+  unreadTotal=total;
+  var b=$("#nav-chat-badge");
+  if(total>0){ b.textContent=total>99?"99+":total; b.classList.remove("hidden"); flashTitle(true); }
+  else{ b.classList.add("hidden"); flashTitle(false); }
+}
+
+/* ───────────────── 网盘 ───────────────── */
+function renderDrive(){
+  var d = state ? state.drive : null;
+  var on = d && d.active;
+  $("#drive-toggle").classList.toggle("on", !!on);
+  $("#drive-toggle").onclick=function(){
+    api(on?"/api/drive/off":"/api/drive/on").then(function(){ refreshState(); })
+      .catch(function(err){ toast(err.message,"err"); });
+  };
+  $("#drive-state").textContent = on? "共享中（端口 "+d.port+"）":"未开启";
+  $("#drive-rotate").classList.toggle("hidden", !on);
+  $("#drive-open").classList.toggle("hidden", !on);
+  if(on){ $("#drive-open").href=d.url; }
+  $("#drive-on-panel").classList.toggle("hidden", !on);
+  $("#drive-pass").placeholder = (state&&state.uploadPassSet)? "已设置（留空保存 = 清除）" : "留空 = 只读（对方不能上传）";
+  if(on){
+    $("#drive-qr").innerHTML='<img src="/api/drive/qr.png?t='+Date.now()+'" width="180" height="180" alt="网盘二维码">';
+    $("#drive-url").textContent=d.url;
+    $("#drive-copy").onclick=function(){ copyText(d.url); toast("已复制链接","ok"); };
+    var left=Math.round((d.expiresAt*1000-Date.now())/3600000);
+    $("#drive-exp").textContent="约 "+(left>=24? Math.round(left/24)+" 天后":left+" 小时后")+"自动停止";
+  }else{
+    $("#drive-qr").innerHTML='<div class="qr-empty muted small">未开启</div>';
+    $("#drive-url").textContent="";
+    $("#drive-exp").textContent="";
+  }
+}
+$("#drive-dir-save").onclick=function(){
+  api("/api/settings",{driveDir:$("#drive-dir").value.trim()})
+    .then(function(){ toast("目录已保存","ok"); refreshState(); })
+    .catch(function(err){ toast(err.message,"err"); });
+};
+$("#drive-pass-save").onclick=function(){
+  api("/api/drive/pass",{pass:$("#drive-pass").value})
+    .then(function(){ $("#drive-pass").value=""; toast("口令已保存","ok"); refreshState(); })
+    .catch(function(err){ toast(err.message,"err"); });
+};
+$("#drive-rotate").onclick=function(){
+  api("/api/drive/rotate").then(function(){ toast("已换新二维码，旧码立即失效","ok"); refreshState(); })
+    .catch(function(err){ toast(err.message,"err"); });
+};
+
+/* ───────────────── 设置 ───────────────── */
+$("#set-save").onclick=function(){
+  var port=parseInt($("#set-port").value,10); if(isNaN(port)) port=0;
+  api("/api/settings",{
+    deviceName:$("#set-name").value.trim(),
+    destDir:$("#set-dest").value.trim(),
+    listenPort:port
+  }).then(function(){ toast("设置已保存（接收端已按新设置重启）","ok"); refreshState(); })
+    .catch(function(err){ toast(err.message,"err"); });
+};
+$("#set-fp-copy").onclick=function(){ if(state) copyText(state.fingerprint); toast("已复制","ok"); };
+
+/* ───────────────── 首屏 ───────────────── */
+function refreshState(){
+  fetch("/api/state").then(function(r){ return r.json(); })
+    .then(function(st){ state=st; renderState(); });
+}
+refreshState();
+fetch("/api/peers").then(function(r){ return r.json(); }).then(function(d){ peers=d.peers||[]; renderPeers(); renderChatAddSelect(); });
+fetch("/api/history").then(function(r){ return r.json(); }).then(function(d){ renderHistory(d.items||[]); });
+api("/api/chat/contacts").then(function(d){ contacts=d.contacts||[]; renderContacts(); }).catch(function(){});
+</script>
+</body>
+</html>
