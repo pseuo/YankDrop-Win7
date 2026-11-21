@@ -4,6 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a0d12">
+<!-- PWA（添加到主屏幕）：manifest 声明独立窗口与图标；iOS 走 apple-touch-icon
+     与专用 meta（Safari 不读 manifest 的 display/icons）。没有 service worker：
+     本页的认证是「二维码令牌换一次性 Cookie」，令牌 4 小时一轮换，缓存层
+     只会留下过期的半死状态，得不偿失。 -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="拽一下">
 <title>拽一下 · 手机互传</title>
 <style>
   :root{
@@ -72,6 +83,9 @@
   /* 视频浮层：实况照片 / 动态照片的播放器 */
   #vidMask{position:fixed;inset:0;background:rgba(4,8,12,.88);display:flex;
     align-items:center;justify-content:center;flex-direction:column;gap:12px;z-index:99}
+  /* display:flex 会顶掉 UA 样式表的 [hidden]{display:none}（作者样式永远赢），
+     不补这条的话浮层从进页面起就一直罩着、关闭也关不掉。 */
+  #vidMask[hidden]{display:none}
   #vidMask video{max-width:92vw;max-height:78vh;border-radius:12px;background:#000}
   #vidClose{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.4);
     border-radius:999px;padding:8px 22px;min-height:0;font-size:14px}
@@ -185,6 +199,7 @@
     copied: ['已复制', 'Copied'],
     hide: ['收起', 'Hide'],
     disc: ['连接已断开', 'Disconnected'],
+    expired: ['连接已过期，请在电脑上重新扫码', 'Session expired — scan the QR code again on your computer'],
     reconnect: ['重新连接', 'Reconnect'],
     live: ['实况', 'Live'],
     motion: ['动态', 'Motion'],
@@ -229,7 +244,9 @@
   var pushHiddenAt = 0;   // 「收起」过的推送时间戳：更旧的推送不再打扰
 
   function showDisconnect(){
-    $('t-sub').textContent = t('disc');
+    // 403 = 令牌过期/失效（4 小时一轮换，加过主屏的旧入口撞上很正常）。
+    // 刷新无济于事，把「回电脑重新扫码」说明白，别让人对着转圈猜。
+    $('t-sub').textContent = t('expired');
     $('retry').hidden = false;
   }
   $('retry').addEventListener('click', function(){ location.reload(); });

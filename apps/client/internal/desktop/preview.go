@@ -22,11 +22,16 @@ var receivedPreviewMIMEs = map[string]string{
 	".gif":  "image/gif",
 	".webp": "image/webp",
 	".pdf":  "application/pdf",
+	".mp4":  "video/mp4",
+	".webm": "video/webm",
+	".mp3":  "audio/mpeg",
+	".wav":  "audio/wav",
+	".ogg":  "audio/ogg",
 }
 
 var errReceivedPreview = errors.New("收件文件不允许预览")
 
-// ReadReceivedAttachment 读取一条成功收件历史中实际落盘的图片或 PDF。
+// ReadReceivedAttachment reads a small image, PDF, audio, or video file from successful receive history.
 //
 // path 必须同时满足：
 //   - 出现在 OK=true、direction=recv 的历史记录 Paths 中；
@@ -210,6 +215,16 @@ func validPreviewContent(mime string, data []byte) bool {
 		return len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP"))
 	case "application/pdf":
 		return bytes.HasPrefix(data, []byte("%PDF-"))
+	case "video/mp4":
+		return len(data) >= 12 && bytes.Equal(data[4:8], []byte("ftyp"))
+	case "video/webm":
+		return len(data) >= 4 && bytes.Equal(data[:4], []byte{0x1a, 0x45, 0xdf, 0xa3})
+	case "audio/mpeg":
+		return bytes.HasPrefix(data, []byte("ID3")) || len(data) >= 2 && data[0] == 0xff && data[1]&0xe0 == 0xe0
+	case "audio/wav":
+		return len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WAVE"))
+	case "audio/ogg":
+		return bytes.HasPrefix(data, []byte("OggS"))
 	default:
 		return false
 	}

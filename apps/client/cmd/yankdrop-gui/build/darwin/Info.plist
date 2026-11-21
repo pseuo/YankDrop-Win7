@@ -25,5 +25,23 @@
             <string>true</string>
         <key>NSHumanReadableCopyright</key>
             <string>© 2026, My Company</string>
+        <!-- 文档类型声明：让「访达 → 右键 → 打开方式」能列出拽一下，
+             也让拖文件到 Dock 图标/程序坞弹层走同一条 odoc 事件链。
+             Wails v3 在 darwin 委托层把 openFile 转成
+             ApplicationOpenedWithFile 事件（runtime.go 订阅后推进发送队列）。 -->
+        <key>CFBundleDocumentTypes</key>
+        <array>
+            <dict>
+                <key>CFBundleTypeName</key>
+                <string>All Files</string>
+                <key>CFBundleTypeRole</key>
+                <string>Viewer</string>
+                <key>LSItemContentTypes</key>
+                <array>
+                    <string>public.data</string>
+                    <string>public.content</string>
+                </array>
+            </dict>
+        </array>
     </dict>
 </plist>

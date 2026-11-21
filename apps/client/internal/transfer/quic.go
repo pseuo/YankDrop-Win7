@@ -284,6 +284,10 @@ type Result struct {
 	// 接收端本来就算这个哈希（协议里的 digests 帧就是它），
 	// 顺手带出来，「接收后复制校验值」就不用整盘重读一遍。
 	Digests []string
+	// SendDigests 是发送侧按清单序号记录的本地 sha256（键 = FileEntry 序号）。
+	// 发送过程中本来就为「逐文件比对」算过一遍（localDigests），带出来让
+	// 「传输报告一键复制」在传完的瞬间就有逐文件凭证，不必整盘重读。
+	SendDigests map[int]string
 	// Texts 是本次收到的文本条目内容（按到达顺序）。
 	Texts []string
 	// Skipped 是被跳过落盘的文件数（skip 策略命中同名）。
@@ -476,6 +480,19 @@ type ReceiveOptions struct {
 	 * 限的是整个连接（跨文件累计），不是单文件。
 	 */
 	RateLimitBytes int64
+	/**
+	 * ConflictPolicyFor 允许按本连接的清单重定冲突策略（可为空）。
+	 *
+	 * 冲突策略原本是接收方设置里的一锤定音（ConflictPolicy），但「增量同步」
+	 * 需要例外：同步批次里「内容变了」的文件必须覆盖对方上一份，而不是
+	 * 重命名成 name (2)。回调在清单读完之后、落盘规划之前调用一次，参数是
+	 * 本次连接的三要素（对端指纹来自 TLS 不可伪造、自称名、留言）。
+	 *
+	 * 返回空串表示「不覆写」，沿用 opts.ConflictPolicy——调用方可以用空串
+	 * 表达「这个连接不配享受例外」。桌面层只对「白名单设备 + 同步标记」
+	 * 放行覆盖，就是靠这个空串兜底的：标记谁都能抄，白名单抄不了。
+	 */
+	ConflictPolicyFor func(peerFP, from, note string) ConflictPolicy
 }
 
 // SendOptions 是发送端的可选配置。

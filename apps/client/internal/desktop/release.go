@@ -156,6 +156,9 @@ func (s *Service) CheckUpdateAsync() {
 // updateCheckOnce 做一次检查并在「发现尚未提示过的新版」时提醒 + 预下载。
 func (s *Service) updateCheckOnce() {
 	info := s.CheckUpdate()
+	// 托盘菜单的条件项「新版本可用」读的是这份缓存，不是现场检查——
+	// 每日复查与手动检查都会经过这里刷新它。
+	s.cacheUpdateInfo(info)
 	if !info.HasUpdate {
 		return
 	}
@@ -196,6 +199,68 @@ func (s *Service) updateCheckOnce() {
 		s.emit(EventToast, msg(s.currentLang(), "新版已下载并校验完成：点击提示条即可升级",
 			"New version downloaded and verified — click the banner to install"))
 	}
+}
+
+// cacheUpdateInfo 记下最近一次检查结果（含「没更新」）：updateInfoSet 区分
+// 「从没查过」（菜单不显示任何更新项）与「查过、没更新」。
+func (s *Service) cacheUpdateInfo(info UpdateDTO) {
+	s.updateMu.Lock()
+	s.lastUpdateInfo = info
+	s.updateInfoSet = true
+	s.updateMu.Unlock()
+}
+
+// cachedUpdateInfo 返回最近一次检查结果的只读快照与「查过没有」。
+func (s *Service) cachedUpdateInfo() (UpdateDTO, bool) {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	return s.lastUpdateInfo, s.updateInfoSet
+}
+
+/**
+ * checkUpdateFromTray 托盘「检查更新」：后台检查，完成后刷新菜单并回话。
+ *
+ * 为什么不能在菜单点击回调里同步查：CheckUpdate 有 4 秒超时，而点击回调
+ * 跑在托盘菜单自己的上下文里，卡住菜单等于「点了没反应」的另一种形态。
+ * 后台跑 + toast 回声，菜单是轻的，反馈靠事件。
+ */
+func (s *Service) checkUpdateFromTray() {
+	crash.Guard("update-check-tray", func() {
+		info := s.CheckUpdate()
+		s.cacheUpdateInfo(info)
+		s.refreshTrayRecent()
+		lang := s.currentLang()
+		switch {
+		case info.HasUpdate:
+			s.emit(EventToast, fmt.Sprintf(msg(lang, "发现新版本 v%s，托盘菜单里可一键升级",
+				"New version v%s found — one click in the tray menu to install"), info.LatestVersion))
+		case info.Reason == "not-configured":
+			s.emit(EventToast, msg(lang, "纯局域网模式没有更新通道：升级请用下载页或直传安装包",
+				"No update channel in LAN-only mode: use the download page or send the installer directly"))
+		case info.Reason != "":
+			s.emit(EventToast, msg(lang, "检查更新失败（连不上发布服务器）", "Couldn't check for updates (release server unreachable)"))
+		default:
+			s.emit(EventToast, fmt.Sprintf(msg(lang, "已是最新版本（v%s）", "Already up to date (v%s)"), info.CurrentVersion))
+		}
+	})
+}
+
+/**
+ * installUpdateFromTray 托盘「新版本可用」的落点：后台下载 → 校验 → 替换重启。
+ *
+ * 与前端「立即升级」走同一个 InstallUpdate（含预下载复用与 sha256/签名校验），
+ * 成功时 ApplyUpdate 内部会 Quit；失败 toast 带原因。托盘用户没有提示条可点，
+ * 这条路径就是把同一个动作带到人不在窗口前的地方。
+ */
+func (s *Service) installUpdateFromTray() {
+	lang := s.currentLang()
+	s.emit(EventToast, msg(lang, "正在下载并校验新版本，完成后自动重启……",
+		"Downloading and verifying the new version — the app will restart when ready…"))
+	crash.Guard("update-install-tray", func() {
+		if err := s.InstallUpdate(); err != nil {
+			s.emit(EventToast, msg(s.currentLang(), "升级失败：", "Couldn't install the update: ")+err.Error())
+		}
+	})
 }
 
 // compareVersion 比较两个点分版本号，返回 -1/0/1。

@@ -352,7 +352,7 @@ func TestReceiveIntoFileOffsetAppends(t *testing.T) {
 	}
 
 	reader := newSliceReader(full[offset:])
-	written, sum, err := receiveIntoFile(reader, target, int64(len(full)), offset, nil)
+	written, sum, err := receiveIntoFile(reader, target, int64(len(full)), offset, nil, nil)
 	if err != nil {
 		t.Fatalf("续写失败：%v", err)
 	}

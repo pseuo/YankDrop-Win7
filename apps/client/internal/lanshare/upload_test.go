@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/yankdrop/client/internal/netguard"
 	"time"
 	"unicode/utf8"
 )
@@ -91,7 +93,7 @@ func TestConcurrentSameNameUploads(t *testing.T) {
 // 按字节切会把一个汉字劈成两半，文件名在 Windows 与手机上都显示成「□」。
 func TestSanitizeNameLongCJK(t *testing.T) {
 	long := strings.Repeat("设计稿", 80) + ".psd"
-	got := sanitizeName(long)
+	got := netguard.SanitizeName(long)
 	if !utf8.ValidString(got) {
 		t.Fatalf("截断后不是合法 UTF-8：%q", got)
 	}

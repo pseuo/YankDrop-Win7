@@ -16,6 +16,7 @@ package main
 import (
 	"embed"
 	"log"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -29,29 +30,58 @@ import (
 //go:embed all:dist
 var assets embed.FS
 
+// launchIntent 是一次启动调用携带的意图：待传文件、待发文本。
+type launchIntent struct {
+	paths []string
+	text  string
+}
+
 /**
- * extractSendPaths 解析 `--send <路径...>` 启动参数。
+ * parseLaunchIntent 解析启动参数里的两种外部入口：
+ *   - `--send <路径...>`：资源管理器右键菜单（install-context-menu.ps1 /
+ *     installer.iss 注册的命令行是 `yankdrop-gui.exe --send "%1"`）；
+ *   - `yankdrop://open`、`yankdrop://send?text=…`、`yankdrop://send?path=…`：
+ *     URL 协议（installer.iss 注册 Software\Classes\yankdrop）。
  *
- * 这是「资源管理器右键 → 用 YankDrop 发送」的落点：装一个右键菜单项，
- * 命令行传 `yankdrop-gui.exe --send "%1"`。单实例锁会把参数转发给
- * 已在运行的实例，于是窗口被叫到前台、待传清单里已经躺好那些文件。
+ * 单实例锁会把参数转发给已在运行的实例（OnSecondInstanceLaunch），
+ * 冷启动则由启动参数路径直接消费——两个入口共用本函数。
  */
-func extractSendPaths(args []string) []string {
+func parseLaunchIntent(args []string) launchIntent {
+	// --send 优先：右键菜单一次可能带很多个路径，其余参数不可能是 URL。
 	for i, a := range args {
 		if a == "--send" {
 			if i+1 < len(args) {
-				return args[i+1:]
+				return launchIntent{paths: args[i+1:]}
 			}
-			return nil
+			return launchIntent{}
 		}
 		if strings.HasPrefix(a, "--send=") {
 			rest := strings.TrimPrefix(a, "--send=")
 			out := []string{rest}
 			out = append(out, args[i+1:]...)
-			return out
+			return launchIntent{paths: out}
 		}
 	}
-	return nil
+	for _, a := range args {
+		u, err := url.Parse(a)
+		if err != nil || u.Scheme != "yankdrop" || u.Host == "" {
+			continue
+		}
+		switch u.Host {
+		case "send":
+			q := u.Query()
+			if t := q.Get("text"); t != "" {
+				return launchIntent{text: t}
+			}
+			if paths := q["path"]; len(paths) > 0 {
+				return launchIntent{paths: paths}
+			}
+			return launchIntent{}
+		case "open":
+			return launchIntent{}
+		}
+	}
+	return launchIntent{}
 }
 
 func main() {
@@ -107,10 +137,14 @@ func main() {
 			UniqueID: "com.yankdrop.desktop",
 			ExitCode: 0,
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
-				if paths := extractSendPaths(data.Args); len(paths) > 0 {
-					if _, err := svc.QueueFiles(paths); err != nil {
+				intent := parseLaunchIntent(data.Args)
+				if len(intent.paths) > 0 {
+					if _, err := svc.QueueFiles(intent.paths); err != nil {
 						log.Printf("转发待传文件失败：%v", err)
 					}
+				}
+				if intent.text != "" {
+					svc.OpenPendingText(intent.text)
 				}
 				svc.ShowMainWindow()
 			},
@@ -132,11 +166,13 @@ func main() {
 	svc.SetApp(app)
 	svc.SetNotifier(notifier)
 
-	// 启动参数里的待传文件（右键菜单 / 命令行）。
-	if paths := extractSendPaths(os.Args); len(paths) > 0 {
-		if _, err := svc.QueueFiles(paths); err != nil {
+	// 启动参数里的外部意图（右键菜单 / URL 协议 / 命令行）。
+	if intent := parseLaunchIntent(os.Args); len(intent.paths) > 0 {
+		if _, err := svc.QueueFiles(intent.paths); err != nil {
 			log.Printf("读取启动参数里的文件失败：%v", err)
 		}
+	} else if intent.text != "" {
+		svc.OpenPendingText(intent.text)
 	}
 
 	// 自定义标题栏：Windows / Linux 去掉原生标题栏，改由前端 .titlebar 绘制；

@@ -21,7 +21,7 @@ import (
 )
 
 // Send 把一条消息发到 addr，等待对端 ack，返回**已定稿**的 out 消息
-//（State = ok / failed，失败时 Err 说明原因）。
+// （State = ok / failed，失败时 Err 说明原因）。
 //
 // 调用方（desktop 层）负责把返回值落库与推事件——chat 包只管上线。
 // peerName 是给这条消息标注的对端名（展示用）。
@@ -182,11 +182,13 @@ func runExchange(ctx context.Context, conn *quic.Conn, fromName string, f Frame,
 	}
 }
 
-// SendControl 发一帧控制帧（invite / gleave / gbye / react），等待 ack。
+// SendControl 发一帧控制帧（invite / gleave / gbye / react / recall / edit /
+// typing / read / gkick / gowner），等待 ack。
 // 失败返回带原因的 error：控制帧没有「落库标红」的 UX，直接把结果报给调用方。
-// react 允许不带房间号（1 对 1 会话直发）；群控制帧必须带。
+// react / recall / edit / typing / read 允许不带房间号（1 对 1 会话直发）；
+// 群控制帧必须带。
 func SendControl(ctx context.Context, addr, expectedFingerprint, fromName string, f Frame) error {
-	if f.Room == "" && f.Type != "react" {
+	if f.Room == "" && !roomlessControl(f.Type) {
 		return errors.New("群控制帧缺少房间号")
 	}
 	conn, err := dialChat(ctx, addr, expectedFingerprint)
@@ -207,9 +209,20 @@ func SendControl(ctx context.Context, addr, expectedFingerprint, fromName string
 	return nil
 }
 
+// roomlessControl 报告一类控制帧是否允许不带房间号（1 对 1 直发）。
+// react / recall / edit / typing / read 都有 1 对 1 场景；群内走主机转发。
+func roomlessControl(typ string) bool {
+	switch typ {
+	case "react", "recall", "edit", "typing", "read":
+		return true
+	}
+	return false
+}
+
 // Forward 是主机把一条帧推给一位成员（一发一连，等 ack）。
-// 支持 gmsg（已编序的群消息）与 react（表情回应转发，不需要序号）。
-// payloadPath 是附件在本机的路径（文本 / 回应消息传空串）。
+// 支持 gmsg（已编序的群消息）与 react（表情回应转发，不需要序号），
+// 以及 recall / edit / gowner / gkick（管理帧的转发，同样不需要序号）。
+// payloadPath 是附件在本机的路径（文本 / 控制帧传空串）。
 // 单个成员失败只影响它自己——它回来后用 gpull 补，不阻塞其他成员的扇出。
 func Forward(ctx context.Context, addr, expectedFingerprint, fromName string, f Frame, payloadPath string) error {
 	if f.Room == "" {
@@ -220,9 +233,9 @@ func Forward(ctx context.Context, addr, expectedFingerprint, fromName string, f 
 		if f.Seq <= 0 {
 			return errors.New("扇出消息必须带序号")
 		}
-	case "react":
+	case "react", "recall", "edit", "gkick", "gowner":
 	default:
-		return errors.New("扇出只支持 gmsg / react 帧")
+		return errors.New("扇出只支持 gmsg / react / recall / edit / gkick / gowner 帧")
 	}
 	conn, err := dialChat(ctx, addr, expectedFingerprint)
 	if err != nil {

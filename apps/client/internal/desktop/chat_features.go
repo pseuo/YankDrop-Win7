@@ -31,9 +31,9 @@ type ChatProgressDTO struct {
 	// ID 是发送方生成的消息 ID（前端按它找气泡）。
 	ID string `json:"id"`
 	// Conv 是会话键（1 对 1 指纹 / 群房间 ID）。
-	Conv string `json:"conv"`
-	Sent  int64 `json:"sent"`
-	Total int64 `json:"total"`
+	Conv  string `json:"conv"`
+	Sent  int64  `json:"sent"`
+	Total int64  `json:"total"`
 }
 
 // ReactEventDTO 是一条消息回应列表变化的载荷（EventChatReact）。
@@ -46,7 +46,7 @@ type ReactEventDTO struct {
 /* ── 搜索 ── */
 
 // ChatSearch 跨会话搜索消息。conv 为空搜全部会话，否则限定单个会话
-//（指纹或房间 ID）。fromTS / toTS 是毫秒时间窗（0 = 不限）。
+// （指纹或房间 ID）。fromTS / toTS 是毫秒时间窗（0 = 不限）。
 func (s *Service) ChatSearch(query, conv string, fromTS, toTS int64) ([]chat.Message, error) {
 	if strings.TrimSpace(query) == "" {
 		return nil, errCodeDetail(ErrCodeChatInvalid, "搜索关键词不能为空")
@@ -87,7 +87,7 @@ func (s *Service) ChatExport(conv, format string) (string, error) {
 	}
 	target, err := s.app.Dialog.SaveFile().
 		SetMessage(msg(lang, "导出聊天记录", "Export chat history")).
-		SetFilename(safe + "." + suffix).
+		SetFilename(safe+"."+suffix).
 		AddFilter(strings.ToUpper(suffix), "*."+suffix).
 		PromptForSingleSelection()
 	if err != nil || target == "" {
@@ -310,32 +310,14 @@ func (s *Service) ChatReact(conv, msgID, emoji string, on bool) (*ReactEventDTO,
 		Type: "react", ID: msgID, React: emoji, ReactOn: on,
 		Actor: r.Actor, ActorFP: self,
 	}
-	if room, ok := chat.FindRoom(conv); ok {
-		frame.Room = room.ID
-		if room.IsHost(self) {
-			go s.relayRoomReact(room, frame, self)
-		} else if peer, ok := s.peerByFingerprint(room.HostFP); ok && peer.ChatPort > 0 {
-			go func() {
-				ctx, cancel := context.WithTimeout(s.ensureCtx(), chat.AckTimeoutForControl())
-				defer cancel()
-				_ = chat.SendControl(ctx, s.chatDialAddr(room.HostFP, peer.Addr), room.HostFP, s.deviceDisplayName(), frame)
-			}()
-		}
-		return dto, nil
-	}
-	// 1 对 1。
-	if peer, ok := s.peerByFingerprint(conv); ok && peer.ChatPort > 0 {
-		go func() {
-			ctx, cancel := context.WithTimeout(s.ensureCtx(), chat.AckTimeoutForControl())
-			defer cancel()
-			_ = chat.SendControl(ctx, s.chatDialAddr(conv, peer.Addr), conv, s.deviceDisplayName(), frame)
-		}()
-	}
+	s.sendConvControl(conv, frame)
 	return dto, nil
 }
 
-// relayRoomReact 主机把一个回应转发给其他成员（异步）。
-func (s *Service) relayRoomReact(r chat.Room, frame chat.Frame, exceptFP string) {
+// relayRoomControl 主机把一条控制帧（react / recall / edit / gkick / gowner）
+// 扇出给其他成员（异步）。单个成员失败只影响它自己——回来后从 gpull /
+// 下次名册同步补救，不阻塞其他成员。
+func (s *Service) relayRoomControl(r chat.Room, frame chat.Frame, exceptFP string) {
 	roomFanoutMu.Lock()
 	defer roomFanoutMu.Unlock()
 	for _, mem := range r.Members {
@@ -351,7 +333,7 @@ func (s *Service) relayRoomReact(r chat.Room, frame chat.Frame, exceptFP string)
 		err := chat.Forward(ctx, s.chatDialAddr(fp, peer.Addr), fp, s.deviceDisplayName(), frame, "")
 		cancel()
 		if err != nil {
-			slog.Debug("回应转发失败", "room", shortKey(r.ID), "to", mem.Name, "err", err)
+			slog.Debug("控制帧转发失败", "room", shortKey(r.ID), "to", mem.Name, "type", frame.Type, "err", err)
 		}
 	}
 }
@@ -381,7 +363,7 @@ func (s *Service) onChatReact(fp, fromName string, msg chat.Frame) error {
 			if actorFP == "" {
 				actorFP = fp
 			}
-			go s.relayRoomReact(r, msg, self)
+			go s.relayRoomControl(r, msg, self)
 		} else if strings.ToLower(r.HostFP) != fp {
 			return fmt.Errorf("群回应只能来自群主")
 		}
@@ -446,7 +428,7 @@ func (s *Service) retryPendingChatInvites() {
 		if !r.IsHost(self) || len(r.Pending) == 0 {
 			continue
 		}
-		inv := chat.Frame{Type: "invite", Room: r.ID, RName: r.Name, Members: r.Members, ID: chat.NewMessageID()}
+		inv := chat.Frame{Type: "invite", Room: r.ID, RName: r.Name, Members: r.Members, Notice: r.Notice, ID: chat.NewMessageID()}
 		var still []chat.RoomMember
 		for _, m := range r.Pending {
 			peer, ok := s.peerByFingerprint(m.FP)

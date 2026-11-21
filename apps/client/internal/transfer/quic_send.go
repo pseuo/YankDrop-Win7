@@ -487,7 +487,10 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 	digestTimer := time.NewTimer(2 * time.Minute)
 	defer digestTimer.Stop()
 
-	res := Result{FileCount: len(sendIdx), TotalBytes: sent, PeerFingerprint: peerFP}
+	// SendDigests 随 res 一起初始化：发送循环结束时 localDigests 已经填满，
+	// 之后的等待摘要 / 中途取消等每条退出路径都带着它走——取消的那几笔
+	// 也该能在报告里看到「已送达哪些文件的校验值」。
+	res := Result{FileCount: len(sendIdx), TotalBytes: sent, PeerFingerprint: peerFP, SendDigests: localDigests}
 
 	var gotDigests control
 waitDigest:

@@ -55,13 +55,17 @@ const (
 type Kind string
 
 const (
-	KindText   Kind = "text"
-	KindImage  Kind = "image"
-	KindFile   Kind = "file"
+	KindText  Kind = "text"
+	KindImage Kind = "image"
+	KindFile  Kind = "file"
 	// KindBigFile 是「大文件卡片」：消息只带元数据（文件名 / 大小 / 备注），
 	// 不随帧传文件本体。接收方点「下载」时用 fget 帧按需从发送方拉取。
 	// 需要 4.0 及以上两端支持；老版本收到会拒收该消息（ack 报不支持类型）。
 	KindBigFile Kind = "bigfile"
+	// KindVoice 是语音消息：与 image / file 同通道传字节（≤ MaxAttachmentBytes），
+	// 前端录制成 webm/opus 后按附件发送，气泡上直接内嵌播放。
+	// 与 bigfile 同款降级：老版本对端拒收（ack 报不支持类型）。
+	KindVoice Kind = "voice"
 )
 
 // Frame 是流上的一行 JSON 帧。附件字节紧跟在帧后面（Size 个字节）。
@@ -86,8 +90,27 @@ const (
 //   - fget：接收方 → 发送方，按消息 ID 请求拉取卡片指向的文件。
 //   - fdata：发送方 → 接收方的应答帧，帧后紧跟 RefSize（=文件大小）个字节；
 //     文件读不出来时直接回 ack err，不发 fdata。
+//
+// 五期增量（轻量控制帧，仿 react 先例：一发一连、fire-and-forget、
+// 老对端回 ack err「未知帧型」即静默降级）：
+//   - recall：撤回消息。1 对 1 直发；群内成员 → 主机，主机验「撤回的是
+//     自己发的」后转发给其他成员。ID 是被撤回的消息 ID。
+//   - edit：编辑自己已发出的文本消息。载荷在 Text，ID 是目标消息 ID。
+//   - typing：正在输入（仅 1 对 1）。前端节流（每 3s 至多一帧），
+//     对端展示 4s 后自动消失，协议层完全无状态。
+//   - read：已读回执（仅 1 对 1）。IDs 是对方发来、本机已读的消息 ID 批次；
+//     对端把自己 out 消息标「已读」。去重靠各端自己的 reads.json。
+//
+// 六期增量（群管理，主机权威）：
+//   - gkick：主机 → 被踢成员，逐出（目标侧删房、保历史）；主机侧同时
+//     改名册并对剩余成员重发 invite 同步。
+//   - gowner：主机 → 全体成员，转让群主。Target 是新主机指纹，
+//     Seq 携带转让时刻已分配的最大序号，新主机从该值继续分配。
+//   - invite 帧 Notice 字段：群公告随名册同步自然扩散（创建 / 加人 /
+//     离开 / 被踢后都会重发 invite），离线成员靠 Pending 补发。
 type Frame struct {
-	// Type: "hello" | "msg" | "invite" | "gmsg" | "gpull" | "gleave" | "gbye" | "react" | "fget" | "ack"
+	// Type: "hello" | "msg" | "invite" | "gmsg" | "gpull" | "gleave" | "gbye" | "react" | "fget"
+	//        | "recall" | "edit" | "typing" | "read" | "gkick" | "gowner" | "ack"
 	// （fdata 只出现在服务端应答方向，不进白名单）
 	Type string `json:"t"`
 	// ID 是消息的幂等标识（发送方生成的随机 hex）。
@@ -124,17 +147,28 @@ type Frame struct {
 	// ReplyTo / ReplyPreview / ReplyActor 是引用回复的元数据：
 	// 被引用消息的 ID、内容预览（文本截 120 字，附件用文件名）、原作者名。
 	// 预览在发送方生成——接收方未必有被引用消息的原文（补拉场景），不能靠 ID 反查。
-	ReplyTo     string `json:"replyTo,omitempty"`
+	ReplyTo      string `json:"replyTo,omitempty"`
 	ReplyPreview string `json:"replyPreview,omitempty"`
-	ReplyActor  string `json:"replyActor,omitempty"`
+	ReplyActor   string `json:"replyActor,omitempty"`
 	// React / ReactOn 是表情回应帧的载荷：emoji 与「加上 / 撤掉」。
 	// ID 复用为被回应的消息 ID。
-	React    string `json:"react,omitempty"`
-	ReactOn  bool   `json:"reactOn,omitempty"`
+	React   string `json:"react,omitempty"`
+	ReactOn bool   `json:"reactOn,omitempty"`
 	// RefSize 是大文件卡片（Kind=bigfile）指向的文件真实大小。
 	// 卡片帧后面不跟字节，所以不能复用 Size（那是「紧随字节数」的语义）；
 	// fdata 应答帧复用 Size 携带同样的大小（那边真的跟字节）。
 	RefSize int64 `json:"refSize,omitempty"`
+	// IDs 是已读回执帧（read）里的消息 ID 批次；control 帧单发效率太低，
+	// 聚成一批一次连接发完。
+	IDs []string `json:"ids,omitempty"`
+	// Target 是群管理帧（gkick / gowner）的操作目标成员指纹。
+	Target string `json:"target,omitempty"`
+	// Notice 是 invite 帧携带的群公告（主机编辑后随名册同步下发）。
+	Notice string `json:"notice,omitempty"`
+	// Mentions 是 gmsg / msg 帧里被 @ 的成员指纹列表（发送端从正文
+	// @名字解析而来；接收端据此判断「有人 @ 我」）。老版本对端解码时
+	// 忽略未知字段，不影响互操作。
+	Mentions []string `json:"mentions,omitempty"`
 }
 
 // RoomMember 是群聊名册里的一位成员。
@@ -156,6 +190,8 @@ type Outgoing struct {
 	ReplyTo      string
 	ReplyPreview string
 	ReplyActor   string
+	// Mentions 是被 @ 的成员指纹列表（群消息用，原样随帧透传）。
+	Mentions []string
 	// Progress 是附件发送的进度回调（可选）：每写 64 KiB 调一次，
 	// sent 从 0 到 total。nil 表示不需要进度（转发 / 控制帧）。
 	Progress func(sent, total int64)
@@ -167,7 +203,7 @@ type Outgoing struct {
 
 // Message 是一条已落库的聊天消息（读接口与事件的统一形状）。
 type Message struct {
-	ID   string `json:"id"`
+	ID string `json:"id"`
 	// Dir: "in"（收到）/ "out"（发出）。
 	Dir  string `json:"dir"`
 	Kind Kind   `json:"kind"`
@@ -195,6 +231,11 @@ type Message struct {
 	// Reactions 是这条消息收到的表情回应（渲染时叠加在气泡下缘）。
 	// 独立于会话 JSONL 存（reactions.json），落库时由读取层合入。
 	Reactions []Reaction `json:"reactions,omitempty"`
+	// Mentions 是被 @ 的成员指纹列表（随帧透传落库；接收端判断「有人 @ 我」）。
+	Mentions []string `json:"mentions,omitempty"`
+	// ReadAt 是对端确认已读的时刻（Unix 毫秒，仅 out 消息有值）。
+	// 独立于会话 JSONL 存（reads.json），落库时由读取层合入，同 Reactions。
+	ReadAt int64 `json:"readAt,omitempty"`
 	// TS 是消息时刻（Unix 毫秒）。收到的消息以**本机收到**的时刻为准。
 	TS int64 `json:"ts"`
 	// State: "ok" / "failed"。仅 out 消息有 failed 的可能。
@@ -216,19 +257,22 @@ type Reaction struct {
 // Room 是一个群聊房间。发起方是主机（HostFP = 自己），
 // 一切消息经主机中转与编序 —— 星型拓扑，没有 mesh 要维护。
 type Room struct {
-	ID     string       `json:"id"`
-	Name   string       `json:"name"`
-	HostFP string       `json:"hostFp"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	HostFP string `json:"hostFp"`
 	// Members 是完整名册，含主机自己；顺序即入群顺序。
-	Members  []RoomMember `json:"members"`
-	CreatedAt int64      `json:"createdAt"`
-	LastMsgAt int64      `json:"lastMsgAt,omitempty"`
+	Members   []RoomMember `json:"members"`
+	CreatedAt int64        `json:"createdAt"`
+	LastMsgAt int64        `json:"lastMsgAt,omitempty"`
 	// Seq 在主机侧是「已分配的最大序号」；在成员侧复用为
 	// 「最近一次收到的序号」（LastSeq 语义），两者都不回退。
 	Seq int64 `json:"seq"`
 	// Pending 是「已入名册但建群 / 加人时离线」的成员（仅主机侧维护）：
 	// 主机在它们上线后补发 invite（名册同步），成功即移出。
 	Pending []RoomMember `json:"pending,omitempty"`
+	// Notice 是群公告（主机编辑；随 invite 名册同步下发到各成员）。
+	Notice   string `json:"notice,omitempty"`
+	NoticeAt int64  `json:"noticeAt,omitempty"`
 	// Pinned 是本机是否置顶了这个会话（列表排序用，纯本地偏好）。
 	Pinned   bool  `json:"pinned,omitempty"`
 	PinnedAt int64 `json:"pinnedAt,omitempty"`
@@ -282,7 +326,7 @@ func (o Outgoing) Validate() error {
 		if len(o.Text) > MaxTextBytes {
 			return errTextTooLong
 		}
-	case KindImage, KindFile:
+	case KindImage, KindFile, KindVoice:
 		if o.PayloadPath == "" {
 			return errNoPayload
 		}

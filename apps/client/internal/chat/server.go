@@ -53,7 +53,7 @@ func Listen(addr string, onMsg Handler) (*Server, error) {
 	}
 	ln, err := quic.ListenAddr(addr, transfer.ServerTLSConfig([]string{ALPN}), &quic.Config{
 		// 聊天连接的生命周期只有「一条消息」，空闲超时不必像文件传输那样给 10 分钟。
-		MaxIdleTimeout: 60 * time.Second,
+		MaxIdleTimeout:  60 * time.Second,
 		KeepAlivePeriod: 15 * time.Second,
 	})
 	if err != nil {
@@ -151,7 +151,8 @@ func handleConn(conn *quic.Conn, onMsg Handler) {
 		return
 	}
 	switch msg.Type {
-	case "msg", "gmsg", "invite", "gpull", "gleave", "gbye", "react", "fget":
+	case "msg", "gmsg", "invite", "gpull", "gleave", "gbye", "react", "fget",
+		"recall", "edit", "typing", "read", "gkick", "gowner":
 	default:
 		_ = writeFrame(stream, Frame{Type: "ack", OK: false, Err: "协议错误：期望消息帧"})
 		return
@@ -187,10 +188,30 @@ func handleConn(conn *quic.Conn, onMsg Handler) {
 
 	// 群帧必须有房间号；群消息大小限制与 1 对 1 相同（读入前已拦）。
 	switch msg.Type {
-	case "msg", "gmsg", "react":
-	case "invite", "gpull", "gleave", "gbye":
+	case "msg", "gmsg", "react", "typing":
+	case "invite", "gpull", "gleave", "gbye", "gkick", "gowner":
 		if msg.Room == "" {
 			_ = writeFrame(stream, Frame{Type: "ack", OK: false, Err: "群帧缺少房间号"})
+			return
+		}
+		if (msg.Type == "gkick" || msg.Type == "gowner") && msg.Target == "" {
+			_ = writeFrame(stream, Frame{Type: "ack", OK: false, Err: "群管理帧缺少目标成员"})
+			return
+		}
+	case "recall", "edit":
+		// 撤回 / 编辑按消息 ID 定位；群内可有房间号（走主机转发），1 对 1 无。
+		if msg.ID == "" {
+			_ = writeFrame(stream, Frame{Type: "ack", OK: false, Err: "撤回帧缺少消息 ID"})
+			return
+		}
+	case "read":
+		// 已读回执批量携带；空的批次没有意义。
+		if len(msg.IDs) == 0 {
+			_ = writeFrame(stream, Frame{Type: "ack", OK: false, Err: "回执帧缺少消息 ID"})
+			return
+		}
+		if len(msg.IDs) > 256 {
+			_ = writeFrame(stream, Frame{Type: "ack", OK: false, Err: "回执批次超上限"})
 			return
 		}
 	case "fget":

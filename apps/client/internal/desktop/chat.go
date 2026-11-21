@@ -14,6 +14,7 @@ package desktop
 import (
 	"encoding/base64"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -47,6 +48,19 @@ const (
 	// EventChatReact 是一条消息的回应列表变化，载荷是 ReactEventDTO。
 	// 前端按 (conv, msgID) 更新气泡下的回应条。
 	EventChatReact = "chat:react"
+	// EventChatTyping 是「对方正在输入」提示（仅 1 对 1），载荷是
+	// ChatTypingDTO。前端展示几秒后自行消失，协议层完全无状态。
+	EventChatTyping = "chat:typing"
+	// EventChatRead 是已读回执变化（仅 1 对 1），载荷是 ChatReadDTO：
+	// 对端确认读走了一批我发出的消息。
+	EventChatRead = "chat:read"
+	// EventChatUnread 是托盘侧未读汇总变化，载荷是 ChatUnreadDTO。
+	// 前端自己的角标（chatUnread Map）仍是应用内唯一事实；这份快照
+	// 服务的是「人不在窗口前」的场景——托盘图标与托盘菜单需要它。
+	EventChatUnread = "chat:unread"
+	// EventChatOpen 由托盘菜单「跳到未读会话」触发，载荷是会话键
+	// （对端指纹或房间 ID）。前端据此切到聊天页并打开那个会话。
+	EventChatOpen = "chat:open"
 )
 
 // ChatContactDTO 是联系人列表的一行，已与当前在线设备合并：
@@ -214,7 +228,24 @@ func (s *Service) ChatHistory(fp string, limit int) ([]chat.Message, error) {
 	if limit <= 0 || limit > chat.MaxHistoryLimit {
 		limit = chat.MaxHistoryLimit
 	}
-	return chat.Thread(fp, limit), nil
+	return mergeReadMarks(fpKey(fp), chat.Thread(fp, limit)), nil
+}
+
+// mergeReadMarks 把 reads.json 里的已读时刻合进 out 消息（ReadAt 字段）。
+// 已读回执只在 1 对 1 生效，群消息不合成。
+func mergeReadMarks(convKey string, all []chat.Message) []chat.Message {
+	marks := chat.ReadMarksOf(convKey)
+	if len(marks) == 0 {
+		return all
+	}
+	for i := range all {
+		if all[i].Dir == "out" && all[i].State != "recalled" {
+			if ts, ok := marks[all[i].ID]; ok && ts > all[i].ReadAt {
+				all[i].ReadAt = ts
+			}
+		}
+	}
+	return all
 }
 
 // ChatOpenFile 用系统默认程序打开一个聊天附件（图片查看器等）。
@@ -224,6 +255,90 @@ func (s *Service) ChatOpenFile(path string) error {
 	}
 	openInFileManager(path)
 	return nil
+}
+
+// ChatCopyAttachmentToDrive publishes one local chat attachment into the active drive root.
+func (s *Service) ChatCopyAttachmentToDrive(path string) (string, error) {
+	chatDir, err := chat.DataDir()
+	if err != nil {
+		return "", errCodeDetail(ErrCodeChatInvalid, "无法定位聊天附件目录")
+	}
+	filesRoot := filepath.Join(chatDir, "files")
+	cleanPath, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return "", errCodeDetail(ErrCodeChatInvalid, "附件路径无效")
+	}
+	cleanFilesRoot, err := filepath.Abs(filesRoot)
+	if err != nil {
+		return "", errCodeDetail(ErrCodeChatInvalid, "无法定位聊天附件目录")
+	}
+	rel, err := filepath.Rel(cleanFilesRoot, cleanPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", errCodeDetail(ErrCodeChatInvalid, "只允许复制聊天附件目录下的文件")
+	}
+	current := cleanFilesRoot
+	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+		current = filepath.Join(current, part)
+		component, statErr := os.Lstat(current)
+		if statErr != nil || component.Mode()&os.ModeSymlink != 0 {
+			return "", errCodeDetail(ErrCodeChatInvalid, "附件路径包含无效目录或符号链接")
+		}
+	}
+
+	info, err := os.Lstat(cleanPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", errCodeDetail(ErrCodeChatInvalid, "附件不存在或不是普通文件")
+	}
+
+	s.mu.Lock()
+	if s.drive == nil {
+		s.mu.Unlock()
+		return "", errCodeDetail(ErrCodeDriveOff, "请先开启网盘共享")
+	}
+	root := s.settings.DriveDir
+	s.mu.Unlock()
+
+	rootInfo, err := os.Stat(root)
+	if err != nil || !rootInfo.IsDir() {
+		return "", errCodeDetail(ErrCodeDriveNoDir, "网盘共享目录不可用")
+	}
+	name := filepath.Base(cleanPath)
+	for i := 0; i < 1000; i++ {
+		candidate := name
+		if i > 0 {
+			ext := filepath.Ext(name)
+			candidate = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), i, ext)
+		}
+		target := filepath.Join(root, candidate)
+		dst, openErr := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if os.IsExist(openErr) {
+			continue
+		}
+		if openErr != nil {
+			return "", fmt.Errorf("无法创建网盘文件：%w", openErr)
+		}
+		src, srcErr := os.Open(cleanPath)
+		if srcErr != nil {
+			_ = dst.Close()
+			_ = os.Remove(target)
+			return "", errCodeDetail(ErrCodeChatInvalid, "无法读取聊天附件")
+		}
+		_, copyErr := io.Copy(dst, src)
+		closeSrcErr := src.Close()
+		closeDstErr := dst.Close()
+		if copyErr == nil {
+			copyErr = closeSrcErr
+		}
+		if copyErr == nil {
+			copyErr = closeDstErr
+		}
+		if copyErr != nil {
+			_ = os.Remove(target)
+			return "", fmt.Errorf("复制到网盘失败：%w", copyErr)
+		}
+		return target, nil
+	}
+	return "", errCodeDetail(ErrCodeChatInvalid, "同名文件过多，无法安全命名")
 }
 
 // ChatReadAttachment 把一个聊天附件读成 base64（图片消息的缩略图渲染用）。
@@ -290,6 +405,15 @@ func (s *Service) ChatSend(fp, addr, kind, text, filePath, replyTo string) (*cha
 		out.Name = displayNameFromPath(filePath)
 		out.Mime = mimeFromName(out.Name)
 		out.PayloadPath = filePath
+		// 语音不升级大文件卡片：录音前端就限在 10 分钟内，远小于附件上限；
+		// 超限直接报错（录音拖太久是使用问题，不该静默变成一张卡片）。
+		if out.Kind == chat.KindVoice {
+			if info, statErr := os.Stat(filePath); statErr != nil {
+				return nil, errCodeDetail(ErrCodeChatInvalid, "录音文件不存在")
+			} else if info.Size() > chat.MaxAttachmentBytes {
+				return nil, errCodeDetail(ErrCodeChatInvalid, "语音超过大小上限")
+			}
+		}
 		// 大文件自动转卡片：超过 20 MB 的文件不再随消息传字节，
 		// 只发一张引用卡片，接收方点「下载」时按需拉取（见 chat_bigfile.go）。
 		// 图片同理——超限的照片以卡片形式投递，避免发送必然失败。
@@ -310,7 +434,7 @@ func (s *Service) ChatSend(fp, addr, kind, text, filePath, replyTo string) (*cha
 	pending := chat.Message{
 		ID: out.ID, Dir: "out", Kind: out.Kind, Name: out.Name, Mime: out.Mime,
 		Text: out.Text, Path: out.PayloadPath, PeerFP: fp, PeerName: peerName,
-		TS:     time.Now().UnixMilli(),
+		TS: time.Now().UnixMilli(),
 	}
 	pending.ReplyTo, pending.ReplyPreview, pending.ReplyActor = out.ReplyTo, out.ReplyPreview, out.ReplyActor
 	s.emit(EventChatMessage, pending)
@@ -373,6 +497,9 @@ func (s *Service) replyMeta(convKey, replyTo string) (to, preview, actor string)
 
 // messagePreview 是引用条 / 通知里的一句话摘要。
 func messagePreview(m chat.Message) string {
+	if m.State == "recalled" {
+		return "消息已撤回"
+	}
 	if m.Kind == chat.KindText {
 		r := []rune(strings.TrimSpace(m.Text))
 		if len(r) > 120 {
@@ -386,6 +513,9 @@ func messagePreview(m chat.Message) string {
 	}
 	if m.Kind == chat.KindBigFile {
 		label = "大文件"
+	}
+	if m.Kind == chat.KindVoice {
+		label = "语音"
 	}
 	return "[" + label + "] " + m.Name
 }
@@ -412,6 +542,18 @@ func (s *Service) onChatFrame(fp, fromName string, msg chat.Frame, payload []byt
 		return 0, s.onGroupBye(fp, msg)
 	case "react":
 		return 0, s.onChatReact(fp, fromName, msg)
+	case "recall":
+		return 0, s.onChatRecall(fp, msg)
+	case "edit":
+		return 0, s.onChatEdit(fp, msg)
+	case "typing":
+		return 0, s.onChatTyping(fp)
+	case "read":
+		return 0, s.onChatRead(fp, msg)
+	case "gkick":
+		return 0, s.onGroupKick(fp, msg)
+	case "gowner":
+		return 0, s.onGroupOwner(fp, msg)
 	case "fget":
 		return 0, s.onChatFileGet(fp, msg, reply)
 	default:
@@ -424,7 +566,7 @@ func (s *Service) onChatFrame(fp, fromName string, msg chat.Frame, payload []byt
 func (s *Service) onChatIncoming(fp, fromName string, msg chat.Frame, payload []byte) error {
 	fp = strings.ToLower(fp)
 	kind := chat.Kind(msg.Kind)
-	if kind != chat.KindText && kind != chat.KindImage && chat.KindFile != kind && kind != chat.KindBigFile {
+	if kind != chat.KindText && kind != chat.KindImage && chat.KindFile != kind && kind != chat.KindBigFile && kind != chat.KindVoice {
 		return fmt.Errorf("不支持的消息类型 %q", msg.Kind)
 	}
 
@@ -432,7 +574,7 @@ func (s *Service) onChatIncoming(fp, fromName string, msg chat.Frame, payload []
 		ID: msg.ID, Dir: "in", Kind: kind,
 		Name: msg.Name, Mime: msg.Mime, Text: msg.Text,
 		PeerFP: fp, PeerName: fromName,
-		TS:     time.Now().UnixMilli(), State: "ok",
+		TS: time.Now().UnixMilli(), State: "ok",
 	}
 	m.ReplyTo, m.ReplyPreview, m.ReplyActor = msg.ReplyTo, msg.ReplyPreview, msg.ReplyActor
 	// 引用元数据以接收方自己的历史为准：对方眼里的「作者名」未必与
@@ -472,6 +614,7 @@ func (s *Service) onChatIncoming(fp, fromName string, msg chat.Frame, payload []
 	chat.UpsertContact(fp, fromName, true)
 	s.emitChatContacts()
 	s.emit(EventChatMessage, m)
+	s.trackChatUnread(m)
 	s.notifyChatIncoming(m)
 	slog.Info("收到聊天消息", "from", shortKey(fp), "kind", kind, "size", m.Size)
 	return nil
@@ -481,7 +624,7 @@ func (s *Service) onChatIncoming(fp, fromName string, msg chat.Frame, payload []
 // kind / payload 的处理与 1 对 1 相同，附件落在房间目录下；
 // bigfile 卡片不落附件，refSize 是卡片声明的文件大小。
 func (s *Service) ingestGroupMessage(m chat.Message, kind chat.Kind, name, mime, text string, payload []byte, refSize int64) error {
-	if kind != chat.KindText && kind != chat.KindImage && kind != chat.KindFile && kind != chat.KindBigFile {
+	if kind != chat.KindText && kind != chat.KindImage && kind != chat.KindFile && kind != chat.KindBigFile && kind != chat.KindVoice {
 		return fmt.Errorf("不支持的消息类型 %q", kind)
 	}
 	m.Kind, m.Name, m.Mime, m.Text = kind, name, mime, text
@@ -517,6 +660,7 @@ func (s *Service) ingestGroupMessage(m chat.Message, kind chat.Kind, name, mime,
 		chat.UpsertContact(m.ActorFP, m.Actor, false)
 	}
 	s.emit(EventChatMessage, m)
+	s.trackChatUnread(m)
 	return nil
 }
 
@@ -536,7 +680,7 @@ func (s *Service) peerByFingerprint(fp string) (PeerDTO, bool) {
 // chatDialAddr 返回聊天拨号地址。
 //
 // 设备表里的 Addr 是**文件传输**端口；聊天有自己的独立 QUIC 监听
-//（mDNS TXT chat= 广播），ALPN 也不同（yankdrop-chat/1）——拨传输端口
+// （mDNS TXT chat= 广播），ALPN 也不同（yankdrop-chat/1）——拨传输端口
 // 的结果是 TLS ALPN 协商失败，跨设备聊天必然连不上。
 // 所以凡是对端在设备表里且广播了聊天端口，一律改拨 Host:ChatPort；
 // 设备表没有（测试回环显式传了聊天地址）时保持调用方给的地址。
@@ -592,6 +736,16 @@ func mimeFromName(name string) string {
 		return "application/pdf"
 	case ".txt", ".md":
 		return "text/plain"
+	case ".webm":
+		return "audio/webm"
+	case ".m4a", ".mp4a":
+		return "audio/mp4"
+	case ".ogg", ".oga", ".opus":
+		return "audio/ogg"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".wav":
+		return "audio/wav"
 	default:
 		return "application/octet-stream"
 	}

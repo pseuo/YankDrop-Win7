@@ -24,10 +24,10 @@ func TestSafeFileNameExt(t *testing.T) {
 		{"截图 11-18 14-33-32.png", "截图 11-18 14-33-32.png"}, // 正常名原样保留
 		{"截图 11-18 14:33:32.png", "截图 11-18 14_33_32.png"}, // 冒号 → 下划线
 		{"dev:pc*?", "dev_pc__"},
-		{"../../.ssh", "ssh"},       // 路径穿越 → 只取末段
+		{"../../.ssh", "ssh"},               // 路径穿越 → 只取末段
 		{"C:\\Users\\me\\pc.png", "pc.png"}, // 盘符 + 反斜杠
 		{"a/b/c.png", "c.png"},
-		{"CON", "_CON"},      // 保留设备名 → 加前缀
+		{"CON", "_CON"}, // 保留设备名 → 加前缀
 		{"con.txt", "_con.txt"},
 		{"report. ", "report"}, // 结尾的点与空格会被 Windows 剥掉
 		{"  空白  ", "空白"},

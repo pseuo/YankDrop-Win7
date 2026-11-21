@@ -52,6 +52,8 @@ func TestReadReceivedAttachmentRejectsUnsupportedOrMismatchedContent(t *testing.
 	}{
 		{"script.svg", []byte("<svg/>")},
 		{"fake.pdf", []byte("not a pdf")},
+		{"fake.mp4", []byte("not a video")},
+		{"fake.mp3", []byte("not audio")},
 	}
 	for _, tc := range cases {
 		file := filepath.Join(dest, tc.name)
@@ -63,6 +65,40 @@ func TestReadReceivedAttachmentRejectsUnsupportedOrMismatchedContent(t *testing.
 		}
 		if _, err := (&Service{}).ReadReceivedAttachment(file); err == nil {
 			t.Errorf("%s 应被拒绝", tc.name)
+		}
+	}
+}
+
+func TestReadReceivedAttachmentSupportsAudioAndVideoSignatures(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
+	dest := t.TempDir()
+	cases := []struct {
+		name string
+		data []byte
+		mime string
+	}{
+		{"clip.mp4", []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, "video/mp4"},
+		{"clip.webm", []byte{0x1a, 0x45, 0xdf, 0xa3, 0x00}, "video/webm"},
+		{"track.mp3", []byte("ID3\x04\x00\x00\x00\x00\x00\x00"), "audio/mpeg"},
+		{"track.wav", []byte("RIFF\x00\x00\x00\x00WAVEfmt "), "audio/wav"},
+		{"track.ogg", []byte("OggS\x00"), "audio/ogg"},
+	}
+	for _, tc := range cases {
+		file := filepath.Join(dest, tc.name)
+		if err := os.WriteFile(file, tc.data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := appendHistory(HistoryDTO{Direction: "recv", OK: true, Dest: dest, Paths: []string{file}}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := (&Service{}).ReadReceivedAttachment(file)
+		if err != nil {
+			t.Errorf("%s 应可预览：%v", tc.name, err)
+			continue
+		}
+		if got.Mime != tc.mime {
+			t.Errorf("%s MIME = %q, want %q", tc.name, got.Mime, tc.mime)
 		}
 	}
 }

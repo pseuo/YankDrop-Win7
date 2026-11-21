@@ -54,7 +54,7 @@ type RoomDTO struct {
 	// Pinned 是本机是否置顶了这个会话（纯本地偏好，列表排序用）。
 	Pinned bool `json:"pinned"`
 	// HostOnline 是成员侧视角：主机在不在线（决定能不能发消息 / 补拉）。
-	HostOnline bool `json:"hostOnline"`
+	HostOnline bool   `json:"hostOnline"`
 	HostAddr   string `json:"hostAddr,omitempty"`
 }
 
@@ -66,7 +66,7 @@ type RoomThreadDTO struct {
 
 // RoomInviteResult 是建房 / 加人的结果：逐成员的投递结论。
 type RoomInviteResult struct {
-	Room   RoomDTO          `json:"room"`
+	Room   RoomDTO           `json:"room"`
 	Errors map[string]string `json:"errors,omitempty"` // 成员名 → 失败原因（空 = 全部成功）
 }
 
@@ -209,7 +209,7 @@ func (s *Service) ChatCreateRoom(name string, memberFPs []string) (*RoomInviteRe
 	chat.UpsertRoom(r, false, false)
 
 	res := &RoomInviteResult{Room: s.roomDTO(r), Errors: map[string]string{}}
-	inv := chat.Frame{Type: "invite", Room: r.ID, RName: r.Name, Members: r.Members, ID: chat.NewMessageID()}
+	inv := chat.Frame{Type: "invite", Room: r.ID, RName: r.Name, Members: r.Members, Notice: r.Notice, ID: chat.NewMessageID()}
 	var pending []chat.RoomMember
 	for _, m := range roster[1:] {
 		if err := s.sendRoomControl(m.FP, inv); err != nil {
@@ -265,7 +265,7 @@ func (s *Service) ChatInviteMembers(roomID string, memberFPs []string) (*RoomInv
 	r, _ = chat.ReplaceRoomMembers(r.ID, roster)
 
 	res := &RoomInviteResult{Room: s.roomDTO(r), Errors: map[string]string{}}
-	inv := chat.Frame{Type: "invite", Room: r.ID, RName: r.Name, Members: r.Members, ID: chat.NewMessageID()}
+	inv := chat.Frame{Type: "invite", Room: r.ID, RName: r.Name, Members: r.Members, Notice: r.Notice, ID: chat.NewMessageID()}
 	var pending []chat.RoomMember
 	for _, m := range r.Members {
 		if r.IsHost(m.FP) {
@@ -377,10 +377,20 @@ func (s *Service) ChatSendRoom(roomID, kind, text, filePath, replyTo string) (*c
 		Room: r.ID,
 	}
 	out.ReplyTo, out.ReplyPreview, out.ReplyActor = s.replyMeta(fpKey(r.ID), replyTo)
+	// @提及：从正文 @名字 解析成成员指纹，随帧透传，接收端判断「有人 @ 我」。
+	out.Mentions = s.resolveMentions(r, text)
 	if out.Kind != chat.KindText {
 		out.Name = displayNameFromPath(filePath)
 		out.Mime = mimeFromName(out.Name)
 		out.PayloadPath = filePath
+		// 语音不升级大文件卡片（与 1 对 1 同口径，见 chat.go ChatSend）。
+		if out.Kind == chat.KindVoice {
+			if info, statErr := os.Stat(filePath); statErr != nil {
+				return nil, errCodeDetail(ErrCodeChatInvalid, "录音文件不存在")
+			} else if info.Size() > chat.MaxAttachmentBytes {
+				return nil, errCodeDetail(ErrCodeChatInvalid, "语音超过大小上限")
+			}
+		}
 		// 与 1 对 1 相同的大文件自动转卡片（见 chat.go ChatSend 注释）。
 		if out.Kind == chat.KindImage || out.Kind == chat.KindFile {
 			if info, statErr := os.Stat(filePath); statErr == nil && info.Size() > chat.MaxAttachmentBytes {
@@ -460,7 +470,8 @@ func (s *Service) hostSendRoomMessage(r chat.Room, out chat.Outgoing) chat.Messa
 		ID: out.ID, Dir: "out", Kind: out.Kind, Name: out.Name, Mime: out.Mime,
 		Text: out.Text, Path: out.PayloadPath, Room: r.ID, Seq: seq,
 		Actor: s.deviceDisplayName(), ActorFP: self,
-		TS:    time.Now().UnixMilli(), State: "ok",
+		Mentions: out.Mentions,
+		TS: time.Now().UnixMilli(), State: "ok",
 	}
 	m.ReplyTo, m.ReplyPreview, m.ReplyActor = out.ReplyTo, out.ReplyPreview, out.ReplyActor
 	// 主机发的附件复制进房间存档（扇出与补拉都从这里读）。
@@ -483,6 +494,7 @@ func (s *Service) fanoutRoomMessage(r chat.Room, m chat.Message) {
 		Kind: m.Kind, Name: m.Name, Mime: m.Mime, Text: m.Text,
 		Actor: m.Actor, ActorFP: m.ActorFP,
 		Size: m.Size,
+		Mentions: m.Mentions,
 	}
 	frame.ReplyTo, frame.ReplyPreview, frame.ReplyActor = m.ReplyTo, m.ReplyPreview, m.ReplyActor
 	payloadPath := m.Path
@@ -542,6 +554,7 @@ func (s *Service) onGroupMessage(fp, fromName string, msg chat.Frame, payload []
 		m := chat.Message{
 			ID: msg.ID, Dir: "in", Room: r.ID, Seq: seq,
 			Actor: fromName, ActorFP: fp,
+			Mentions: msg.Mentions,
 			TS: now,
 		}
 		m.ReplyTo, m.ReplyPreview, m.ReplyActor = msg.ReplyTo, msg.ReplyPreview, msg.ReplyActor
@@ -550,6 +563,7 @@ func (s *Service) onGroupMessage(fp, fromName string, msg chat.Frame, payload []
 			return 0, err
 		}
 		s.emitChatRooms()
+		s.maybeNotifyMention(m)
 		slog.Info("群消息已收", "room", shortKey(r.ID), "seq", seq, "from", fromName, "kind", msg.Kind)
 		// 扇出在 ingest 成功后异步进行；ack 先回发送方（它只关心主机收到了）。
 		go func() {
@@ -559,6 +573,7 @@ func (s *Service) onGroupMessage(fp, fromName string, msg chat.Frame, payload []
 				Type: "gmsg", Room: r.ID, Seq: seq, ID: msg.ID,
 				Kind: msg.Kind, Name: msg.Name, Mime: msg.Mime, Text: msg.Text,
 				Actor: fromName, ActorFP: fp,
+				Mentions: msg.Mentions,
 			}
 			frame.ReplyTo, frame.ReplyPreview, frame.ReplyActor = msg.ReplyTo, msg.ReplyPreview, msg.ReplyActor
 			var payloadPath string
@@ -605,6 +620,7 @@ func (s *Service) onGroupMessage(fp, fromName string, msg chat.Frame, payload []
 	m := chat.Message{
 		ID: msg.ID, Dir: "in", Room: r.ID, Seq: msg.Seq,
 		Actor: msg.Actor, ActorFP: msg.ActorFP,
+		Mentions: msg.Mentions,
 		TS: now,
 	}
 	m.ReplyTo, m.ReplyPreview, m.ReplyActor = msg.ReplyTo, msg.ReplyPreview, msg.ReplyActor
@@ -614,6 +630,7 @@ func (s *Service) onGroupMessage(fp, fromName string, msg chat.Frame, payload []
 	// 推进本机序号（只前进），供 gap 检测。
 	chat.SetRoomSeq(r.ID, msg.Seq)
 	s.emitChatRooms()
+	s.maybeNotifyMention(m)
 	return 0, nil
 }
 
@@ -628,19 +645,23 @@ func (s *Service) onGroupInvite(fp string, msg chat.Frame) error {
 	if existed && strings.ToLower(old.HostFP) != fp {
 		return fmt.Errorf("只有群主能同步名册")
 	}
-	r := chat.Room{
-		ID:      msg.Room,
-		Name:    msg.RName,
-		HostFP:  fp,
-		Members: msg.Members,
-	}
-	if existed {
-		// 已有群：保留本机的消息时间线状态（Seq 不回退）与建群时间。
-		r.CreatedAt = old.CreatedAt
-		r.LastMsgAt = old.LastMsgAt
-		r.Seq = old.Seq
-	}
-	chat.UpsertRoom(r, true, false)
+		r := chat.Room{
+			ID:      msg.Room,
+			Name:    msg.RName,
+			HostFP:  fp,
+			Members: msg.Members,
+		}
+		if existed {
+			// 已有群：保留本机的消息时间线状态（Seq 不回退）与建群时间。
+			r.CreatedAt = old.CreatedAt
+			r.LastMsgAt = old.LastMsgAt
+			r.Seq = old.Seq
+		}
+		chat.UpsertRoom(r, true, false)
+		// 公告以主机为准无条件覆盖（主机清空公告也要能传到成员侧）。
+		if msg.Notice != "" || existed {
+			chat.SetRoomNotice(msg.Room, msg.Notice, time.Now().UnixMilli())
+		}
 	// TOFU：把主机记进联系人，群里能直接找到 TA。
 	hostname := ""
 	for _, m := range msg.Members {
@@ -683,6 +704,7 @@ func (s *Service) onGroupPull(fp string, msg chat.Frame, reply chat.Reply) error
 			Type: "gmsg", Room: m.Room, Seq: m.Seq, ID: m.ID,
 			Kind: m.Kind, Name: m.Name, Mime: m.Mime, Text: m.Text,
 			Actor: m.Actor, ActorFP: m.ActorFP,
+			Mentions: m.Mentions,
 		}
 		frame.ReplyTo, frame.ReplyPreview, frame.ReplyActor = m.ReplyTo, m.ReplyPreview, m.ReplyActor
 		var payload []byte
@@ -729,15 +751,7 @@ func (s *Service) onGroupLeave(fp string, msg chat.Frame) error {
 	r, _ = chat.ReplaceRoomMembers(r.ID, roster)
 	s.emitChatRooms()
 	// 名册同步给剩余成员（离线的跳过，上线后成员列表以下次同步为准）。
-	inv := chat.Frame{Type: "invite", Room: r.ID, RName: r.Name, Members: r.Members, ID: chat.NewMessageID()}
-	for _, m := range r.Members {
-		if r.IsHost(m.FP) {
-			continue
-		}
-		if err := s.sendRoomControl(m.FP, inv); err != nil {
-			slog.Debug("名册同步失败", "room", shortKey(r.ID), "member", m.Name, "err", err)
-		}
-	}
+	s.syncRoomRoster(r)
 	return nil
 }
 
@@ -788,6 +802,7 @@ func (s *Service) ChatPullRoom(roomID string) (int, error) {
 		m := chat.Message{
 			ID: f.ID, Dir: "in", Room: r.ID, Seq: f.Seq,
 			Actor: f.Actor, ActorFP: f.ActorFP,
+			Mentions: f.Mentions,
 			TS: time.Now().UnixMilli(),
 		}
 		m.ReplyTo, m.ReplyPreview, m.ReplyActor = f.ReplyTo, f.ReplyPreview, f.ReplyActor

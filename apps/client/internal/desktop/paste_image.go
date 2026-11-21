@@ -8,13 +8,17 @@ package desktop
 // Windows 专属 API，路径在 macOS/Linux 上同样成立。
 
 import (
+	"bytes"
 	"encoding/base64"
+	"image/png"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/yankdrop/client/internal/chat"
 )
 
 // SaveImageFile 把一张图片（base64 或 dataURL）写到临时目录，返回待传清单项。
@@ -84,4 +88,100 @@ func pasteImageDir() (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+// SaveRecordingFile 把一段录音（base64 或 dataURL）写到临时目录，
+// 返回待传清单项。语音消息的落盘点：前端 MediaRecorder 产出 webm/opus，
+// 走这里落成临时文件后按 chat kind=voice 发送。
+//
+// 内容嗅探不照搬 SaveImageFile：MediaRecorder 的音频容器是 webm，
+// http.DetectContentType 会把 EBML 头认成 video/webm——这里放宽到
+// audio/* 与 video/webm 都收，其余类型拒绝（防把任意二进制灌进聊天）。
+func (s *Service) SaveRecordingFile(name, b64 string) (*FileDTO, error) {
+	b64 = strings.TrimSpace(b64)
+	if b64 == "" {
+		return nil, errCode(ErrCodeNoFiles)
+	}
+	if strings.HasPrefix(b64, "data:") {
+		if i := strings.LastIndex(b64, ","); i >= 0 {
+			b64 = b64[i+1:]
+		}
+	}
+	data, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, errCodeDetail(ErrCodeNoFiles, "bad base64: "+err.Error())
+	}
+	ctype := http.DetectContentType(data)
+	if !strings.HasPrefix(ctype, "audio/") && ctype != "video/webm" && ctype != "application/octet-stream" {
+		slog.Warn("录音落盘被拒绝：内容类型不像音频", "ctype", ctype, "b64Len", len(b64))
+		return nil, errCodeDetail(ErrCodeNoFiles, "not an audio recording")
+	}
+
+	name = safeFileNameExt(name, "")
+	if name == "" {
+		name = time.Now().Format("语音 2006-01-02 15-04-05")
+	}
+	if !strings.HasSuffix(strings.ToLower(name), ".webm") {
+		name += ".webm"
+	}
+	dir, err := pasteImageDir()
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		slog.Error("录音落盘失败", "err", err, "path", path)
+		return nil, err
+	}
+	return &FileDTO{Name: name, Path: path, Size: int64(len(data))}, nil
+}
+
+// SaveShotEdit 把前端标注完成的截图（PNG base64 / dataURL）写回截图
+// 暂存目录，返回与 ChatCaptureScreenshot 同形状的 ShotDTO——标注后的
+// 图片沿用截图的既有发送 / 复用通道，落点必须过 shotDir 白名单。
+//
+// 只收 PNG：标注器的画布固定导出 PNG，其他内容类型一律拒绝，
+// 不给「往临时目录写任意文件」留口子。
+func (s *Service) SaveShotEdit(name, b64 string) (*ShotDTO, error) {
+	b64 = strings.TrimSpace(b64)
+	if b64 == "" {
+		return nil, errCode(ErrCodeNoFiles)
+	}
+	if strings.HasPrefix(b64, "data:") {
+		if i := strings.LastIndex(b64, ","); i >= 0 {
+			b64 = b64[i+1:]
+		}
+	}
+	data, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, errCodeDetail(ErrCodeNoFiles, "bad base64: "+err.Error())
+	}
+	if http.DetectContentType(data) != "image/png" {
+		return nil, errCodeDetail(ErrCodeNoFiles, "only PNG is accepted")
+	}
+	if int64(len(data)) > chat.MaxAttachmentBytes {
+		return nil, errCodeDetail(ErrCodeNoFiles, "标注图超过大小上限")
+	}
+
+	name = safeFileNameExt(name, "")
+	if name == "" {
+		name = time.Now().Format("截图 2006-01-02 15-04-05")
+	}
+	if !strings.HasSuffix(strings.ToLower(name), ".png") {
+		name += ".png"
+	}
+	dir, err := shotDir()
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		slog.Error("标注截图落盘失败", "err", err, "path", path)
+		return nil, err
+	}
+	w, h := 0, 0
+	if cfg, cfgErr := png.DecodeConfig(bytes.NewReader(data)); cfgErr == nil {
+		w, h = cfg.Width, cfg.Height
+	}
+	return &ShotDTO{FileDTO: FileDTO{Name: name, Path: path, Size: int64(len(data))}, Width: w, Height: h}, nil
 }

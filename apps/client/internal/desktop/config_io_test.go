@@ -70,7 +70,7 @@ func TestImportSettingsAppliesAndPersists(t *testing.T) {
 }
 
 func TestDecodeSettingsRejectsInvalidDocuments(t *testing.T) {
-	for _, data := range []string{"null", "[]", "{} {}", `{"cleanupDays":-1}`, `{"theme":"unknown"}`} {
+	for _, data := range []string{"null", "[]", "{} {}", `{"cleanupDays":-1}`, `{"theme":"unknown"}`, `{"driveDuration":"forever"}`} {
 		if _, err := decodeSettings([]byte(data), defaultSettings()); err == nil {
 			t.Fatalf("应拒绝 %s", data)
 		}

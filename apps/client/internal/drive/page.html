@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0d12">
+<title>拽一下 · 网盘</title>
+<style>
+  :root{
+    --bg:#0a0d12; --card:#151a22; --line:#252c38; --ink:#e8eef7; --muted:#8b97a8;
+    --brand:#4fd1e5; --ok:#39d98a; --warn:#ffb020; --bad:#ff6b6b;
+  }
+  @media (prefers-color-scheme: light){
+    :root{ --bg:#eef2f7; --card:#ffffff; --line:#dde4ee; --ink:#111821; --muted:#5c6a7d; }
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{
+    margin:0;padding:20px 16px 40px;background:var(--bg);color:var(--ink);
+    font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif;
+    min-height:100vh;
+  }
+  .wrap{max-width:560px;margin:0 auto}
+  header{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+  .logo{width:34px;height:34px;border-radius:10px;background:var(--brand);color:#07161c;
+    display:grid;place-items:center;flex:0 0 auto}
+  .logo svg{width:20px;height:20px}
+  h1{font-size:17px;margin:0;font-weight:650}
+  .sub{font-size:13px;color:var(--muted);margin-top:2px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
+  .card h2{font-size:14px;margin:0 0 12px;color:var(--muted);font-weight:600;letter-spacing:.02em}
+  .drop{
+    border:1.5px dashed var(--line);border-radius:14px;padding:26px 16px;text-align:center;
+    transition:border-color .18s,background .18s;cursor:pointer;
+  }
+  .drop.drag{border-color:var(--brand);background:rgba(79,209,229,.08)}
+  .drop b{display:block;font-size:16px;margin-bottom:4px}
+  .drop span{font-size:13px;color:var(--muted)}
+  .drop svg{width:30px;height:30px;color:var(--brand);margin-bottom:8px}
+  .row{display:flex;gap:10px;align-items:center}
+  input[type=password],input[type=text]{
+    flex:1;min-width:0;background:transparent;color:var(--ink);
+    border:1px solid var(--line);border-radius:12px;padding:11px 12px;font:inherit;
+  }
+  input:focus{outline:2px solid rgba(79,209,229,.4);border-color:var(--brand)}
+  button{
+    font:inherit;font-weight:600;border:none;border-radius:12px;padding:12px 18px;
+    background:var(--brand);color:#07161c;cursor:pointer;min-height:46px;
+  }
+  button:disabled{opacity:.5}
+  button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+  button.sm{min-height:40px;padding:8px 12px;font-size:13.5px;border-radius:10px}
+  .search{display:flex;gap:8px;margin-bottom:10px}
+  .search input{min-width:0;flex:1;background:transparent;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:9px 11px;font:inherit}
+  .search-results{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+  .favorites{margin:8px 0 12px;border-top:1px solid var(--line);padding-top:8px}
+  .favorites h2,.activity h2{font-size:13px;margin:0 0 6px;color:var(--muted)}
+  .favorite-list{display:flex;flex-wrap:wrap;gap:6px}
+  .favorite{display:flex;align-items:center;gap:6px;max-width:100%;border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px}
+  .favorite a{color:var(--ink);text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .favorite button,.star{border:0;background:transparent;color:var(--muted);padding:4px;min-height:28px;cursor:pointer}
+  .favorite button{font-size:16px}
+  .activity{margin:8px 0 12px;border-top:1px solid var(--line);padding-top:8px}
+  .activity-list{display:flex;flex-direction:column;gap:4px}
+  .activity-item{display:flex;gap:8px;font-size:12px;color:var(--muted);min-width:0}
+  .activity-item span:first-child{white-space:nowrap}
+  .activity-item span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+  .search-results[hidden]{display:none}
+  .search-result{display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:10px;color:var(--ink);text-decoration:none;font-size:13px}
+  .search-result small{color:var(--muted);margin-left:auto;white-space:nowrap}
+  .crumbs{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:13.5px;margin-bottom:10px}
+  .crumbs a{color:var(--brand);text-decoration:none;cursor:pointer;word-break:break-all}
+  .crumbs .sep{color:var(--muted)}
+  .crumbs .here{color:var(--ink);word-break:break-all}
+  .item{display:flex;align-items:center;gap:10px;font-size:14px}
+  .item .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .item .sz{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+  .bar{height:4px;background:var(--line);border-radius:4px;overflow:hidden;flex:1}
+  .bar > i{display:block;height:100%;width:0;background:var(--brand);transition:width .12s}
+  .state{font-size:12px;width:64px;text-align:right;color:var(--muted)}
+  .state.ok{color:var(--ok)} .state.bad{color:var(--bad)}
+  a.dl{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);
+    border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:14px;margin-top:8px}
+  a.dl svg{width:18px;height:18px;color:var(--brand);flex:0 0 auto}
+  a.dl.dir{cursor:pointer}
+  a.dl.dir .nm{color:var(--ink)}
+  .dlimg{width:44px;height:44px;border-radius:8px;object-fit:cover;flex:0 0 auto;border:1px solid var(--line);background:var(--line)}
+  a.all{justify-content:center;color:var(--brand);font-weight:600}
+  .list{margin-top:12px;display:flex;flex-direction:column;gap:8px}
+  .empty{color:var(--muted);font-size:13px;padding:6px 0}
+  .toast{position:fixed;left:16px;right:16px;bottom:24px;max-width:520px;margin:0 auto;
+    background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;
+    font-size:14px;box-shadow:0 12px 32px rgba(0,0,0,.28);opacity:0;transform:translateY(8px);
+    transition:opacity .2s,transform .2s;pointer-events:none}
+  .toast.show{opacity:1;transform:none}
+  .foot{text-align:center;color:var(--muted);font-size:12px;margin-top:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M14.4 2.6 5.8 13.1a.6.6 0 0 0 .47.99h3.9l-1.2 7.3a.5.5 0 0 0 .88.4l8.4-11.1a.6.6 0 0 0-.47-.98h-3.9l1.3-7.3a.5.5 0 0 0-.88-.41z"/></svg></div>
+    <div>
+    <h1 id="t-title">拽一下 · 网盘</h1>
+    <div class="sub" id="t-sub">正在连接…</div>
+    <button class="ghost sm" id="retry" hidden style="margin-top:8px">重新连接</button>
+    </div>
+  </header>
+
+  <div class="crumbs" id="crumbs"></div>
+  <div class="search"><input id="searchInput" type="search" autocomplete="off" placeholder="搜索文件名…"></div>
+  <div class="search-results" id="searchResults" hidden></div>
+
+  <div class="favorites" id="favorites" hidden>
+    <h2 id="t-favorites">收藏</h2>
+    <div class="favorite-list" id="favoriteList"></div>
+  </div>
+
+  <div class="activity" id="activity" hidden>
+    <h2 id="t-activity">最近访问</h2>
+    <div class="activity-list" id="activityList"></div>
+  </div>
+
+  <div class="card">
+    <h2 id="t-list">这里的文件</h2>
+    <div id="entries"><div class="empty" id="t-none">正在加载…</div></div>
+    <a class="dl all" id="zipAll" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 8v8M8 12l4 4 4-4"/></svg>
+      <span class="nm" id="t-zipAll">下载整个文件夹（zip 包）</span>
+    </a>
+  </div>
+
+  <!-- 上传卡：主人设置了口令才存在；口令只存在本页内存里，刷新就要重输 -->
+  <div class="card" id="upCard" hidden>
+    <h2 id="t-up">传文件到这里</h2>
+    <div class="drop" id="drop">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/></svg>
+      <b id="t-pick">点这里选文件</b>
+      <span id="t-pick2">会传到当前浏览的文件夹</span>
+    </div>
+    <input type="file" id="file" multiple hidden>
+    <div class="row" id="passRow" hidden style="margin-top:12px">
+      <input type="password" id="pass" placeholder="输入上传口令">
+      <button id="passSave">保存</button>
+    </div>
+    <div class="list" id="ups"></div>
+  </div>
+
+  <div class="foot" id="t-foot">只在这片局域网内 · 不经服务器</div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  var zh = (navigator.language || 'zh').toLowerCase().indexOf('zh') === 0;
+  var dict = {
+    title: ['拽一下 · 网盘', 'YankDrop · Drive'],
+    searchPh: ['搜索文件名…', 'Search filenames…'],
+    favorites: ['收藏', 'Favorites'],
+    favoriteAdd: ['收藏', 'Save favorite'],
+    favoriteRemove: ['移除收藏', 'Remove favorite'],
+    activity: ['最近访问', 'Recent activity'],
+    activityBrowse: ['浏览', 'Browse'],
+    activitySearch: ['搜索', 'Search'],
+    activityDownload: ['下载', 'Download'],
+    activityZip: ['打包下载', 'ZIP download'],
+    noResults: ['没有匹配的文件', 'No matching files'],
+    truncated: ['结果过多，已截取部分结果', 'Too many results; showing a partial list'],
+    sub0: ['正在连接…', 'Connecting…'],
+    sub: ['{n} · {f} 个文件 · {b}', '{n} · {f} files · {b}'],
+    list: ['这里的文件', 'Files here'],
+    none: ['这个文件夹是空的', 'This folder is empty'],
+    root: ['网盘根目录', 'Drive root'],
+    zipAll: ['下载整个文件夹（zip 包）', 'Download this folder (.zip)'],
+    zipDir: ['打包下载', 'Zip'],
+    up: ['传文件到这里', 'Upload here'],
+    pick: ['点这里选文件', 'Tap to choose files'],
+    pick2: ['会传到当前浏览的文件夹', 'Files land in the folder you are browsing'],
+    passRowPh: ['输入上传口令', 'Upload passphrase'],
+    passSave: ['保存', 'Save'],
+    needPass: ['需要上传口令', 'Passphrase required'],
+    badPass: ['口令不对，已清空重输', 'Wrong passphrase — try again'],
+    uploadDisabled: ['主人没有开放上传', 'Uploads are disabled'],
+    foot: ['只在这片局域网内 · 不经服务器', 'LAN only · never leaves the network'],
+    uploading: ['上传中', 'Uploading'],
+    waiting: ['排队中', 'Waiting'],
+    done: ['已送达', 'Delivered'],
+    failed: ['失败', 'Failed'],
+    retrying: ['重连中', 'Retrying'],
+    emptyText: ['没有选中文件', 'No files'],
+    tooBig: ['超过单文件上限', 'Too large'],
+    noSpace: ['对方磁盘空间不够', 'Not enough disk space'],
+    disc: ['连接已断开', 'Disconnected'],
+    reconnect: ['重新连接', 'Reconnect'],
+    saved: ['口令已保存（只存本页）', 'Saved (this page only)']
+  };
+  function t(k){ var v = dict[k]; return v ? (zh ? v[0] : v[1]) : k; }
+  function $(id){ return document.getElementById(id); }
+  function fmt(n){
+    if (!n && n !== 0) return '';
+    var u = ['B','KB','MB','GB','TB'], i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i ? n.toFixed(1) : n) + ' ' + u[i];
+  }
+  function toast(msg){
+    var el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(function(){ el.classList.remove('show'); }, 2600);
+  }
+
+  $('t-title').textContent = t('title');
+  $('searchInput').placeholder = t('searchPh');
+  $('t-favorites').textContent = t('favorites');
+  $('t-activity').textContent = t('activity');
+  $('t-sub').textContent = t('sub0');
+  $('t-list').textContent = t('list');
+  $('t-zipAll').textContent = t('zipAll');
+  $('t-up').textContent = t('up');
+  $('t-pick').textContent = t('pick');
+  $('t-pick2').textContent = t('pick2');
+  $('pass').placeholder = t('passRowPh');
+  $('passSave').textContent = t('passSave');
+  $('t-foot').textContent = t('foot');
+  $('retry').textContent = t('reconnect');
+  if (!zh) document.documentElement.lang = 'en';
+
+  var maxBytes = 0;
+  var uploadEnabled = false;
+  var pass = '';        // 上传口令：只在本页内存里，刷新就要重输（服务端逐请求核对）
+  var curDir = '';      // 当前浏览的相对路径；'' = 根目录
+  var rows = [];        // 上传行（与队列同步推进）
+  var lastListJSON = ''; // 上次列表快照：内容没变就不重渲染，保住滚动位置
+
+  function showDisconnect(){
+    $('t-sub').textContent = t('disc');
+    $('retry').hidden = false;
+  }
+  $('retry').addEventListener('click', function(){ location.reload(); });
+
+  /** 面包屑：根目录 + 逐级路径，每级都可点回。 */
+  function renderCrumbs(){
+    var box = $('crumbs');
+    box.innerHTML = '';
+    function crumb(label, p, here){
+      var el = document.createElement(here ? 'span' : 'a');
+      el.className = here ? 'here' : '';
+      el.textContent = label;
+      if (!here) el.addEventListener('click', function(){ navigate(p); });
+      box.appendChild(el);
+    }
+    crumb(t('root'), '', curDir === '');
+    if (curDir) {
+      var segs = curDir.split('/');
+      for (var i = 0; i < segs.length; i++) {
+        var s = document.createElement('span');
+        s.className = 'sep';
+        s.textContent = '/';
+        box.appendChild(s);
+        var p = segs.slice(0, i + 1).join('/');
+        crumb(segs[i], p, i === segs.length - 1);
+      }
+    }
+  }
+
+  /** 文件与目录都走 /d/ 与 /api/zip 的「逐段编码」URL：
+   *  文件名里不会出现 /，逐段 encodeURIComponent 不会有歧义。 */
+  function dlURL(p, name){
+    return 'd/' + (p ? p.split('/').map(encodeURIComponent).join('/') + '/' : '') + encodeURIComponent(name);
+  }
+  function zipURL(p){
+    return 'api/zip' + (p ? '?p=' + encodeURIComponent(p) : '');
+  }
+
+  function navigate(p){
+    curDir = p;
+    loadList();
+  }
+
+  var favorites = [];
+  try {
+    var savedFavorites = JSON.parse(localStorage.getItem('yd-drive-favorites') || '[]');
+    if (Array.isArray(savedFavorites)) favorites = savedFavorites.filter(function(x){
+      return x && typeof x.path === 'string' && x.path.length <= 512 && !x.path.split('/').some(function(part){ return !part || part === '.' || part === '..'; })
+        && typeof x.dir === 'boolean' && typeof x.name === 'string' && x.name.length <= 256;
+    }).slice(0, 50);
+  } catch (e) {}
+  function saveFavorites(){
+    try { localStorage.setItem('yd-drive-favorites', JSON.stringify(favorites.slice(0, 50))); } catch (e) { toast('Storage unavailable'); }
+  }
+  function favoritePath(path, dir){
+    return favorites.some(function(x){ return x.path === path && x.dir === dir; });
+  }
+  function toggleFavorite(path, name, dir){
+    var idx = favorites.findIndex(function(x){ return x.path === path && x.dir === dir; });
+    if (idx >= 0) favorites.splice(idx, 1);
+    else {
+      favorites.unshift({ path: path, name: name, dir: dir });
+      favorites = favorites.slice(0, 50);
+    }
+    saveFavorites();
+    renderFavorites();
+    if ($('searchInput').value.trim().length >= 2) runSearch();
+    loadList();
+  }
+  function renderFavorites(){
+    var section = $('favorites');
+    var box = $('favoriteList');
+    box.innerHTML = '';
+    favorites.forEach(function(item){
+      var row = document.createElement('div');
+      row.className = 'favorite';
+      var link = document.createElement('a');
+      link.href = item.dir ? '#' : ('d/' + item.path.split('/').map(encodeURIComponent).join('/'));
+      link.textContent = item.name || item.path;
+      if (item.dir) link.addEventListener('click', function(e){ e.preventDefault(); navigate(item.path); });
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', t('favoriteRemove'));
+      remove.title = t('favoriteRemove');
+      remove.addEventListener('click', function(){ toggleFavorite(item.path, item.name, item.dir); });
+      row.appendChild(link);
+      row.appendChild(remove);
+      box.appendChild(row);
+    });
+    section.hidden = favorites.length === 0;
+  }
+  renderFavorites();
+
+  var searchTimer = null;
+  function runSearch(){
+    var query = $('searchInput').value.trim();
+    var box = $('searchResults');
+    if (query.length < 2) { box.hidden = true; box.innerHTML = ''; return; }
+    fetch('api/search?q=' + encodeURIComponent(query) + '&p=' + encodeURIComponent(curDir)).then(function(r){
+      if (!r.ok) throw new Error('http ' + r.status);
+      return r.json();
+    }).then(function(res){
+      box.innerHTML = '';
+      (res.results || []).forEach(function(item){
+        var a = document.createElement('a');
+        a.className = 'search-result';
+        a.href = item.dir ? '#' : ('d/' + item.path.split('/').map(encodeURIComponent).join('/'));
+        if (item.dir) a.addEventListener('click', function(e){ e.preventDefault(); navigate(item.path); });
+        var name = document.createElement('span'); name.textContent = item.path;
+        var meta = document.createElement('small'); meta.textContent = item.dir ? 'Folder' : fmt(item.size);
+        var star = document.createElement('button');
+        star.type = 'button'; star.className = 'star';
+        var isSaved = favoritePath(item.path, !!item.dir);
+        star.textContent = isSaved ? '★' : '☆';
+        star.title = t(isSaved ? 'favoriteRemove' : 'favoriteAdd');
+        star.setAttribute('aria-label', star.title);
+        star.addEventListener('click', function(e){ e.preventDefault(); e.stopPropagation(); toggleFavorite(item.path, item.name, !!item.dir); });
+        a.appendChild(name); a.appendChild(meta); a.appendChild(star); box.appendChild(a);
+      });
+      if (!res.results || !res.results.length) { var empty = document.createElement('div'); empty.className = 'empty'; empty.textContent = t('noResults'); box.appendChild(empty); }
+      if (res.truncated) { var more = document.createElement('div'); more.className = 'empty'; more.textContent = t('truncated'); box.appendChild(more); }
+      box.hidden = false;
+    }).catch(function(){ box.hidden = true; });
+  }
+  $('searchInput').addEventListener('input', function(){ clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 180); });
+
+  function loadList(){
+    return fetch('api/list' + (curDir ? '?p=' + encodeURIComponent(curDir) : '')).then(function(r){
+      if (!r.ok) throw new Error('http ' + r.status);
+      return r.json();
+    }).then(function(res){
+      lastListJSON = JSON.stringify([res.p, res.dirs, res.files]);
+      renderCrumbs();
+      renderEntries(res.dirs || [], res.files || []);
+    });
+  }
+
+  function renderEntries(dirs, files){
+    var box = $('entries');
+    if (!dirs.length && !files.length) {
+      box.innerHTML = '<div class="empty">' + t('none') + '</div>';
+    } else {
+      box.innerHTML = '';
+      dirs.forEach(function(d){
+        var row = document.createElement('a');
+        row.className = 'dl dir';
+        row.appendChild(folderIcon());
+        var nm = document.createElement('span');
+        nm.className = 'nm';
+        nm.textContent = d.name;
+        row.appendChild(nm);
+        var dirPath = curDir ? curDir + '/' + d.name : d.name;
+        var dirStar = document.createElement('button');
+        dirStar.type = 'button'; dirStar.className = 'star';
+        var dirSaved = favoritePath(dirPath, true);
+        dirStar.textContent = dirSaved ? '★' : '☆';
+        dirStar.title = t(dirSaved ? 'favoriteRemove' : 'favoriteAdd');
+        dirStar.setAttribute('aria-label', dirStar.title);
+        dirStar.addEventListener('click', function(e){ e.preventDefault(); e.stopPropagation(); toggleFavorite(dirPath, d.name, true); });
+        row.appendChild(dirStar);
+        // 目录自带的「打包下载」：不想整层点进去的人直接拿 zip。
+        var z = document.createElement('span');
+        z.className = 'sz';
+        z.style.color = 'var(--brand)';
+        z.textContent = t('zipDir');
+        z.addEventListener('click', function(e){
+          e.preventDefault(); e.stopPropagation();
+          location.href = zipURL(curDir ? curDir + '/' + d.name : d.name);
+        });
+        row.appendChild(z);
+        row.addEventListener('click', function(){
+          navigate(curDir ? curDir + '/' + d.name : d.name);
+        });
+        box.appendChild(row);
+      });
+      files.forEach(function(f){
+        var a = document.createElement('a');
+        a.className = 'dl';
+        a.href = dlURL(curDir, f.name);
+        if (f.img) {
+          // 位图直接浏览器吃（?preview=1）；svg 在服务端就不给预览通道。
+          var im = document.createElement('img');
+          im.className = 'dlimg';
+          im.loading = 'lazy';
+          im.alt = '';
+          im.src = dlURL(curDir, f.name) + '?preview=1';
+          im.onerror = function(){ im.remove(); a.insertBefore(fileIcon(), a.firstChild); };
+          a.appendChild(im);
+        } else {
+          a.appendChild(fileIcon());
+        }
+        var nm = document.createElement('span');
+        nm.className = 'nm';
+        nm.textContent = f.name;
+        var sz = document.createElement('span');
+        sz.className = 'sz';
+        sz.textContent = fmt(f.size);
+        a.appendChild(nm);
+        a.appendChild(sz);
+        var filePath = curDir ? curDir + '/' + f.name : f.name;
+        var fileStar = document.createElement('button');
+        fileStar.type = 'button'; fileStar.className = 'star';
+        var fileSaved = favoritePath(filePath, false);
+        fileStar.textContent = fileSaved ? '★' : '☆';
+        fileStar.title = t(fileSaved ? 'favoriteRemove' : 'favoriteAdd');
+        fileStar.setAttribute('aria-label', fileStar.title);
+        fileStar.addEventListener('click', function(e){ e.preventDefault(); e.stopPropagation(); toggleFavorite(filePath, f.name, false); });
+        a.appendChild(fileStar);
+        box.appendChild(a);
+      });
+    }
+    // 当前文件夹可整体打包：列表为空时隐藏（空 zip 没有意义）。
+    $('zipAll').hidden = !dirs.length && !files.length;
+    $('zipAll').href = zipURL(curDir);
+  }
+
+  function loadActivity(){
+    return fetch('api/activity').then(function(r){
+      if (!r.ok) throw new Error('http ' + r.status);
+      return r.json();
+    }).then(function(res){
+      var entries = (res.entries || []).slice(0, 8);
+      var section = $('activity');
+      var list = $('activityList');
+      list.innerHTML = '';
+      entries.forEach(function(entry){
+        var row = document.createElement('div');
+        row.className = 'activity-item';
+        var label = document.createElement('span');
+        label.textContent = t('activity' + entry.kind[0].toUpperCase() + entry.kind.slice(1));
+        var detail = document.createElement('span');
+        var when = new Date(entry.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        detail.textContent = when + (entry.path ? ' · ' + entry.path : '');
+        row.appendChild(label);
+        row.appendChild(detail);
+        list.appendChild(row);
+      });
+      section.hidden = entries.length === 0;
+    }).catch(function(){});
+  }
+
+  function loadInfo(){
+    return fetch('api/info').then(function(r){
+      if (!r.ok) throw new Error('http ' + r.status);
+      return r.json();
+    }).then(function(info){
+      $('retry').hidden = true;
+      maxBytes = info.maxBytes || 0;
+      uploadEnabled = !!info.uploadEnabled;
+      $('upCard').hidden = !uploadEnabled;
+      var st = info.stats || {};
+      $('t-sub').textContent = t('sub')
+        .replace('{n}', info.name || '—')
+        .replace('{f}', String(st.files || 0))
+        .replace('{b}', fmt(st.bytes || 0));
+      // 上传开关被主人关掉时，清掉页内存里的口令，别留着半把钥匙。
+      if (!uploadEnabled) pass = '';
+    });
+  }
+
+  loadInfo().catch(showDisconnect);
+  loadList().catch(function(){ $('t-none').textContent = t('disc'); });
+  loadActivity();
+
+  // 主人那边放进新文件/改了开关是常态；4 秒轮一次、不可见时不轮。
+  // 列表只在内容变化时重渲染：硬刷会打断滚动与正在展开的目录。
+  setInterval(function(){
+    if (document.hidden) return;
+    loadInfo().catch(function(){ $('t-sub').textContent = t('disc'); });
+    loadActivity();
+    fetch('api/list' + (curDir ? '?p=' + encodeURIComponent(curDir) : '')).then(function(r){
+      if (!r.ok) throw new Error('http ' + r.status);
+      return r.json();
+    }).then(function(res){
+      var snap = JSON.stringify([res.p, res.dirs, res.files]);
+      if (snap !== lastListJSON) {
+        lastListJSON = snap;
+        renderEntries(res.dirs || [], res.files || []);
+      }
+    }).catch(function(){});
+  }, 4000);
+
+  function iconSVG(inner){
+    var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('fill', 'none');
+    s.setAttribute('stroke', 'currentColor');
+    s.setAttribute('stroke-width', '1.8');
+    s.setAttribute('stroke-linecap', 'round');
+    s.setAttribute('stroke-linejoin', 'round');
+    s.innerHTML = inner;
+    return s;
+  }
+  function folderIcon(){
+    return iconSVG('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>');
+  }
+  function fileIcon(){
+    return iconSVG('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>');
+  }
+
+  var drop = $('drop'), input = $('file');
+  drop.addEventListener('click', function(){ input.click(); });
+  ['dragenter','dragover'].forEach(function(ev){
+    drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.add('drag'); });
+  });
+  ['dragleave','drop'].forEach(function(ev){
+    drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.remove('drag'); });
+  });
+  drop.addEventListener('drop', function(e){
+    if (e.dataTransfer && e.dataTransfer.files) upload(e.dataTransfer.files);
+  });
+  input.addEventListener('change', function(){ upload(input.files); input.value = ''; });
+
+  $('passSave').addEventListener('click', function(){
+    var v = $('pass').value;
+    if (!v) { toast(t('needPass')); return; }
+    pass = v;
+    $('pass').value = '';
+    $('passRow').hidden = true;
+    toast(t('saved'));
+    // 把「等口令」的文件重新排到队首：它们刚才被 403 打断时已出队。
+    var requeued = [];
+    rows.forEach(function(it){
+      if (it.badPass && !it.done) { it.badPass = false; requeued.push(it.file); }
+    });
+    queue = requeued.concat(queue);
+    pump();
+  });
+
+  /**
+   * 上传队列：最多 2 条并发 + 分块断点续传 + 逐请求带口令。
+   *
+   * 协议与互传页同源：服务端用「同时最多 2 个上传」保护磁盘；手机端
+   * 自生成 uploadId，每块带 off/total，服务端校验 off == 已收字节
+   * （409 时以服务端返回的 bytes 为准续传），收满 total 服务端自动落盘。
+   *
+   * 口令只存在本页内存里：存 Cookie/localStorage 等于把「可写权限」
+   * 钉在这台设备上，而口令的本意是「借用手机的人默认没有写权限」。
+   */
+  var MAX_UPLOADS = 2, active = 0, queue = [];
+  var CHUNK = 4 * 1024 * 1024;   // 4 MB 一块：Wi-Fi 上几秒一块，断了只重传一块
+  var MAX_TRIES = 6;             // 单文件累计重试上限，超过就判失败
+
+  function upload(files){
+    if (!files || !files.length) return;
+    if (!pass) {
+      // 没有口令：先把队列收下（状态「排队」），弹口令卡，保存后自动开传。
+      for (var i = 0; i < files.length; i++) enqueue(files[i]);
+      $('passRow').hidden = false;
+      $('pass').focus();
+      return;
+    }
+    for (var j = 0; j < files.length; j++) enqueue(files[j]);
+    pump();
+  }
+
+  function enqueue(file){
+    queue.push(file);
+    var row = document.createElement('div');
+    row.className = 'item';
+    row.innerHTML = '<span class="nm"></span><span class="bar"><i></i></span><span class="state"></span>';
+    row.querySelector('.nm').textContent = file.name;
+    $('ups').appendChild(row);
+    rows.push({
+      file: file,
+      row: row,
+      bar: row.querySelector('.bar > i'),
+      state: row.querySelector('.state'),
+      tries: 0,
+      base: 0,   // 服务端已确认收到的字节（续传起点）
+      badPass: false,
+      uid: Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
+    });
+    if (maxBytes && file.size > maxBytes) {
+      var it = rows[rows.length - 1];
+      it.state.textContent = t('tooBig');
+      it.state.className = 'state bad';
+      it.skip = true;
+      queue = queue.filter(function(f){ return f !== file; });
+    }
+  }
+
+  function pump(){
+    if (!queue.length) return;
+    if (!pass) {
+      $('passRow').hidden = false;
+      return;
+    }
+    while (active < MAX_UPLOADS && queue.length) {
+      var file = queue.shift();
+      var item = null;
+      for (var i = 0; i < rows.length; i++) if (rows[i].file === file) item = rows[i];
+      if (!item || item.skip || item.done) continue;
+      send(item);
+    }
+  }
+
+  function send(item){
+    active++;
+    item.state.textContent = t('uploading');
+    item.state.className = 'state';
+    item.base = 0;
+    item.tries = 0;
+    // 服务端可能有同 uploadId 的半截会话：先探针对齐起点，再开始发块。
+    probe(item, nextChunk);
+  }
+
+  function authHeaders(xhr){
+    if (pass) xhr.setRequestHeader('X-Drive-Pass', pass);
+  }
+
+  function probe(item, cb){
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', 'api/upload?probe=1&id=' + encodeURIComponent(item.uid));
+    authHeaders(xhr);
+    xhr.onload = function(){
+      if (xhr.status === 200) {
+        try { item.base = JSON.parse(xhr.responseText).bytes || 0; } catch (e) { item.base = 0; }
+        if (item.base >= item.file.size) item.base = 0;
+        cb(item);
+      } else cb(item);   // 探针失败不拦路：服务端会以 409 纠偏
+    };
+    xhr.onerror = function(){ cb(item); };
+    xhr.send();
+  }
+
+  function nextChunk(item){
+    var off = item.base;
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', 'api/upload?name=' + encodeURIComponent(item.file.name) +
+      '&p=' + encodeURIComponent(curDir) +
+      '&id=' + encodeURIComponent(item.uid) +
+      '&off=' + off + '&total=' + item.file.size);
+    authHeaders(xhr);
+    xhr.upload.onprogress = function(e){
+      if (e.lengthComputable) {
+        var pct = Math.min(100, (item.base + e.loaded) / item.file.size * 100);
+        item.bar.style.width = pct.toFixed(1) + '%';
+      }
+    };
+    xhr.onload = function(){
+      if (xhr.status === 200) {
+        var res = {};
+        try { res = JSON.parse(xhr.responseText); } catch (e) {}
+        item.tries = 0;
+        item.base = typeof res.bytes === 'number' ? res.bytes : off + CHUNK;
+        item.bar.style.width = Math.min(100, item.base / item.file.size * 100).toFixed(1) + '%';
+        if (res.done) {
+          finishOk(item);
+        } else {
+          nextChunk(item);
+        }
+        return;
+      }
+      if (xhr.status === 409) {
+        try { item.base = JSON.parse(xhr.responseText).bytes || 0; } catch (e) {}
+        nextChunk(item);
+        return;
+      }
+      if (xhr.status === 403) {
+        // 口令不对：清掉页内存里的口令、弹口令卡；这份文件标成「等口令」，
+        // 主人重输保存后由 pump 自动续跑。
+        var res2 = {};
+        try { res2 = JSON.parse(xhr.responseText); } catch (e) {}
+        if (res2 && res2.error === 'bad pass') {
+          pass = '';
+          $('passRow').hidden = false;
+          $('pass').focus();
+          item.badPass = true;
+          item.active = false;
+          active--;
+          fail(item, t('badPass'));
+          return;
+        }
+        if (res2 && res2.error === 'upload disabled') {
+          item.active = false;
+          active--;
+          fail(item, t('uploadDisabled'));
+          return;
+        }
+      }
+      if (xhr.status === 413 || xhr.status === 400) {
+        item.active = false;
+        active--;
+        fail(item, t('tooBig'));
+        return;
+      }
+      if (xhr.status === 507) {
+        item.active = false;
+        active--;
+        fail(item, t('noSpace'));
+        return;
+      }
+      retryOrFail(item, t('waiting'));
+    };
+    xhr.onerror = function(){ retryOrFail(item, t('retrying')); };
+    xhr.send(item.file.slice(off, Math.min(item.file.size, off + CHUNK)));
+  }
+
+  /** 断线/忙碌退避：先探针对齐服务端字节（可能已收到中途），再接着传。 */
+  function retryOrFail(item, waitingLabel){
+    item.tries++;
+    if (item.tries > MAX_TRIES) {
+      item.active = false;
+      active--;
+      fail(item, t('failed'));
+      return;
+    }
+    item.state.textContent = waitingLabel;
+    probe(item, function(){
+      setTimeout(function(){ nextChunk(item); }, 500 * item.tries);
+    });
+  }
+
+  function finishOk(item){
+    item.done = true;
+    item.bar.style.width = '100%';
+    item.state.textContent = t('done');
+    item.state.className = 'state ok';
+    item.active = false;
+    active--;
+    // 新文件可能就落在这个文件夹：立刻重刷列表，下一轮 info 顺带刷新统计。
+    loadList().catch(function(){});
+    pump();
+  }
+
+  function fail(item, label){
+    item.state.textContent = label;
+    item.state.className = 'state bad';
+    pump();
+  }
+})();
+</script>
+</body>
+</html>

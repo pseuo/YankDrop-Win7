@@ -172,9 +172,18 @@ func receivedToday() int64 {
 }
 
 // csvEscape 按 RFC 4180 转义一个 CSV 字段。
+//
+// 除常规转义（含逗号/引号/换行就加引号并双写引号）外，还做 CSV 注入防护，
+// 与 web 端的 csvCell（apps/api/src/lib/http-format.ts）同一套口径：
+// Excel 会把以 = + - @ \t \r 开头的单元格当公式执行——一个叫
+// `=cmd|'/c calc'!A1` 的文件名，在别人机器上打开导出文件就可能被执行。
+// 在值前补一个单引号，让 Excel 当文本处理。
 func csvEscape(s string) string {
 	if s == "" {
 		return s
+	}
+	if s[0] == '=' || s[0] == '+' || s[0] == '-' || s[0] == '@' || s[0] == '\t' || s[0] == '\r' {
+		s = "'" + s
 	}
 	need := false
 	for _, r := range s {

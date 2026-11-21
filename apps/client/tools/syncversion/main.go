@@ -1,5 +1,5 @@
 // Command syncversion 把 internal/version.Version 同步到 Windows 版本资源
-//（cmd/yankdrop-gui/build/windows/info.json）。
+// （cmd/yankdrop-gui/build/windows/info.json）。
 //
 // 为什么需要它：版本号曾经三处打架——mDNS 广播 0.6.0、README 0.6.2、
 // info.json 0.1.0。收敛到 version 包之后，info.json 不再手写，

@@ -133,7 +133,10 @@ func FuzzSafeNames(f *testing.F) {
 
 // truncateUTF8Budget 的不变式：结果仍是合法 UTF-8，且不超过预算。
 func TestTruncateUTF8Budget(t *testing.T) {
-	cases := []struct{ in string; budget int }{
+	cases := []struct {
+		in     string
+		budget int
+	}{
 		{"中文文件名.tar.gz", 10},
 		{"emoji😀😀😀.png", 8},
 		{"plain.txt", 100},

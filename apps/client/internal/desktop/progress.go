@@ -42,6 +42,9 @@ func (s *Service) submitProgress(dto ProgressDTO) {
 		crash.Guard("progress-flush", s.flushProgress)
 	}
 	s.hubMu.Unlock()
+
+	// 托盘「正在传输」动态项：同一帧顺手喂给任务登记表（tray_transfer.go）。
+	s.trayTaskProgress(dto)
 }
 
 func (s *Service) flushProgress() {

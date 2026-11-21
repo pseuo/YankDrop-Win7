@@ -469,7 +469,7 @@ func Pull(ctx context.Context, addr string, remotePaths []string, opts PullOptio
 
 		switch {
 		case plan.skip[i]:
-			written, sum, err := receiveToDiscard(stream, meta.Size, nil)
+			written, sum, err := receiveToDiscard(stream, meta.Size, nil, nil)
 			if err != nil {
 				return Result{}, fmt.Errorf("接收「%s」（跳过保存）失败：%w", names[i], err)
 			}
@@ -486,7 +486,7 @@ func Pull(ctx context.Context, addr string, remotePaths []string, opts PullOptio
 			if err := os.MkdirAll(filepath.Dir(pp), 0o755); err != nil {
 				return Result{}, fmt.Errorf("创建目录失败：%w", err)
 			}
-			written, sum, err := receiveIntoFile(stream, pp, meta.Size, begin.Offset, func(done int64) {
+			written, sum, err := receiveIntoFile(stream, pp, meta.Size, begin.Offset, nil, func(done int64) {
 				if opts.OnProgress != nil {
 					opts.OnProgress(Progress{
 						BytesDone:  done,

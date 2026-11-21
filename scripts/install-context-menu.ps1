@@ -31,6 +31,11 @@
 .PARAMETER Uninstall
     移除全部菜单项。
 
+.PARAMETER SendTo
+    额外在「发送到」菜单（shell:sendto）装一个快捷方式。Windows 会把
+    右键选中的路径追加到快捷方式参数之后，形成 `--send "路径…"`,
+    与 GUI 的多路径解析直接兼容；卸载时一并移除。
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\install-context-menu.ps1
 
@@ -45,7 +50,8 @@ param(
     [string]$ExePath,
     [ValidateSet('gui', 'cli')][string]$Mode = 'gui',
     [ValidateSet('auto', 'zh', 'en')][string]$Lang = 'auto',
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$SendTo
 )
 
 $ErrorActionPreference = 'Stop'
@@ -69,10 +75,13 @@ function Resolve-MenuLanguage {
     param([string]$Want)
     if ($Want -ne 'auto') { return $Want }
     try {
+        # ConvertFrom-Json 和 Get-Content -Raw 都是 PS 3.0 才有的；
+        # Win7 出厂自带 PowerShell 2.0，走到这里会直接报错。读整份文本
+        # 再挑 language 字段，PS 2.0 → 5.x 都能用。
         $cfgPath = Join-Path $env:APPDATA 'yankdrop\settings.json'
         if (Test-Path -LiteralPath $cfgPath) {
-            $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($cfg.language -eq 'en') { return 'en' }
+            $text = [IO.File]::ReadAllText($cfgPath)
+            if ($text -match '"language"\s*:\s*"en"') { return 'en' }
         }
     } catch {
         # 配置读不出来不是错误：装个右键菜单不该因为 JSON 坏掉而失败。
@@ -96,16 +105,33 @@ function Get-MenuLabel {
     }
 }
 
+function Remove-SubKeyTreeCompat {
+    param([Microsoft.Win32.RegistryKey]$Root, [string]$Sub)
+    # DeleteSubKeyTree 的两参重载（带 throwOnMissing）是 .NET 4.0 才加的；
+    # Win7 出厂的 PowerShell 2.0 跑在 .NET 3.5 上，绑定不到这个重载，会报
+    # 「找不到 DeleteSubKeyTree 的重载，参数计数为 2」然后整个脚本中断。
+    # 先探测存在性，再走 .NET 2.0 就有的单参版本，各版本通用。
+    $existing = $Root.OpenSubKey($Sub)
+    if ($null -eq $existing) { return $false }
+    $existing.Close()
+    try { $Root.DeleteSubKeyTree($Sub) } catch { return $false }
+    return $true
+}
+
 function Uninstall-Menus {
     $removed = 0
     foreach ($t in $Targets) {
-        try {
-            $RegRoot.DeleteSubKeyTree($t.Sub, $false)
+        if (Remove-SubKeyTreeCompat $RegRoot $t.Sub) {
             $removed++
             Write-Host "  已移除 $($t.Sub)" -ForegroundColor DarkGray
-        } catch [System.ArgumentException] {
-            # 键不存在时 .NET 抛 ArgumentException，属于正常情况
         }
+    }
+    # 「发送到」快捷方式一并移除（与安装侧对称；文件不存在算作没装过）。
+    $sendToLnk = Join-Path ([Environment]::GetFolderPath('SendTo')) '拽一下 YankDrop.lnk'
+    if (Test-Path -LiteralPath $sendToLnk) {
+        Remove-Item -LiteralPath $sendToLnk -Force
+        $removed++
+        Write-Host "  已移除 $sendToLnk" -ForegroundColor DarkGray
     }
     if ($removed -eq 0) {
         Write-Host '没有找到已安装的菜单项，无需卸载。' -ForegroundColor Yellow
@@ -121,10 +147,13 @@ if ($Uninstall) {
 
 # ── 定位 exe ──
 if (-not $ExePath) {
+    # $PSScriptRoot 在 PS 2.0 只对模块生效，普通脚本里是空值（PS 3.0 起才有）；
+    # MyInvocation 两条版本都拿得到脚本所在目录。
+    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
     $names = if ($Mode -eq 'gui') { @('yankdrop-gui.exe', 'yankdrop.exe') } else { @('yankdrop.exe', 'yankdrop-gui.exe') }
     $candidates = @()
     foreach ($n in $names) {
-        $candidates += (Join-Path $PSScriptRoot "..\apps\client\dist\$n")
+        $candidates += (Join-Path $scriptDir "..\apps\client\dist\$n")
         $candidates += (Join-Path (Get-Location) $n)
     }
     foreach ($c in $candidates) {
@@ -133,7 +162,10 @@ if (-not $ExePath) {
     if (-not $ExePath) {
         foreach ($n in $names) {
             $cmd = Get-Command $n -ErrorAction SilentlyContinue
-            if ($cmd) { $ExePath = $cmd.Source; break }
+            # .Source 是 PS 3.0 才加的属性；PS 2.0 的 ApplicationInfo 只有 .Path / .Definition
+            if ($cmd) { $ExePath = $cmd.Path }
+            if (-not $ExePath -and $cmd) { $ExePath = $cmd.Definition }
+            if ($ExePath) { break }
         }
     }
 }
@@ -161,7 +193,8 @@ Write-Host ''
 
 foreach ($t in $Targets) {
     # 幂等：先删掉旧项，避免叠加出两条一模一样的菜单。
-    try { $RegRoot.DeleteSubKeyTree($t.Sub, $false) } catch [System.ArgumentException] { }
+    # （走 PS2 兼容的删除 helper：两参重载在 Win7 的 .NET 3.5 上不存在。）
+    [void](Remove-SubKeyTreeCompat $RegRoot $t.Sub)
 
     $key = $RegRoot.CreateSubKey($t.Sub)
     if (-not $key) {
@@ -237,3 +270,29 @@ Write-Host '装好了。现在右键一个文件试试。' -ForegroundColor Gree
 Write-Host '  · Windows 11 的右键菜单默认折叠：点「显示更多选项」，或直接按 Shift+F10。' -ForegroundColor DarkGray
 Write-Host '  · 已打开的文件夹窗口如果还没出现，关掉重开一个。' -ForegroundColor DarkGray
 Write-Host '  · 卸载：powershell -File scripts\install-context-menu.ps1 -Uninstall' -ForegroundColor DarkGray
+
+# ── 「发送到」入口（可选）─────────────────────────────────────────────
+# SendTo 文件夹里的 .lnk 会出现在「右键 → 发送到」。Windows 把右键选中的
+# 路径追加在快捷方式参数之后（MultiSelectModel 同款语义），于是落到
+# GUI 的是 `--send "路径1" "路径2" …`，与 parseLaunchIntent 直接兼容。
+# 之所以不写注册表：SendTo 是「每个用户自己的菜单文件夹」，一个 lnk
+# 就够了，比注册表少一整棵要打扫的树。
+if ($SendTo -and $Mode -eq 'gui') {
+    try {
+        $sendToDir = [Environment]::GetFolderPath('SendTo')
+        $lnkPath = Join-Path $sendToDir '拽一下 YankDrop.lnk'
+        $shell = New-Object -ComObject WScript.Shell
+        $lnk = $shell.CreateShortcut($lnkPath)
+        $lnk.TargetPath = $ExePath
+        $lnk.Arguments = '--send'
+        $lnk.WorkingDirectory = Split-Path -Parent $ExePath
+        $lnk.IconLocation = "$ExePath,0"
+        $lnk.Description = '用拽一下发送（局域网直连，不经过服务器）'
+        $lnk.Save()
+        Write-Host ''
+        Write-Host "  ✓ 「发送到」已装好：$lnkPath" -ForegroundColor Green
+    } catch {
+        Write-Host ''
+        Write-Host "  ✗ 「发送到」安装失败：$($_.Exception.Message)" -ForegroundColor Red
+    }
+}

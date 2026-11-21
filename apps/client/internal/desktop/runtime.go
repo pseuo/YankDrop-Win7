@@ -22,6 +22,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
+	"github.com/yankdrop/client/internal/crash"
 )
 
 const incomingCategory = "yankdrop-incoming"
@@ -52,8 +53,15 @@ type desktopRuntime struct {
 	menu         *application.Menu
 	recentMenu   *application.Menu
 	lanShareItem *application.MenuItem
-	// hotkey 记录已注册的全局热键，便于设置变更时先注销。
-	hotkey string
+	// trayUnread 记住托盘图标当前是不是「未读态」，避免无变化的 SetIcon。
+	trayUnread bool
+	// trayIconKind 是托盘图标当前态（normal/unread/dnd）：SetIcon 走原生调用，
+	// 按 kind 去重，状态没变就不换图（syncTrayIcon）。
+	trayIconKind string
+	// driveItem 是托盘里的「网盘共享」勾选项。
+	driveItem *application.MenuItem
+	// hotkeys 记录已注册的全局热键（动作 → 加速键），便于设置变更时先注销。
+	hotkeys map[string]string
 }
 
 func newDesktopRuntime(s SettingsDTO) *desktopRuntime {
@@ -199,8 +207,8 @@ func (s *Service) SetupDesktop() {
 
 	// 用启动时的设置同步一次自启状态（勾选态 + 系统注册）。
 	s.applyRuntimeSettings(settings)
-	// 全局热键：设置里开启时才注册。
-	s.syncHotkey(settings.HotkeyEnabled)
+	// 全局热键：按设置注册（主开关 + 各动作加速键）。
+	s.syncHotkeys(settings)
 }
 
 /**
@@ -232,6 +240,46 @@ func (s *Service) buildTrayMenu(tray *application.SystemTray, lang string) *appl
 	r.mu.Unlock()
 
 	openItem := menu.Add(msg(lang, "打开主窗口", "Open window")).OnClick(func(_ *application.Context) { showWindow() })
+	/**
+	 * 「跳到未读会话」：人不在窗口前时，托盘是唯一能看到「有人找我」的地方。
+	 *
+	 * 只在真的有未读时出现（菜单顺序在「打开主窗口」之上——这是此刻
+	 * 最紧急的动作），点名未读最多的那个会话，点一下 = 窗口到前台 +
+	 * 直接打开那个会话（openChatFromTray → chat:open 事件）。
+	 */
+	if u := s.ChatUnreadState(); u.Total > 0 {
+		top := u.Items[0]
+		who := top.Name
+		if who == "" {
+			who = shortKey(top.ID)
+		}
+		label := fmt.Sprintf(msg(lang, "未读 %d 条：%s", "%d unread: %s"), u.Total, truncateLabel(who, 20))
+		menu.Add(label).OnClick(func(_ *application.Context) { s.openChatFromTray(top.ID) })
+	}
+	/**
+	 * 「正在传输」：与未读项同一个设计模式——条件出现，回答此刻最该知道的事。
+	 *
+	 * 传输通常意味着「再等一下再走」，人不在窗口前时托盘是唯一能瞥到的地方。
+	 * 禁用项：它是状态展示不是动作。最多点名 3 笔，其余报总数；进度由
+	 * trayTaskProgress 按 1 秒节流触发整建（tray_transfer.go），不会逐帧刷菜单。
+	 */
+	if tasks := s.trayTaskSnapshot(); len(tasks) > 0 {
+		for i, t := range tasks {
+			if i == 3 && len(tasks) > 3 {
+				menu.Add(fmt.Sprintf(msg(lang, "… 还有 %d 个传输", "… and %d more"), len(tasks)-3)).SetEnabled(false)
+				break
+			}
+			menu.Add(trayTransferLabel(lang, t)).SetEnabled(false)
+		}
+	}
+	// 「新版本可用」：与未读项同级的条件项。数据来自最近一次检查的缓存
+	// （release.go cacheUpdateInfo）——菜单整建可能在任意 goroutine 里触发，
+	// 这里绝不现场发网络请求。点击 = 后台下载校验替换重启（installUpdateFromTray）。
+	if info, ok := s.cachedUpdateInfo(); ok && info.HasUpdate {
+		menu.Add(fmt.Sprintf(msg(lang, "新版本 v%s 可用（点击安装）", "Update v%s available (click to install)"), info.LatestVersion)).OnClick(func(_ *application.Context) {
+			s.installUpdateFromTray()
+		})
+	}
 	destItem := menu.Add(msg(lang, "打开收件目录", "Open inbox")).OnClick(func(_ *application.Context) {
 		r.mu.Lock()
 		dest := r.settings.DestDir
@@ -258,6 +306,35 @@ func (s *Service) buildTrayMenu(tray *application.SystemTray, lang string) *appl
 		recent.Add(msg(lang, "暂无", "Nothing yet")).SetEnabled(false)
 	}
 
+	// 「最近发送」：与「最近收到」对称的另一半。「刚才发给谁了什么」和
+	// 「刚才收到什么」是同一个频度的动作，记录里本来就写着方向，只是
+	// 托盘此前只露了接收一半。点击 = 在文件管理器里定位源文件（再发一次
+	// 的起点），没有源路径（文本等临时条目）就只展示不可点。
+	recentSent := menu.AddSubmenu(msg(lang, "最近发送", "Recently sent"))
+	sentShown := 0
+	for i := len(all) - 1; i >= 0 && sentShown < 8; i-- {
+		rec := all[i]
+		if rec.Direction != "send" || !rec.OK {
+			continue
+		}
+		label := truncateLabel(rec.FileName, 30)
+		if rec.Peer != "" {
+			label = fmt.Sprintf("%s → %s", label, truncateLabel(rec.Peer, 16))
+		}
+		if len(rec.Paths) == 0 || rec.Paths[0] == "" {
+			recentSent.Add(label).SetEnabled(false)
+		} else {
+			p := rec.Paths[0]
+			recentSent.Add(label).OnClick(func(_ *application.Context) {
+				_ = revealInFileManager(p)
+			})
+		}
+		sentShown++
+	}
+	if sentShown == 0 {
+		recentSent.Add(msg(lang, "暂无", "Nothing yet")).SetEnabled(false)
+	}
+
 	/**
 	 * 「把剪贴板发给 X」：全局热键的菜单版本。
 	 *
@@ -277,6 +354,44 @@ func (s *Service) buildTrayMenu(tray *application.SystemTray, lang string) *appl
 	})
 	clipItem.SetEnabled(lastPeer != "")
 
+	/**
+	 * 「发送剪贴板到…」：把「发给上次那台」泛化成 N 台。
+	 *
+	 * 上面的单项只记住最后一次的目标，换人对就是「先开窗口选一遍」。
+	 * 这里把在线设备列出来，点一下 = 剪贴板直发——热键的高频场景
+	 * （复制就发）之外，补上「偶尔换人发」的低频路径。
+	 * 设备列表来自 mDNS 快照（ListDevices，已按名字排序）；一个人都没有时
+	 * 给禁用项说明原因，而不是一个点不开的空子菜单。
+	 */
+	sendSub := menu.AddSubmenu(msg(lang, "发送剪贴板到…", "Send clipboard to…"))
+	devices := s.ListDevices()
+	sentTo := 0
+	for _, p := range devices {
+		addr := p.Addr
+		if addr == "" {
+			addr = p.ID
+		}
+		if addr == "" {
+			continue
+		}
+		name := p.DisplayName
+		if name == "" {
+			name = p.Name
+		}
+		if name == "" {
+			name = addr
+		}
+		sendSub.Add(truncateLabel(name, 26)).OnClick(func(_ *application.Context) {
+			if err := s.sendClipboardTo(addr); err != nil {
+				s.emit(EventToast, msg(s.currentLang(), "发送失败：", "Couldn't send: ")+err.Error())
+			}
+		})
+		sentTo++
+	}
+	if sentTo == 0 {
+		sendSub.Add(msg(lang, "没有在线设备", "No devices nearby")).SetEnabled(false)
+	}
+
 	menu.AddSeparator()
 	notifyItem := menu.AddCheckbox(msg(lang, "到件通知", "Notify on receive"), settings.NotifyOnReceive).OnClick(func(_ *application.Context) {
 		s.toggleSetting(func(cur SettingsDTO) SettingsDTO {
@@ -293,6 +408,51 @@ func (s *Service) buildTrayMenu(tray *application.SystemTray, lang string) *appl
 			s.emit(EventToast, msg(s.currentLang(), "开启接收失败：", "Couldn't start receiving: ")+err.Error())
 		}
 	})
+	/**
+	 * 接收三态：在线 / 勿扰 / 隐身。
+	 *
+	 * 「接下来一小时谁都别发我」是会议与演示前的临时意图，托盘是唯一
+	 * 不用切回主窗口就能满足它的地方。勾选态由整菜单重建时按当前设置
+	 * 生成，SetReceiveMode 内部会再触发一次重建，两下合起来菜单永远是
+	 * 真实状态。
+	 */
+	receiveMode := s.currentReceiveMode()
+	modeSub := menu.AddSubmenu(msg(lang, "接收状态", "Receive mode"))
+	modeSub.AddCheckbox(msg(lang, "在线", "Online"), receiveMode == ReceiveModeOnline).OnClick(func(_ *application.Context) {
+		_ = s.SetReceiveMode(ReceiveModeOnline)
+	})
+	modeSub.AddCheckbox(msg(lang, "勿扰（自动拒收投递）", "Do not disturb (decline drops)"), receiveMode == ReceiveModeDND).OnClick(func(_ *application.Context) {
+		_ = s.SetReceiveMode(ReceiveModeDND)
+	})
+	modeSub.AddCheckbox(msg(lang, "隐身（不广播，仍可发送）", "Invisible (stop advertising, sending works)"), receiveMode == ReceiveModeInvisible).OnClick(func(_ *application.Context) {
+		_ = s.SetReceiveMode(ReceiveModeInvisible)
+	})
+	// 定时勿扰的托盘指示：时段配置了就露出来——「为什么刚才拒收了」需要
+	// 一个当场就能看到的答案。生效中加标记，未生效只报时段。
+	if settings.QuietHours.Enabled {
+		quietLabel := msg(lang, "定时勿扰 ", "Scheduled do-not-disturb ") +
+			settings.QuietHours.Start + "–" + settings.QuietHours.End
+		if quietActive(settings.QuietHours, time.Now()) {
+			quietLabel += msg(lang, "（生效中）", " (active)")
+		}
+		modeSub.Add(quietLabel).SetEnabled(false)
+	}
+	/**
+	 * 「勿扰 1 小时」：三态给了开关，定时勿扰给了节奏，这一项补上
+	 * 「接下来一小时谁都别发我」——会议/演示前临时意图的一键版本。
+	 * 布防期间显示恢复点，另给「立即恢复在线」撤防；用户中途手动切走
+	 * （隐身/在线）时计时器到点不再拉扯（dnd_snooze.go）。
+	 */
+	if armed, until := s.dndSnoozeState(); armed {
+		modeSub.Add(fmt.Sprintf(msg(lang, "勿扰中，%s 自动恢复在线", "Do not disturb — back online at %s"), until.Format("15:04"))).SetEnabled(false)
+		modeSub.Add(msg(lang, "立即恢复在线", "Back online now")).OnClick(func(_ *application.Context) {
+			_ = s.SetReceiveMode(ReceiveModeOnline)
+		})
+	} else {
+		modeSub.Add(msg(lang, "勿扰 1 小时（到点自动恢复）", "Do not disturb for 1 hour (auto-restore)")).OnClick(func(_ *application.Context) {
+			s.armDndSnooze(DndSnoozeDuration)
+		})
+	}
 	autostartItem := menu.AddCheckbox(msg(lang, "开机自启", "Launch at login"), settings.Autostart).OnClick(func(_ *application.Context) {
 		s.toggleSetting(func(cur SettingsDTO) SettingsDTO {
 			cur.Autostart = !cur.Autostart
@@ -310,12 +470,64 @@ func (s *Service) buildTrayMenu(tray *application.SystemTray, lang string) *appl
 		_ = tray
 		s.refreshTrayRecent()
 	})
+	// 「复制手机互传地址」：手机侧最大的摩擦是把 http://192.168.x.x:port
+	// 一字不差输进去。页面开着就给一条一键复制——点完直接去手机粘贴。
+	share := s.GetLanShare()
+	if share.Active && share.URL != "" {
+		menu.Add(msg(lang, "复制手机互传地址", "Copy phone page link")).OnClick(func(_ *application.Context) {
+			s.copyTrayText(share.URL)
+		})
+	}
+	// 网盘共享：与互传同级的常驻开关。没选共享目录时开启会报
+	// drive-no-dir，toast 里引导去主窗口选目录。
+	driveOn := s.GetDrive().Active
+	driveItem := menu.AddCheckbox(msg(lang, "网盘共享", "Drive sharing"), driveOn).OnClick(func(_ *application.Context) {
+		if s.GetDrive().Active {
+			_ = s.StopDrive()
+		} else if _, err := s.StartDrive(); err != nil {
+			s.emit(EventToast, msg(s.currentLang(), "网盘开启失败（先在「网盘」页选个文件夹）：", "Couldn't start the drive (pick a folder on the Drive page first): ")+err.Error())
+		}
+		_ = tray
+		s.refreshTrayRecent()
+	})
+	// 「复制网盘链接」：与互传地址同一套动作；链接里带访问令牌，
+	// 复制即是拿走入口——所以只在共享开启时出现。
+	drive := s.GetDrive()
+	if drive.Active && drive.URL != "" {
+		menu.Add(msg(lang, "复制网盘链接", "Copy drive link")).OnClick(func(_ *application.Context) {
+			s.copyTrayText(drive.URL)
+		})
+	}
+
+	menu.AddSeparator()
+	// 「检查更新」：后台检查 + toast 回声（checkUpdateFromTray），完成后
+	// 菜单里会出现/移除上面的「新版本可用」条件项。
+	menu.Add(msg(lang, "检查更新", "Check for updates")).OnClick(func(_ *application.Context) {
+		s.checkUpdateFromTray()
+	})
+	// 「导出诊断信息」：报障的人恰恰最不想翻窗口找入口。导出成功顺手
+	// 在文件管理器里定位报告——出口一步到位，剩下的只是把文件发出去。
+	menu.Add(msg(lang, "导出诊断信息", "Export diagnostics")).OnClick(func(_ *application.Context) {
+		crash.Guard("diag-export-tray", func() {
+			if p, err := s.ExportDiagnostics(); err == nil && p != "" {
+				_ = revealInFileManager(p)
+			}
+		})
+	})
+	// 语言：托盘菜单是原生对象，前端 i18n 翻译不到它——这里给一个与
+	// 设置页等效的切换点。SetSettings 落盘后 applyLanguageChrome 会按
+	// 新语言整建菜单、换提示与窗口标题。
+	langSub := menu.AddSubmenu(msg(lang, "语言 / Language", "Language / 语言"))
+	langSub.AddRadio(msg(lang, "中文", "中文"), lang == LangZH).OnClick(func(_ *application.Context) {
+		s.switchLanguage(LangZH)
+	})
+	langSub.AddRadio(msg(lang, "English", "English"), lang == LangEN).OnClick(func(_ *application.Context) {
+		s.switchLanguage(LangEN)
+	})
 
 	menu.AddSeparator()
 	quitItem := menu.Add(msg(lang, "退出", "Quit")).OnClick(func(_ *application.Context) {
-		if r.app != nil {
-			r.app.Quit()
-		}
+		s.quitFromTray()
 	})
 
 	// 菜单对象的登记必须在锁内：applyRuntimeSettings / syncTrayReceive 会并发
@@ -330,6 +542,7 @@ func (s *Service) buildTrayMenu(tray *application.SystemTray, lang string) *appl
 	r.receiveItem = receiveItem
 	r.autostartItem = autostartItem
 	r.lanShareItem = lanShareItem
+	r.driveItem = driveItem
 	r.quitItem = quitItem
 	r.menu = menu
 	r.mu.Unlock()
@@ -349,7 +562,122 @@ func (s *Service) refreshTrayRecent() {
 	if tray == nil {
 		return
 	}
+	// 图标与菜单一起同步：勿扰/未读的图标变化都在这条路径上收口，
+	// 不必给 SetReceiveMode、勿扰哨兵、聊天未读各自补一行换图调用。
+	s.syncTrayIcon()
 	tray.SetMenu(s.buildTrayMenu(tray, lang))
+}
+
+/**
+ * syncTrayIcon 按当前状态选托盘图标：未读 > 勿扰 > 常态。
+ *
+ * 未读是「有人找我」（最紧急，红点）；勿扰是「我现在会拒收」——手动勿扰
+ * 与定时勿扰生效中一并算进来，因为对「为什么别人发不过来」的回答不该
+ * 区分这两种来源。kind 在 runtime 里去重：SetIcon 走一次原生调用，
+ * 状态没变不为它买单。
+ */
+func (s *Service) syncTrayIcon() {
+	r := s.runtime
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	unread := r.trayUnread
+	r.mu.Unlock()
+
+	kind := "normal"
+	if unread {
+		kind = "unread"
+	} else if mode := s.currentReceiveMode(); mode == ReceiveModeDND || (mode == ReceiveModeOnline && s.quietActiveNow()) {
+		kind = "dnd"
+	}
+
+	r.mu.Lock()
+	changed := r.trayIconKind != kind
+	r.trayIconKind = kind
+	tray := r.tray
+	r.mu.Unlock()
+	if tray == nil || !changed {
+		return
+	}
+	switch kind {
+	case "unread":
+		tray.SetIcon(trayUnreadPNG)
+	case "dnd":
+		tray.SetIcon(trayDNDPNG)
+	default:
+		tray.SetIcon(trayIconPNG)
+	}
+}
+
+/**
+ * quitFromTray 托盘「退出」：有在途传输时先问一句。
+ *
+ * 传输进行中被杀掉，对端看到的是一笔「连接断了」的失败记录；而托盘
+ * 退出恰恰最容易在人没看窗口时点到。没有在途传输时静默退出——
+ * 常驻工具的退出不该多一次无意义的确认。
+ */
+func (s *Service) quitFromTray() {
+	r := s.runtime
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	app := r.app
+	r.mu.Unlock()
+	if app == nil {
+		return
+	}
+	if n := s.activeTransferCount(); n > 0 {
+		lang := s.currentLang()
+		dlg := app.Dialog.Question().
+			SetTitle(msg(lang, "仍有传输在进行", "Transfers still in progress")).
+			SetMessage(fmt.Sprintf(msg(lang,
+				"有 %d 个传输还没完成。现在退出会让对方收到一条失败记录，确定要退出吗？",
+				"%d transfer(s) haven't finished. Quitting now will fail them on the other side. Quit anyway?"), n))
+		quitBtn := dlg.AddButton(msg(lang, "退出", "Quit")).OnClick(func() { app.Quit() })
+		quitBtn.SetAsDefault()
+		dlg.AddButton(msg(lang, "取消", "Cancel")).SetAsCancel()
+		dlg.Show()
+		return
+	}
+	app.Quit()
+}
+
+// activeTransferCount 返回在途传输笔数（收发合计，含发文本）。
+// s.active 由 addActive/dropActive 维护，生命周期与传输完全一致。
+func (s *Service) activeTransferCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.active)
+}
+
+// copyTrayText 把一段文本写进系统剪贴板并回一句 toast。
+// 托盘「复制地址」两条目的共用落点：点了要有「成了」的回声——
+// 否则手机那边粘贴不出来时，人只会以为刚才没点上。
+func (s *Service) copyTrayText(text string) {
+	if s.app == nil {
+		return
+	}
+	lang := s.currentLang()
+	if !s.app.Clipboard.SetText(text) {
+		s.emit(EventToast, msg(lang, "复制失败", "Couldn't copy to the clipboard"))
+		return
+	}
+	s.emit(EventToast, msg(lang, "已复制，到手机上粘贴即可", "Copied — paste it on your phone"))
+}
+
+// switchLanguage 托盘语言子菜单的落点：走统一的 SetSettings 落盘 + 生效
+// 路径（applyRuntimeSettings 检测到语言变化会整建菜单、换提示与窗口标题）。
+// 选中当前语言 = 无操作，不白白落盘一次。
+func (s *Service) switchLanguage(lang string) {
+	s.toggleSetting(func(cur SettingsDTO) SettingsDTO {
+		if normalizeLanguage(cur.Language) == lang {
+			return cur
+		}
+		cur.Language = lang
+		return cur
+	})
 }
 
 // truncateLabel 按「字符数」截断菜单标签（中文按字节截会切出乱码）。
@@ -365,43 +693,102 @@ func truncateLabel(s string, n int) string {
 }
 
 /**
- * syncHotkey 按设置注册/注销全局热键。
+ * syncHotkeys 按设置注册/注销全局热键。
  *
- * 热键的语义是「把剪贴板发给上次那台设备」——这是局域网传文件最高频的
- * 一次动作（复制一段配置、一个链接、一个验证码），把它压到一个组合键上，
- * 比每次都开窗口、选设备、粘进文本框快得多。
+ * 主开关 HotkeyEnabled 管三个动作：
+ *   - 剪贴板（默认 Ctrl+Shift+V）：把剪贴板发给上次那台设备——局域网传文件
+ *     最高频的一次动作（复制一段配置、一个链接、一个验证码）；
+ *   - 呼出主窗口（默认 Ctrl+Shift+Y）；
+ *   - 截图（默认 Ctrl+Shift+A）：呼出窗口并进入聊天截图的框选流程——
+ *     截图的前半段（框选）在前端画布上，热键只能把它拉起来。
+ *
+ * 每个动作的加速键可在设置里改（空 = 不注册该动作）。注册失败
+ * （常见于被其他程序占用）只发 toast，绝不阻断启动。
  */
-func (s *Service) syncHotkey(enabled bool) {
+func (s *Service) syncHotkeys(v SettingsDTO) {
 	r := s.runtime
 	if r == nil || r.app == nil || r.app.GlobalShortcut == nil {
 		return
 	}
-	const accel = "CmdOrCtrl+Shift+V"
+
+	type binding struct {
+		accel string
+		fn    func()
+	}
+	bindings := map[string]binding{}
+	if v.HotkeyEnabled {
+		bindings["clipboard"] = binding{accel: "CmdOrCtrl+Shift+V", fn: func() { s.SendClipboardToLastPeer() }}
+		if v.HotkeyShow != "" {
+			bindings["show"] = binding{accel: v.HotkeyShow, fn: func() { s.ShowMainWindow() }}
+		}
+		if v.HotkeyShot != "" {
+			bindings["shot"] = binding{accel: v.HotkeyShot, fn: func() {
+				s.ShowMainWindow()
+				s.emit(EventShotHotkey, true)
+			}}
+		}
+	}
 
 	r.mu.Lock()
-	registered := r.hotkey
+	registered := r.hotkeys
 	r.mu.Unlock()
 
-	if enabled && registered == "" {
-		if err := r.app.GlobalShortcut.Register(accel, func() {
-			s.SendClipboardToLastPeer()
-		}); err != nil {
+	// 先注销不再需要的：设置变化 = 全量重注册（加速键可能改了）。
+	for action, accel := range registered {
+		want, keep := bindings[action]
+		if keep && want.accel == accel {
+			continue
+		}
+		_ = r.app.GlobalShortcut.Unregister(accel)
+		delete(registered, action)
+	}
+	if registered == nil {
+		registered = map[string]string{}
+	}
+	for action, b := range bindings {
+		if _, already := registered[action]; already {
+			continue // 未变化的已在上面跳过注销
+		}
+		if err := r.app.GlobalShortcut.Register(b.accel, b.fn); err != nil {
 			// 被别的程序占用是常见情况，不该阻断启动。
 			s.emit(EventToast, msg(s.currentLang(), "全局热键注册失败（可能被其他程序占用）：",
 				"Couldn't register the global shortcut (maybe taken): ")+err.Error())
-			return
+			continue
 		}
-		r.mu.Lock()
-		r.hotkey = accel
-		r.mu.Unlock()
-		return
+		registered[action] = b.accel
 	}
-	if !enabled && registered != "" {
-		_ = r.app.GlobalShortcut.Unregister(registered)
-		r.mu.Lock()
-		r.hotkey = ""
-		r.mu.Unlock()
+	r.mu.Lock()
+	r.hotkeys = registered
+	r.mu.Unlock()
+}
+
+// validAccel 校验一个全局热键加速键（Wails GlobalShortcut 的格式）。
+// 允许空串（= 未设置）；非空时必须形如 修饰键(+修饰键)*+单键，
+// 单键是一位字母或数字——覆盖本功能的全部合法输入，拒绝随手乱填。
+func validAccel(a string) bool {
+	if a == "" {
+		return true
 	}
+	parts := strings.Split(a, "+")
+	if len(parts) < 2 || len(parts) > 5 {
+		return false
+	}
+	last := parts[len(parts)-1]
+	if len(last) != 1 || !isAccelKey(last[0]) {
+		return false
+	}
+	for _, p := range parts[:len(parts)-1] {
+		switch p {
+		case "CmdOrCtrl", "Ctrl", "Alt", "Shift", "Super":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isAccelKey(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
 /**

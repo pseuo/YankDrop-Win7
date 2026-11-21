@@ -14,8 +14,8 @@ import (
 // 但它导出了 NewLazyDLL / NewProc / LazyProc.Call ——那正是 x/sys/windows
 // 底下做的事。自己调一层就不必引 x/sys，Win7 构建线也就不用为它多背依赖。
 var (
-	kernel32DLL              = syscall.NewLazyDLL("kernel32.dll")
-	procGetDiskFreeSpaceEx   = kernel32DLL.NewProc("GetDiskFreeSpaceEx")
+	kernel32DLL            = syscall.NewLazyDLL("kernel32.dll")
+	procGetDiskFreeSpaceEx = kernel32DLL.NewProc("GetDiskFreeSpaceEx")
 )
 
 // free 走 GetDiskFreeSpaceEx 取卷的可用字节数。
@@ -26,6 +26,12 @@ func free(path string) int64 {
 	vol := filepath.VolumeName(path)
 	if vol == "" {
 		vol = "C:"
+	}
+	// LazyProc.Call 在过程找不到时会直接 panic（mustfind）——受限环境
+	// （测试沙箱、精简系统）恰恰会这样。包约定「查不到一律返回 0」，
+	// 所以先 Find 把失败折回正常返回值，调用方永远不需要 recover。
+	if err := procGetDiskFreeSpaceEx.Find(); err != nil {
+		return 0
 	}
 	root, err := syscall.UTF16PtrFromString(vol + `\`)
 	if err != nil {

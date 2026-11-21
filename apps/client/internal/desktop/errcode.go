@@ -21,39 +21,49 @@ import (
 
 // 用户可见的错误码。新增时记得在 frontend/src/i18n.js 的 err.* 下补两条。
 const (
-	ErrCodeNoTarget     = "no-target"
-	ErrCodeNoFiles      = "no-files"
-	ErrCodeTextEmpty    = "text-empty"
-	ErrCodeTextTooLong  = "text-too-long"
-	ErrCodeNameEmpty    = "name-empty"
-	ErrCodePortInvalid  = "port-invalid"
-	ErrCodeNotReady     = "not-ready"
-	ErrCodeBusy         = "busy"
-	ErrCodeNoInstaller  = "no-installer"
+	ErrCodeNoTarget    = "no-target"
+	ErrCodeNoFiles     = "no-files"
+	ErrCodeTextEmpty   = "text-empty"
+	ErrCodeTextTooLong = "text-too-long"
+	ErrCodeNameEmpty   = "name-empty"
+	ErrCodePortInvalid = "port-invalid"
+	ErrCodeNotReady    = "not-ready"
+	ErrCodeBusy        = "busy"
+	ErrCodeNoInstaller = "no-installer"
 	// ErrCodeInstallerStale：本地找到的安装包版本与当前客户端不一致。
 	// 「发他新版」直传旧包会加剧版本碎片，后端直接拒绝（fail closed），
 	// 前端转而引导用下载页。
 	ErrCodeInstallerStale = "installer-stale"
-	ErrCodeBadAddr      = "bad-addr"
-	ErrCodePeerRejected = "peer-rejected"
-	ErrCodePeerTimeout  = "peer-timeout"
-	ErrCodeCanceled     = "canceled"
-	ErrCodeShareOff     = "share-off"
-	ErrCodeShareFailed  = "share-failed"
-	ErrCodeUpdateNone   = "update-none"
-	ErrCodeUpdateFailed = "update-failed"
-	ErrCodeConnFailed   = "conn-failed"
-	ErrCodePathEmpty    = "path-empty"
-	ErrCodeQuota        = "quota-exceeded"
-	ErrCodeUntrusted    = "untrusted"
-	ErrCodeNothing      = "nothing-running"
-	ErrCodePeerBusy     = "peer-busy"
+	ErrCodeBadAddr        = "bad-addr"
+	ErrCodePeerRejected   = "peer-rejected"
+	ErrCodePeerTimeout    = "peer-timeout"
+	ErrCodeCanceled       = "canceled"
+	ErrCodeShareOff       = "share-off"
+	ErrCodeShareFailed    = "share-failed"
+	// 网盘：共享没开 / 还没选共享目录。与互传的 share-off 同一性质，
+	// 分开取码是为了前端能给出准确的引导文案（「先选个文件夹」≠「先打开开关」）。
+	ErrCodeDriveOff         = "drive-off"
+	ErrCodeDriveNoDir       = "drive-no-dir"
+	ErrCodeMountInvalid     = "mount-invalid"
+	ErrCodeMountUnsupported = "mount-unsupported"
+	ErrCodeMountFailed      = "mount-failed"
+	ErrCodeUpdateNone       = "update-none"
+	ErrCodeUpdateFailed     = "update-failed"
+	ErrCodeConnFailed       = "conn-failed"
+	ErrCodePathEmpty        = "path-empty"
+	ErrCodeQuota            = "quota-exceeded"
+	ErrCodeUntrusted        = "untrusted"
+	ErrCodeNothing          = "nothing-running"
+	ErrCodePeerBusy         = "peer-busy"
 	// 聊天（一期）的校验类错误码。detail 带具体原因，前端有翻译时优先用翻译。
 	ErrCodeChatInvalid  = "chat-invalid"
 	ErrCodeChatNotReady = "chat-not-ready"
 	// 抓屏、落盘这类「功能内部失败」：不是聊天参数不对，
 	// 报成参数错误会让人以为是自己填错了。
 	ErrCodeCaptureFailed = "capture-failed"
+	// 增量同步（v0.8）：规则存在但本轮没成功（目录超限 / 对端离线 /
+	// 发送失败）。detail 带人话原因，前端有翻译时优先用翻译。
+	ErrCodeSyncFailed = "sync-failed"
 )
 
 // codedError 是带错误码的 error。

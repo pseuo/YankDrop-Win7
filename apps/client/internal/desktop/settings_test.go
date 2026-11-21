@@ -36,6 +36,9 @@ func TestSettingsRoundTrip(t *testing.T) {
 			Enabled: true, TrustedAutoAccept: true,
 			AutoAcceptExts: ".pdf, .txt", AutoRejectExts: ".exe", BlockText: true,
 		},
+		// 定时勿扰：跨零点时段必须原样往返（loadSettings 的「键存在才覆盖」
+		// 对结构体字段同样适用，漏读就会在重启后静默回到关闭）。
+		QuietHours: QuietHoursDTO{Enabled: true, Start: "22:30", End: "07:00"},
 	}
 	if err := persistSettings(want); err != nil {
 		t.Fatalf("persistSettings: %v", err)
@@ -135,5 +138,28 @@ func TestLanguageDefaultsOnLegacyConfig(t *testing.T) {
 
 	if got := loadSettings().Language; got != LangZH {
 		t.Fatalf("老配置应默认中文，得到 %q", got)
+	}
+}
+
+// 启用但时刻非法的定时勿扰必须整体丢弃：一个随机生效的拒收时段比没有
+// 这个功能更糟。回落到默认关闭，而不是部分保留。
+func TestLoadSettingsDropsInvalidQuietHours(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("APPDATA", tmp)
+
+	p, err := settingsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bad := `{"deviceName":"x","theme":"dark","glass":"full","quietHours":{"enabled":true,"start":"9pm","end":"11:00"}}`
+	if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadSettings().QuietHours; got.Enabled {
+		t.Fatalf("非法时刻的定时勿扰应回落关闭，得到 %+v", got)
 	}
 }

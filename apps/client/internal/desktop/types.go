@@ -101,6 +101,17 @@ type ResultDTO struct {
 	Dest string `json:"dest,omitempty"`
 	// PeerName 是对端设备名（发送时是自己填的目标名，接收时是对方自称）。
 	PeerName string `json:"peerName,omitempty"`
+	// Digests 是逐文件 sha256（发送成功时按清单序号带出）。它让「传输报告
+	// 一键复制」在任务完成的瞬间就有凭证可用——发送过程本来就算过这些
+	// 哈希（校验用），带出来是零成本；没有它，贴凭证就得传完再整盘重读。
+	Digests []FileDigestDTO `json:"digests,omitempty"`
+}
+
+// FileDigestDTO 是「文件名 + sha256」一行，传输报告与历史记录共用。
+// Name 是清单里的相对路径（与发送时的待传清单一致）。
+type FileDigestDTO struct {
+	Name   string `json:"name"`
+	Sha256 string `json:"sha256"`
 }
 
 // ReceiveStateDTO 是接收端状态快照，通过 "receive:state" 事件推送。
@@ -115,6 +126,24 @@ type ReceiveStateDTO struct {
 	Message       string `json:"message,omitempty"`
 	// Fingerprint 是本机证书指纹（短码），对方可据此核对「是不是同一台机器」。
 	Fingerprint string `json:"fingerprint,omitempty"`
+	// Mode 是当前接收三态（online/dnd/invisible）。空值按 online 处理；
+	// 前端据此在收件页显示「勿扰中 / 隐身中」徽标。
+	Mode string `json:"mode,omitempty"`
+	// QuietActive 为 true 表示「定时勿扰」时段此刻正在生效。它与 Mode 独立：
+	// 定时勿扰叠加在「在线」之上，行为与手动勿扰一致（自动拒收、零打扰）。
+	QuietActive bool `json:"quietActive,omitempty"`
+}
+
+// 接收三态：online 正常收；dnd 勿扰（监听照开，投递一律自动拒收，本机零打扰）；
+// invisible 隐身（不再对外广播，知道直连地址的设备仍可投递，自己发别人不受影响）。
+const (
+	ReceiveModeOnline    = "online"
+	ReceiveModeDND       = "dnd"
+	ReceiveModeInvisible = "invisible"
+)
+
+func validReceiveMode(s string) bool {
+	return s == "" || s == ReceiveModeOnline || s == ReceiveModeDND || s == ReceiveModeInvisible
 }
 
 // SettingsDTO 是本地偏好设置。
@@ -219,6 +248,38 @@ type SettingsDTO struct {
 	LanShareEnabled bool `json:"lanShareEnabled,omitempty"`
 	// LanSharePort 是手机互传页面用的端口，0 = 随接收端口偏移（推荐）。
 	LanSharePort int `json:"lanSharePort,omitempty"`
+	/**
+	 * DriveEnabled 决定是否开启「网盘」共享（internal/drive 的内嵌页面）。
+	 *
+	 * 与手机互传的分工：互传是「临时的、明确的」（开放哪几个文件、开多久
+	 * 都由当次操作决定），网盘是「常驻的、按目录的」——指定一个文件夹，
+	 * 里面的一切自动可被同网设备浏览下载。默认关：常驻共享必须显式打开。
+	 */
+	DriveEnabled bool `json:"driveEnabled,omitempty"`
+	// DrivePort 是网盘页面用的端口，0 = 随接收端口偏移（互传占 +1，网盘占 +2）。
+	DrivePort int `json:"drivePort,omitempty"`
+	// DriveDir 是网盘的共享根目录，空 = 未设置（开启时会被要求先选）。
+	// 只把这个目录里的内容共享出去，目录之外的任何路径一律不可达。
+	DriveDir string `json:"driveDir,omitempty"`
+	/**
+	 * DriveUploadPass 是网盘的上传口令，空 = 上传功能整体关闭（默认只读）。
+	 *
+	 * 存放在 settings.json（0600，与 TransferPassphrase 同级的本机秘密），
+	 * 只在局域网页面里参与核对，永不出网、永不入日志。对方页面拿到口令后
+	 * 只存在浏览器内存里、逐请求携带——借用手机的人默认没有写权限。
+	 */
+	DriveUploadPass string `json:"driveUploadPass,omitempty"`
+	// DriveDuration 是本次网盘开放时长：30m / 2h / today / 7d（默认）。
+	DriveDuration string `json:"driveDuration,omitempty"`
+	// MountProtocol 是远程网络盘协议：smb 或 webdav。
+	MountProtocol string `json:"mountProtocol,omitempty"`
+	// MountSource 是 SMB UNC 路径或 WebDAV http(s) 地址。
+	MountSource   string `json:"mountSource,omitempty"`
+	MountUsername string `json:"mountUsername,omitempty"`
+	// MountPassword 仅存本机设置文件，不会进入状态 DTO、命令行或日志。
+	MountPassword string `json:"mountPassword,omitempty"`
+	// MountPoint 是 Windows 盘符，如 Z:。
+	MountPoint string `json:"mountPoint,omitempty"`
 	// HotkeyEnabled 决定是否注册全局热键「把剪贴板发给上次那台设备」。
 	// 主开关：下面的三个加速键只在它为 true 时注册。
 	HotkeyEnabled bool `json:"hotkeyEnabled,omitempty"`
@@ -293,12 +354,44 @@ type SettingsDTO struct {
 	// 读取端当成「老配置里没这个键」，反而判成已完成。
 	OnboardingDone bool `json:"onboardingDone"`
 	/**
+	 * ReceiveMode 是接收的三态：online（默认）/ dnd（勿扰）/ invisible（隐身）。
+	 *
+	 * 场景很日常：开会、给别人演示、只想当发送方。逐单确认（RequireConfirm）
+	 * 与白名单（TrustedOnly）都回答不了「接下来一小时谁都别发我」：
+	 *   - 勿扰：监听与广播照开，投递一律自动拒收——对端拿到明确的「对方拒绝接收」，
+	 *     本机不弹窗、不弹 toast（弹了就违背了勿扰的本意）；
+	 *   - 隐身：停掉 mDNS 广播，设备表里看不见你；监听仍开着，知道直连地址的
+	 *     设备照样能发，自己主动发别人完全不受影响。
+	 * 存在设置里持久化，托盘与收件页都能一键切换（SetReceiveMode）。
+	 */
+	ReceiveMode string `json:"receiveMode,omitempty"`
+	/**
 	 * AutoRules 是「自动接收规则」。
 	 *
 	 * 默认全关：开了规则就意味着「有些投递不问你了」，
 	 * 这必须由用户显式打开，不能默认生效。
 	 */
 	AutoRules AutoRulesDTO `json:"autoRules,omitempty"`
+	/**
+	 * QuietHours 是「定时勿扰」的每日时段。
+	 *
+	 * 手动勿扰是「接下来一段时间谁都别发我」的临时意图，每天都得手动开一次、
+	 * 开完还要记得关。每天的例会、午休、睡前是固定节奏，不该由人来记：
+	 * 时间到了自动进入勿扰（与手动勿扰完全同一语义：自动拒收、本机零打扰），
+	 * 出了时段自动恢复。只影响「在线」态——勿扰/隐身本来就是更强的承诺，
+	 * 定时不去稀释它们。默认关闭：静默拒收是会丢文件的行为，必须显式 opt-in。
+	 */
+	QuietHours QuietHoursDTO `json:"quietHours,omitempty"`
+}
+
+// QuietHoursDTO 是「定时勿扰」的每日时段。
+//
+// Start/End 都是 "HH:MM"（24 小时制本地时间）。End 早于 Start 视为跨零点
+// （22:30–07:00），Start 等于 End 视为全天——没有第三种模糊解释。
+type QuietHoursDTO struct {
+	Enabled bool   `json:"enabled"`
+	Start   string `json:"start,omitempty"`
+	End     string `json:"end,omitempty"`
 }
 
 // AutoRulesDTO 是「自动接收规则」。
@@ -419,6 +512,13 @@ type HistoryDTO struct {
 	Paths []string `json:"paths,omitempty"`
 	// PeerFingerprint 是对端证书指纹，用于「这台设备是谁」的追溯。
 	PeerFingerprint string `json:"peerFingerprint,omitempty"`
+	// PeerAddr 是本次发送的直连地址（IP:端口）。设备名会变、mDNS 不一定
+	// 还在，但「上次是连这个地址发的」永远是可用的重发兜底。
+	PeerAddr string `json:"peerAddr,omitempty"`
+	// Digests 是发送成功时的逐文件 sha256（接收侧为空：它落盘后随时能重算）。
+	// 留在历史里，「传输报告一键复制」对过去的任意一笔发送都可用，
+	// 与 web 端记录详情（A4）的审计口径对齐。
+	Digests []FileDigestDTO `json:"digests,omitempty"`
 }
 
 // StatusDTO 是 app:status 事件的载荷。
@@ -524,6 +624,39 @@ type LanShareStateDTO struct {
 	ExpiresAt int64 `json:"expiresAt,omitempty"`
 }
 
+// MountConfigDTO 是网络盘映射配置；密码仅在发起挂载时使用。
+type MountConfigDTO struct {
+	Protocol   string `json:"protocol"`
+	Source     string `json:"source"`
+	Username   string `json:"username,omitempty"`
+	Password   string `json:"password,omitempty"`
+	MountPoint string `json:"mountPoint"`
+}
+
+// MountStateDTO 是网络盘映射状态，不返回密码。
+type MountStateDTO struct {
+	Active     bool   `json:"active"`
+	Protocol   string `json:"protocol,omitempty"`
+	Source     string `json:"source,omitempty"`
+	MountPoint string `json:"mountPoint,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+// DriveStateDTO 是网盘共享的当前状态。
+type DriveStateDTO struct {
+	Active bool   `json:"active"`
+	URL    string `json:"url,omitempty"`
+	Port   int    `json:"port,omitempty"`
+	Token  string `json:"token,omitempty"`
+	// Root 是共享根目录（未设置时为空，前端据此引导先选目录）。
+	Root string `json:"root,omitempty"`
+	// UploadEnabled 表示对方页面上是否存在上传卡（主人设置了口令）。
+	UploadEnabled bool   `json:"uploadEnabled,omitempty"`
+	Error         string `json:"error,omitempty"`
+	// ExpiresAt 是令牌过期时间（Unix 秒），0 表示未知。网盘令牌 7 天一换。
+	ExpiresAt int64 `json:"expiresAt,omitempty"`
+}
+
 // 事件名常量：前端监听名必须与此完全一致。
 const (
 	EventDevicesFound     = "devices:found"
@@ -577,6 +710,12 @@ const (
 	EventSelfCheck = "app:selfcheck"
 	// EventSelfCheckDone 自检全部完成时推送（载荷是 []CheckDTO 快照）。
 	EventSelfCheckDone = "app:selfcheck-done"
+	// EventShotHotkey 是全局截图热键触发（载荷恒为 true）：前端据此
+	// 拉起聊天截图的框选流程（框选画布在前端，热键只能负责呼出）。
+	EventShotHotkey = "app:shot-hotkey"
+	// EventPendingText 是「外部唤起携带来的文本」（yankdrop://send?text=…）：
+	// 前端切到发送页并预填，用户选完设备点发送。
+	EventPendingText = "app:pending-text"
 )
 
 // 同名文件冲突策略的合法取值。

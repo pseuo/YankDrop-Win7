@@ -476,6 +476,7 @@ func (b *Browser) Close() {
 //  2. **IPv6 回退地址不可拨号**：`fe80::1` 直接拼进 host:port 会变成
 //     `fe80::1:47901` 这种歧义串，必须带方括号；且优先选全局单播，
 //     链路本地地址跨网卡基本不可达。
+//
 // IPv4/IPv6 都没有时退回 HostName（记录里的 A 记录由系统解析）。
 func pickDialHost(entry *zeroconf.ServiceEntry) string {
 	if len(entry.AddrIPv4) > 0 {

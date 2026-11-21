@@ -39,6 +39,12 @@ func (s *Service) lastPeerLabel() string {
 
 func (s *Service) registerGate(id string, g *transfer.Gate) {
 	s.mu.Lock()
+	// 与 addActive 同一套兜底：裸 Service（单测直接 &Service{}）里 gates
+	// 是 nil，写入 nil map 会 panic——而 send-peer 跑在 crash.Guard 里，
+	// panic 被静默收掉后 s.mu 就成了没人能解的僵尸锁（真实踩过）。
+	if s.gates == nil {
+		s.gates = make(map[string]*transfer.Gate)
+	}
 	s.gates[id] = g
 	s.mu.Unlock()
 }

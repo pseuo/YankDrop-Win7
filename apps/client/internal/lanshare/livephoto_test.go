@@ -147,7 +147,7 @@ func makeBrandXmpJpeg(xmp string, videoBodyLen int, trailer []byte) []byte {
 	b = append(b, byte(l>>8), byte(l&0xFF))
 	b = append(b, []byte("http://ns.adobe.com/xap/1.0/\x00")...)
 	b = append(b, []byte(xmp)...)
-	b = append(b, 0xFF, 0xD9) // EOI
+	b = append(b, 0xFF, 0xD9)  // EOI
 	for i := 0; i < 400; i++ { // 主体垫料
 		b = append(b, byte(i%251))
 	}

@@ -9,10 +9,10 @@ func TestSafeDirName(t *testing.T) {
 	}{
 		{"张三的MacBook", "张三的MacBook"},
 		{"  office-pc  ", "office-pc"},
-		{"../../.ssh", "ssh"},                  // 路径穿越 → 只取末段，再去掉前导点
-		{"C:\\Users\\me\\pc", "pc"},            // 盘符 + 反斜杠
+		{"../../.ssh", "ssh"},       // 路径穿越 → 只取末段，再去掉前导点
+		{"C:\\Users\\me\\pc", "pc"}, // 盘符 + 反斜杠
 		{"a/b/c", "c"},
-		{"dev:pc*?", "dev_pc__"},                // Windows 非法字符逐个替换
+		{"dev:pc*?", "dev_pc__"}, // Windows 非法字符逐个替换
 		{"", ""},
 		{"...", ""}, // 纯点段被清空
 	}

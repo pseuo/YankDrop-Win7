@@ -277,6 +277,15 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 		return Result{}, fmt.Errorf("协议错误：清单总量 %d 与逐项之和 %d 不一致", manifest.Total, declared)
 	}
 
+	// 按连接重定冲突策略：默认策略在连接建立时已定死（opts.ConflictPolicy），
+	// 但「同步批次要覆盖上一份」这类例外只有在读到清单（留言/自称名）之后
+	// 才能判断。回调返回空串则维持默认策略不动——例外的裁量权始终在接收方。
+	if opts.ConflictPolicyFor != nil {
+		if p := opts.ConflictPolicyFor(peerFP, manifest.From, manifest.Note); p != "" {
+			policy = normalizeConflictPolicy(p)
+		}
+	}
+
 	if opts.OnStart != nil {
 		opts.OnStart(len(manifest.Files), declared)
 	}

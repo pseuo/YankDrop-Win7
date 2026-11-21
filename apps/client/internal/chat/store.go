@@ -356,6 +356,59 @@ func UpdateMessagePath(convKey, msgID, path string) bool {
 	return true
 }
 
+// RecallMessage 撤回一条消息：State 置 "recalled"、正文与附件引用清空
+// （保留 Kind / TS / 发送人，气泡里只剩「已撤回」占位）。返回撤回前的
+// 原消息（调用方据此清理附件文件），消息不存在或已撤回时返回 false。
+// 与 UpdateMessagePath 同一套「读全量 → 改 → 整体重写」落盘语义。
+func RecallMessage(convKey, msgID string) (Message, bool) {
+	key := fpKey(convKey)
+	msgID = strings.TrimSpace(msgID)
+	if key == "" || msgID == "" {
+		return Message{}, false
+	}
+	lock := threadLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+	all := loadThread(key)
+	for i := range all {
+		if all[i].ID != msgID || all[i].State == "recalled" {
+			continue
+		}
+		orig := all[i]
+		all[i].State = "recalled"
+		all[i].Text = ""
+		all[i].Name = ""
+		all[i].Path = ""
+		all[i].Mime = ""
+		rewriteThread(key, all)
+		return orig, true
+	}
+	return Message{}, false
+}
+
+// EditMessageText 修改一条**文本**消息的正文（仅本人编辑自己的文本消息）。
+// 返回编辑后的消息；消息不存在 / 不是文本 / 已撤回时返回 false。
+func EditMessageText(convKey, msgID, text string) (Message, bool) {
+	key := fpKey(convKey)
+	msgID = strings.TrimSpace(msgID)
+	if key == "" || msgID == "" || text == "" || len(text) > MaxTextBytes {
+		return Message{}, false
+	}
+	lock := threadLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+	all := loadThread(key)
+	for i := range all {
+		if all[i].ID != msgID || all[i].State == "recalled" || all[i].Kind != KindText {
+			continue
+		}
+		all[i].Text = text
+		rewriteThread(key, all)
+		return all[i], true
+	}
+	return Message{}, false
+}
+
 /* ── 附件落盘 ── */
 
 // SaveAttachment 把收到的附件写到本地，返回可展示 / 可打开的路径。
@@ -731,6 +784,86 @@ func ReplaceRoomMembers(roomID string, members []RoomMember) (Room, bool) {
 	return Room{}, false
 }
 
+// RemoveRoomMember 把一位成员移出名册（主机踢人）。返回更新后的房间；
+// 成员不在名册 / 房间不存在时返回 false。
+func RemoveRoomMember(roomID, memberFP string) (Room, bool) {
+	key := fpKey(roomID)
+	mKey := fpKey(memberFP)
+	if key == "" || mKey == "" {
+		return Room{}, false
+	}
+	roomsMu.Lock()
+	defer roomsMu.Unlock()
+	list, _ := loadRooms()
+	for i := range list {
+		if fpKey(list[i].ID) != key {
+			continue
+		}
+		out := list[i].Members[:0]
+		removed := false
+		for _, m := range list[i].Members {
+			if fpKey(m.FP) == mKey {
+				removed = true
+				continue
+			}
+			out = append(out, m)
+		}
+		if !removed {
+			return list[i], false
+		}
+		list[i].Members = out
+		saveRooms(list)
+		return list[i], true
+	}
+	return Room{}, false
+}
+
+// SetRoomHost 转让群主：改 HostFP 并把 Seq 推进到 max(现有, seq)——
+// 新主机从转让时刻的已分配序号继续编序，避免序号回卷撞车。
+// 返回更新后的房间；房间不存在返回 false。
+func SetRoomHost(roomID, hostFP string, seq int64) (Room, bool) {
+	key := fpKey(roomID)
+	hostFP = strings.TrimSpace(hostFP)
+	if key == "" || hostFP == "" {
+		return Room{}, false
+	}
+	roomsMu.Lock()
+	defer roomsMu.Unlock()
+	list, _ := loadRooms()
+	for i := range list {
+		if fpKey(list[i].ID) == key {
+			list[i].HostFP = hostFP
+			if seq > list[i].Seq {
+				list[i].Seq = seq
+			}
+			saveRooms(list)
+			return list[i], true
+		}
+	}
+	return Room{}, false
+}
+
+// SetRoomNotice 设置群公告（主机编辑下发；成员侧收到 invite 帧时同样
+// 以主机为准无条件覆盖，公告被清空也要能传到）。noticeAt 为时刻（Unix 毫秒）。
+// 返回更新后的房间；房间不存在返回 false。
+func SetRoomNotice(roomID, notice string, noticeAt int64) (Room, bool) {
+	key := fpKey(roomID)
+	roomsMu.Lock()
+	defer roomsMu.Unlock()
+	list, _ := loadRooms()
+	for i := range list {
+		if fpKey(list[i].ID) == key {
+			list[i].Notice = notice
+			if noticeAt > 0 {
+				list[i].NoticeAt = noticeAt
+			}
+			saveRooms(list)
+			return list[i], true
+		}
+	}
+	return Room{}, false
+}
+
 func loadRooms() ([]Room, error) {
 	p, err := roomsPath()
 	if err != nil {
@@ -1013,6 +1146,105 @@ func ReactionsForMessage(convKey, msgID string) []Reaction {
 	reactMu.Lock()
 	defer reactMu.Unlock()
 	return loadReactions()[fpKey(convKey)][msgID]
+}
+
+/* ── 已读回执存储 ── */
+
+// 已读回执同样独立于会话 JSONL：两个方向共用一张表——
+//   - 本机读了对面的 in 消息 → 记下来，下次不再给对方发 read 帧（去重）；
+//   - 对面读了我发的 out 消息 → 记下时刻，渲染时合成 Message.ReadAt。
+// 消息 ID 全局唯一，两个方向不会撞键；reads.json 整读整写，语义同 reactions.json。
+var readMu sync.Mutex
+
+func readsPath() (string, error) {
+	dir, err := chatDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "reads.json"), nil
+}
+
+type readMarkFile map[string]map[string]int64
+
+func loadReadMarks() readMarkFile {
+	p, err := readsPath()
+	if err != nil {
+		return readMarkFile{}
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return readMarkFile{}
+	}
+	var out readMarkFile
+	if json.Unmarshal(data, &out) != nil || out == nil {
+		return readMarkFile{}
+	}
+	return out
+}
+
+func saveReadMarks(r readMarkFile) {
+	p, err := readsPath()
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	data, err := json.Marshal(r)
+	if err != nil {
+		return
+	}
+	if os.WriteFile(tmp, data, 0o600) != nil {
+		return
+	}
+	if os.Rename(tmp, p) != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+// MarkRead 记录一批消息的已读时刻（ts 为 Unix 毫秒，0 则取当前时刻）。
+// 幂等：已存在的记录保留最早时刻。返回真正**新增**的 ID 子集——
+// 调用方用它过滤回执帧，避免重复发给对端。
+func MarkRead(convKey string, msgIDs []string, ts int64) []string {
+	key := fpKey(convKey)
+	if key == "" || len(msgIDs) == 0 {
+		return nil
+	}
+	if ts <= 0 {
+		ts = time.Now().UnixMilli()
+	}
+	readMu.Lock()
+	defer readMu.Unlock()
+	all := loadReadMarks()
+	conv := all[key]
+	if conv == nil {
+		conv = map[string]int64{}
+		all[key] = conv
+	}
+	added := make([]string, 0, len(msgIDs))
+	for _, id := range msgIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, seen := conv[id]; seen {
+			continue
+		}
+		conv[id] = ts
+		added = append(added, id)
+	}
+	if len(added) > 0 {
+		saveReadMarks(all)
+	}
+	return added
+}
+
+// ReadMarksOf 返回一个会话键下全部已读标记（消息 ID → 时刻）。
+func ReadMarksOf(convKey string) map[string]int64 {
+	readMu.Lock()
+	defer readMu.Unlock()
+	return loadReadMarks()[fpKey(convKey)]
 }
 
 /* ── 全局搜索 ── */

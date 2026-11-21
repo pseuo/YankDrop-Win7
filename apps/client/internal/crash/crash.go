@@ -22,9 +22,9 @@ import (
 
 // Config 是上报的全部前提条件。由 desktop.Service 在设置变化时刷新。
 type Config struct {
-	Enabled  bool   // 用户显式开关（默认 false）
+	Enabled   bool   // 用户显式开关（默认 false）
 	ServerURL string // 用户配置的服务地址；空 = 纯局域网，绝不发
-	Version  string // 客户端版本，随包构建
+	Version   string // 客户端版本，随包构建
 }
 
 var (

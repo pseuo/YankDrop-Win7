@@ -98,6 +98,25 @@ func loadSettings() SettingsDTO {
 	_, hasTransferPassphrase := keys["transferPassphrase"]
 	_, hasAutoRules := keys["autoRules"]
 	_, hasChatRetention := keys["chatRetentionDays"]
+	// 定时勿扰（本次新增）：整个结构体键存在且时刻合法才覆盖。
+	_, hasQuietHours := keys["quietHours"]
+	// 接收限速 / 接收后动作 / 扩展热键（本次新增字段，全部键存在才覆盖）。
+	_, hasRecvSpeedLimit := keys["recvSpeedLimitMBps"]
+	_, hasCopyHash := keys["copyHashOnReceive"]
+	_, hasRecvCommand := keys["recvCommand"]
+	_, hasHotkeyShow := keys["hotkeyShow"]
+	_, hasHotkeyShot := keys["hotkeyShot"]
+	// 网盘（本次新增）：开关 / 端口 / 共享目录 / 上传口令，同键存在才覆盖。
+	_, hasDriveEnabled := keys["driveEnabled"]
+	_, hasDrivePort := keys["drivePort"]
+	_, hasDriveDir := keys["driveDir"]
+	_, hasDriveUploadPass := keys["driveUploadPass"]
+	_, hasDriveDuration := keys["driveDuration"]
+	_, hasMountProtocol := keys["mountProtocol"]
+	_, hasMountSource := keys["mountSource"]
+	_, hasMountUsername := keys["mountUsername"]
+	_, hasMountPassword := keys["mountPassword"]
+	_, hasMountPoint := keys["mountPoint"]
 
 	if strings.TrimSpace(disk.DeviceName) != "" {
 		s.DeviceName = disk.DeviceName
@@ -203,6 +222,59 @@ func loadSettings() SettingsDTO {
 	// 是用户真要留一辈子就保持 0，而不是用一个天文数字表达「永久」。
 	if hasChatRetention && disk.ChatRetentionDays >= 0 && disk.ChatRetentionDays <= 3650 {
 		s.ChatRetentionDays = disk.ChatRetentionDays
+	}
+	if hasRecvSpeedLimit && disk.RecvSpeedLimitMBps >= 0 && disk.RecvSpeedLimitMBps <= 10240 {
+		s.RecvSpeedLimitMBps = disk.RecvSpeedLimitMBps
+	}
+	if hasCopyHash {
+		s.CopyHashOnReceive = disk.CopyHashOnReceive
+	}
+	if hasRecvCommand {
+		s.RecvCommand = disk.RecvCommand
+	}
+	if hasHotkeyShow && validAccel(disk.HotkeyShow) {
+		s.HotkeyShow = disk.HotkeyShow
+	}
+	if hasHotkeyShot && validAccel(disk.HotkeyShot) {
+		s.HotkeyShot = disk.HotkeyShot
+	}
+	// 网盘字段读回：端口范围校验与 SetSettings 一致；共享目录必须绝对路径
+	// （相对路径在换工作目录启动时会指向别处，宁可当没设过）；上传口令
+	// 原样读回（settings.json 0600，本机秘密，与传输口令同一待遇）。
+	if hasDriveEnabled {
+		s.DriveEnabled = disk.DriveEnabled
+	}
+	if hasDrivePort && disk.DrivePort >= 0 && disk.DrivePort <= 65535 {
+		s.DrivePort = disk.DrivePort
+	}
+	if hasDriveDir && filepath.IsAbs(disk.DriveDir) {
+		s.DriveDir = disk.DriveDir
+	}
+	if hasDriveUploadPass {
+		s.DriveUploadPass = disk.DriveUploadPass
+	}
+	if hasDriveDuration && validDriveDuration(disk.DriveDuration) {
+		s.DriveDuration = disk.DriveDuration
+	}
+	if hasMountProtocol {
+		s.MountProtocol = disk.MountProtocol
+	}
+	if hasMountSource {
+		s.MountSource = disk.MountSource
+	}
+	if hasMountUsername {
+		s.MountUsername = disk.MountUsername
+	}
+	if hasMountPassword {
+		s.MountPassword = disk.MountPassword
+	}
+	if hasMountPoint {
+		s.MountPoint = disk.MountPoint
+	}
+	// 定时勿扰：Enabled=true 但时刻非法时整体丢弃（回落默认关闭），
+	// 与 SetSettings 的校验同一口径——脏配置不能带出一个随机生效的时段。
+	if hasQuietHours && validQuietHours(disk.QuietHours) {
+		s.QuietHours = disk.QuietHours
 	}
 	return s
 }

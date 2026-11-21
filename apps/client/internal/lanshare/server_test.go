@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yankdrop/client/internal/netguard"
 )
 
 // newTestServer 造一个只跑在内存里的实例（用 httptest，不占真实端口）。
@@ -67,7 +69,7 @@ func TestUploadSanitizesAndRenames(t *testing.T) {
 	h := s.Handler()
 
 	// 名字里带路径穿越：必须落到 destDir 下，且只保留基名。
-	rec := do(t, h, http.MethodPost, "/api/upload?name="+urlEncode("../../evil.txt"),
+	rec := do(t, h, http.MethodPost, "/api/upload?name="+netguard.URLEncode("../../evil.txt"),
 		strings.NewReader("hello"), true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("上传失败：%d %s", rec.Code, rec.Body.String())
@@ -148,5 +150,44 @@ func TestTextCallback(t *testing.T) {
 	}
 	if got != "一段话" {
 		t.Fatalf("回调没拿到文本：%q", got)
+	}
+}
+
+// PWA 资产（清单 + 图标）必须能带 Cookie 正常下发，且 CSP 放行 manifest——
+// 「添加到主屏幕」的三件套少一件，手机上就装不成独立窗口。
+func TestPWAAssetsServed(t *testing.T) {
+	s, _ := newTestServer(t, 0)
+	h := s.Handler()
+
+	cases := []struct {
+		path    string
+		ct      string
+		pattern string
+	}{
+		{"/manifest.webmanifest", "application/manifest+json", `"name": "拽一下 · 手机互传"`},
+		{"/icon.svg", "image/svg+xml", "<svg"},
+		{"/icon-192.png", "image/png", ""},
+	}
+	for _, c := range cases {
+		rec := do(t, h, http.MethodGet, c.path, nil, true)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s 应 200，实际 %d", c.path, rec.Code)
+		}
+		if got := rec.Header().Get("Content-Type"); got != c.ct {
+			t.Fatalf("%s Content-Type 应为 %s，实际 %s", c.path, c.ct, got)
+		}
+		if c.pattern != "" && !strings.Contains(rec.Body.String(), c.pattern) {
+			t.Fatalf("%s 内容不符：%q", c.path, rec.Body.String()[:80])
+		}
+		if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "manifest-src 'self'") {
+			t.Fatalf("CSP 应放行 manifest-src 'self'")
+		}
+	}
+
+	// 清单里的 start_url 必须是 "/"：PWA 从主屏图标打开时不带 ?t= 令牌，
+	// 落在过期态（页面会提示重新扫码），不能指向带令牌的 URL 把钥匙烤进清单。
+	manifest := do(t, h, http.MethodGet, "/manifest.webmanifest", nil, true).Body.String()
+	if !strings.Contains(manifest, `"start_url": "/"`) {
+		t.Fatal("start_url 必须是 /（不能把令牌烤进清单）")
 	}
 }

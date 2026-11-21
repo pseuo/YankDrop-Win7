@@ -10,10 +10,10 @@ import (
 func TestFindDuplicateByContent(t *testing.T) {
 	dir := t.TempDir()
 
-	_, sum := makeFile(t, dir, "report.pdf", 2048, 11)           // 目标内容
-	makeFile(t, dir, "other.pdf", 2048, 99)                     // 同大小、不同内容 → 不能命中
-	makeFile(t, dir, "short.pdf", 1024, 11)                     // 不同大小 → 不能命中
-	makeFile(t, dir, "stale.pdf"+partSuffix, 2048, 11)          // 同内容但是临时文件 → 不能命中
+	_, sum := makeFile(t, dir, "report.pdf", 2048, 11) // 目标内容
+	makeFile(t, dir, "other.pdf", 2048, 99)            // 同大小、不同内容 → 不能命中
+	makeFile(t, dir, "short.pdf", 1024, 11)            // 不同大小 → 不能命中
+	makeFile(t, dir, "stale.pdf"+partSuffix, 2048, 11) // 同内容但是临时文件 → 不能命中
 
 	// 命中那份内容相同的正式文件
 	got := findDuplicateByContent(dir, "", 2048, sum)

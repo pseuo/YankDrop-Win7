@@ -6,6 +6,7 @@ require (
 	github.com/grandcat/zeroconf v1.0.0
 	github.com/kbinani/screenshot v0.0.0-20250624051815-089614a94018
 	github.com/quic-go/quic-go v0.65.0
+	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/wailsapp/wails/v3 v3.0.0
 	golang.org/x/sys v0.48.0
 )

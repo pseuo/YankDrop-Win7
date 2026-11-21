@@ -88,11 +88,76 @@ chinese.UninstallAppFullTitle=卸载 拽一下 YankDrop
 chinese.UninstallStatusLabel=正在移除拽一下，请稍候…
 english.WelcomeLabel2=This will install YankDrop v%1 on this computer.%n%nYankDrop transfers files directly over your LAN - nothing passes through a server. Fast as a yank.%n%nIt is recommended to close a running YankDrop instance first.
 
+; ── 卸载「是否删除本机数据」文案（[Code] 卸载页引用） ───────
+[CustomMessages]
+chinese.UninstallDataNote=感谢使用拽一下。你的聊天记录、附件、配置与传输历史默认保留在本机（%AppData%\yankdrop），勾选下方选项可在卸载时一并删除。
+chinese.UninstallDeleteData=同时删除本机数据（聊天记录、附件、配置与传输历史）
+chinese.UninstallDeletingData=正在删除本机数据…
+english.UninstallDataNote=Thanks for using YankDrop. Your chat history, attachments, settings and transfer history are kept on this machine by default (%AppData%\yankdrop). Tick the option below to also delete them when uninstalling.
+english.UninstallDeleteData=Also delete local data (chat history, attachments, settings, transfer history)
+english.UninstallDeletingData=Deleting local data…
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; \
     GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 Name: "autostart"; Description: "开机自动运行拽一下"; \
     GroupDescription: "后台任务："; Flags: unchecked
+; ── 系统集成（均可选，默认开启；HKCU 写入，卸载自动清理） ──
+Name: "urlprotocol"; Description: "注册 yankdrop:// 链接（脚本/网页一键唤起直传）"; \
+    GroupDescription: "系统集成："; Flags: checkedonce
+Name: "contextmenu"; Description: "文件右键菜单「用拽一下发送」（Shift+右键目录空白处 = 唤起接收）"; \
+    GroupDescription: "系统集成："; Flags: checkedonce
+Name: "sendto"; Description: "「发送到」菜单里的拽一下（右键 → 发送到 → 拽一下，支持多选）"; \
+    GroupDescription: "系统集成："; Flags: checkedonce
+
+; ── URL 协议：yankdrop://open · yankdrop://send?text=… / send?path=… ──
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\yankdrop"; ValueType: string; ValueData: "URL:YankDrop Protocol"; \
+    Flags: uninsdeletekey; Tasks: urlprotocol
+Root: HKCU; Subkey: "Software\Classes\yankdrop"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; \
+    Tasks: urlprotocol
+Root: HKCU; Subkey: "Software\Classes\yankdrop\DefaultIcon"; ValueType: string; ValueData: "{app}\{#MyAppExeName},0"; \
+    Tasks: urlprotocol
+Root: HKCU; Subkey: "Software\Classes\yankdrop\shell\open\command"; ValueType: string; \
+    ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: urlprotocol
+
+; ── 资源管理器右键菜单（与 scripts/install-context-menu.ps1 同一套键位） ──
+; 文件：选中文件 → --send "%1"（单实例锁转发给运行中的实例）。
+Root: HKCU; Subkey: "Software\Classes\*\shell\YankDrop"; ValueType: string; ValueData: "用拽一下发送"; \
+    Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\*\shell\YankDrop"; ValueType: string; ValueName: "Icon"; \
+    ValueData: "{app}\{#MyAppExeName},0"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\*\shell\YankDrop"; ValueType: string; ValueName: "MultiSelectModel"; \
+    ValueData: "Player"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\*\shell\YankDrop\command"; ValueType: string; \
+    ValueData: """{app}\{#MyAppExeName}"" --send ""%1"""; Tasks: contextmenu
+; 目录：选中文件夹 → 整个文件夹发过去。
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\YankDrop"; ValueType: string; ValueData: "用拽一下发送"; \
+    Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\YankDrop"; ValueType: string; ValueName: "Icon"; \
+    ValueData: "{app}\{#MyAppExeName},0"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\YankDrop"; ValueType: string; ValueName: "MultiSelectModel"; \
+    ValueData: "Player"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\YankDrop\command"; ValueType: string; \
+    ValueData: """{app}\{#MyAppExeName}"" --send ""%1"""; Tasks: contextmenu
+; 目录空白处（Shift+右键才显示，与 ps1 的 Extended 语义一致）：唤起主窗口进入接收。
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\YankDrop"; ValueType: string; ValueData: "打开拽一下"; \
+    Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\YankDrop"; ValueType: string; ValueName: "Icon"; \
+    ValueData: "{app}\{#MyAppExeName},0"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\YankDrop"; ValueType: string; ValueName: "Extended"; \
+    ValueData: ""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\YankDrop\command"; ValueType: string; \
+    ValueData: """{app}\{#MyAppExeName}"""; Tasks: contextmenu
+; 桌面空白处：同上。
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\YankDrop"; ValueType: string; ValueData: "打开拽一下"; \
+    Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\YankDrop"; ValueType: string; ValueName: "Icon"; \
+    ValueData: "{app}\{#MyAppExeName},0"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\YankDrop"; ValueType: string; ValueName: "Extended"; \
+    ValueData: ""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\YankDrop\command"; ValueType: string; \
+    ValueData: """{app}\{#MyAppExeName}"""; Tasks: contextmenu
 
 [Files]
 ; 主程序（GUI 客户端）
@@ -112,6 +177,10 @@ Name: "{group}\卸载拽一下"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 ; 可选：开机自启（当前用户）
 Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: autostart
+; 可选：「发送到」菜单（SendTo 文件夹快捷方式）。Windows 会把右键选中的
+; 路径追加到快捷方式的固定参数之后，形成 `... --send "路径1" "路径2"`，
+; 与 parseLaunchIntent 的多路径解析直接兼容——不需要 %1 占位。
+Name: "{usersendto}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--send"; Tasks: sendto
 
 [Run]
 ; 缺 WebView2 运行时则先静默安装（引导器按需在线下载，Win10/11 多数自带）
@@ -204,7 +273,13 @@ begin
   CloseRunningApp;
 end;
 
-{ ── 卸载界面：品牌化 + 可选删除用户数据 ─────────────────── }
+{ ── 卸载界面：品牌化 + 可选删除本机数据 ─────────────────── }
+{ %TEMP% 下的应用残留（截图/粘贴中转、更新包缓存） }
+procedure DelTemp(const Name: string);
+begin
+  DelTree(AddBackslash(GetEnv('TEMP')) + Name, True, True, True);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Form: TUninstallProgressForm;
@@ -213,6 +288,9 @@ begin
   case CurUninstallStep of
     usUninstall:
       begin
+        { 开始移除前确保客户端已退出 }
+        CloseRunningApp;
+
         { 窗体此时已创建并显示，可以挂自定义控件 }
         Form := UninstallProgressForm;
         Form.Caption := ExpandConstant('卸载 {#MyAppName}');
@@ -224,27 +302,33 @@ begin
         PageLbl.Top := Form.ClientHeight - ScaleY(122);
         PageLbl.Width := Form.ClientWidth - ScaleX(80);
         PageLbl.WordWrap := True;
-        PageLbl.Caption := '感谢使用拽一下。你的配置与传输历史默认保留，'
-          + '勾选下方选项可在卸载时一并删除。';
+        PageLbl.Caption := ExpandConstant('{cm:UninstallDataNote}');
 
-        { 可选：一并删除 %AppData%\yankdrop }
+        { 可选：一并删除本机数据（默认保留，opt-in） }
         DataChk := TNewCheckBox.Create(Form);
         DataChk.Parent := Form;
         DataChk.Left := ScaleX(40);
         DataChk.Top := Form.ClientHeight - ScaleY(86);
         DataChk.Width := ScaleX(400);
-        DataChk.Caption := ExpandConstant('同时删除配置与传输历史（%AppData%\yankdrop）');
+        DataChk.Caption := ExpandConstant('{cm:UninstallDeleteData}');
       end;
-    usUninstall:
-      { 开始移除前确保客户端已退出 }
-      CloseRunningApp;
     usPostUninstall:
       begin
         if (DataChk <> nil) and DataChk.Checked then
         begin
           UninstallProgressForm.StatusLabel.Caption :=
-            '正在删除配置与传输历史…';
+            ExpandConstant('{cm:UninstallDeletingData}');
+          { 数据根目录：聊天记录/附件/设置/传输历史/设备证书/令牌/日志
+            （internal/config/paths.go 的 config.Dir()，与安装包外的
+            接收文件、网盘目录、sync/auto-drop 监视目录无关） }
           DelTree(ExpandConstant('{userappdata}\yankdrop'), True, True, True);
+          { WebView2 用户数据（localStorage、缓存），Wails 默认按 exe 名命名 }
+          DelTree(ExpandConstant('{userappdata}\YankDrop.exe'), True, True, True);
+          { %TEMP% 残留 }
+          DelTemp('yankdrop-shot');
+          DelTemp('yankdrop-paste');
+          DelTemp('yankdrop-update.zip');
+          DelTemp('yankdrop-update.zip.meta.json');
         end;
       end;
   end;
