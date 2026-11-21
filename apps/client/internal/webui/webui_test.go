@@ -588,6 +588,39 @@ func TestLanguageRoundtrip(t *testing.T) {
 	s.Stop()
 }
 
+/* ── 跨网（离线可测的部分）── */
+
+func TestRelayStateAndGuards(t *testing.T) {
+	s, h := newTestService(t)
+	_ = s
+	// 未登录：state 如实报告（无地址无令牌）。
+	rec := postJSON(t, h, "/api/relay/state", nil)
+	var st relayLoginDTO
+	if err := json.NewDecoder(rec.Body).Decode(&st); err != nil {
+		t.Fatalf("relay state 解码失败：%s", rec.Body.String())
+	}
+	if st.LoggedIn || st.TokenBad {
+		t.Fatalf("未登录状态不对：%+v", st)
+	}
+	// 未登录直接发送：明确报错。
+	if rec := postJSON(t, h, "/api/relay/send", map[string]any{}); rec.Code == 200 {
+		t.Fatal("未登录发送应报错")
+	}
+	// 登录缺参：明确报错。
+	if rec := postJSON(t, h, "/api/relay/login", map[string]any{"server": "https://x.example.com"}); rec.Code != 400 {
+		t.Fatalf("缺令牌应 400：%d", rec.Code)
+	}
+	// 地址不带协议：明确报错（不发起网络请求）。
+	if rec := postJSON(t, h, "/api/relay/login", map[string]any{"server": "x.example.com", "token": "yd_pat_x"}); rec.Code != 400 {
+		t.Fatalf("无协议地址应 400：%d", rec.Code)
+	}
+	// 登出幂等（没登录也能安全调用）。
+	if rec := postJSON(t, h, "/api/relay/logout", nil); rec.Code != 200 {
+		t.Fatalf("登出应幂等成功：%s", rec.Body.String())
+	}
+	s.Stop()
+}
+
 /* ── 页面资源 ── */
 
 func TestPageServed(t *testing.T) {
@@ -598,7 +631,7 @@ func TestPageServed(t *testing.T) {
 		t.Fatalf("页面应 200，得到 %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, marker := range []string{"tab-chat", "tab-drive", "/api/events", "X-Yankdrop-UI", "/api/chat/rooms", "btn-new-room"} {
+	for _, marker := range []string{"tab-chat", "tab-drive", "tab-relay", "/api/events", "X-Yankdrop-UI", "/api/chat/rooms", "btn-new-room", "/api/relay/state"} {
 		if !strings.Contains(body, marker) {
 			t.Errorf("页面缺少关键标记 %q", marker)
 		}

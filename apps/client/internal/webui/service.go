@@ -371,6 +371,10 @@ type Service struct {
 	// 本 Service 以 chatroom.Env 身份接入（见 room.go 的粘合点）。
 	rooms *chatroom.Hub
 
+	// 跨网中转（relay.go）：上传任务表（id → 任务），按提交顺序展示。
+	relayTasks map[string]*relayTaskState
+	relayIDs   []string
+
 	// 网盘。
 	drive      *driveState
 	driveTimer *time.Timer
@@ -722,6 +726,12 @@ func (s *Service) routes(mux *http.ServeMux) {
 	// 它有自己的白名单闸（只放行聊天附件目录），见 handleChatFile。
 	mux.HandleFunc("/api/chat/file", s.handleChatFile)
 
+	// 跨网中转：登录态 / 登录 / 登出 / 发送 / 任务快照。
+	mux.Handle("/api/relay/state", s.guard(http.HandlerFunc(s.handleRelayState)))
+	mux.Handle("/api/relay/login", s.guard(http.HandlerFunc(s.handleRelayLogin)))
+	mux.Handle("/api/relay/logout", s.guard(http.HandlerFunc(s.handleRelayLogout)))
+	mux.Handle("/api/relay/send", s.guard(http.HandlerFunc(s.handleRelaySend)))
+	mux.Handle("/api/relay/tasks", s.guard(http.HandlerFunc(s.relaySnapshot)))
 	mux.Handle("/api/drive/on", s.guard(http.HandlerFunc(s.handleDriveOn)))
 	mux.Handle("/api/drive/off", s.guard(http.HandlerFunc(s.handleDriveOff)))
 	mux.Handle("/api/drive/rotate", s.guard(http.HandlerFunc(s.handleDriveRotate)))

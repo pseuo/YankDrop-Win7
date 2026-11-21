@@ -189,6 +189,7 @@ td.wrap{white-space:normal;word-break:break-all}
   <button data-tab="transfer" class="on" data-i18n="ui.nav.transfer">传输</button>
   <button data-tab="chat"><span data-i18n="ui.nav.chat">聊天</span><span class="badge hidden" id="nav-chat-badge"></span></button>
   <button data-tab="drive" data-i18n="ui.nav.drive">网盘</button>
+  <button data-tab="relay" data-i18n="ui.nav.relay">跨网</button>
   <button data-tab="settings" data-i18n="ui.nav.settings">设置</button>
 </nav>
 
@@ -335,6 +336,58 @@ td.wrap{white-space:normal;word-break:break-all}
   </div>
 </section>
 
+<!-- ═══════════ 跨网 ═══════════ -->
+<section id="tab-relay" class="hidden">
+  <div class="card">
+    <h3 data-i18n="ui.relay.loginTitle">跨网中转</h3>
+    <div class="muted small" data-i18n="ui.relay.lede">当面传是默认：传输、聊天、网盘都只走局域网。这一页是显式的跨网通道——文件会上传到服务器，按保留期到期销毁。</div>
+    <div id="relay-login-form" class="hidden" style="margin-top:10px">
+      <div class="row">
+        <span class="muted small" data-i18n="ui.relay.server">服务器地址：</span>
+        <input id="relay-server" class="grow mono" placeholder="https://yank.example.com">
+      </div>
+      <div class="row" style="margin-top:6px">
+        <span class="muted small" data-i18n="ui.relay.token">访问令牌：</span>
+        <input id="relay-token" type="password" class="grow">
+        <button class="btn" id="relay-login" data-i18n="ui.relay.login">登录</button>
+      </div>
+      <div class="muted small" style="margin-top:6px" data-i18n="ui.relay.tokenHint">令牌在部署服务器的网页端「设置 → 访问令牌」里创建；只存本机令牌文件，与 CLI login 共享同一份存储。</div>
+    </div>
+    <div id="relay-user" class="hidden" style="margin-top:10px">
+      <div class="row">
+        <span class="tag mono" id="relay-server-tag"></span>
+        <span class="tag" id="relay-who"></span>
+        <div class="grow"></div>
+        <button class="btn ghost small" id="relay-logout" data-i18n="ui.relay.logout">登出</button>
+      </div>
+    </div>
+    <div id="relay-bad" class="muted small hidden" style="margin-top:6px;color:var(--warn)" data-i18n="ui.relay.tokenBad">已存的令牌被服务端拒绝——重新登录一次。</div>
+  </div>
+  <div class="card">
+    <h3 data-i18n="ui.relay.sendTitle">发文件到服务器</h3>
+    <div class="row">
+      <button class="btn ghost" id="relay-pick" data-i18n="ui.relay.pick">选文件</button>
+      <input type="file" id="relay-files" multiple class="hidden">
+      <span class="muted small" id="relay-picked"></span>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <span class="muted small" data-i18n="ui.relay.note">留言：</span>
+      <input id="relay-note" style="width:200px" maxlength="200">
+      <span class="muted small" data-i18n="ui.relay.keep">保留：</span>
+      <select id="relay-keep">
+        <option value="0" data-i18n="ui.relay.keepDefault">服务端默认</option>
+        <option value="1">1 h</option>
+        <option value="6">6 h</option>
+        <option value="24">24 h</option>
+        <option value="168">7 d</option>
+      </select>
+      <button class="btn" id="relay-go" data-i18n="ui.relay.go">上传</button>
+    </div>
+    <div id="relay-tasks" style="margin-top:10px"></div>
+    <div class="muted small" style="margin-top:6px" data-i18n="ui.relay.note2">文件落在服务器，按保留期到期销毁；接收码是唯一凭证。</div>
+  </div>
+</section>
+
 <!-- ═══════════ 设置 ═══════════ -->
 <section id="tab-settings" class="hidden">
   <div class="card">
@@ -460,6 +513,19 @@ zh: {
   "ui.drive.linkCopiedToast": "已复制链接",
   "ui.drive.expDays": "约 {n} 天后自动停止", "ui.drive.expHours": "约 {n} 小时后自动停止",
   "ui.drive.qrOff": "未开启",
+  "ui.nav.relay": "跨网",
+  "ui.relay.loginTitle": "跨网中转",
+  "ui.relay.lede": "当面传是默认：传输、聊天、网盘都只走局域网。这一页是显式的跨网通道——文件会上传到服务器，按保留期到期销毁。",
+  "ui.relay.server": "服务器地址：", "ui.relay.token": "访问令牌：", "ui.relay.login": "登录",
+  "ui.relay.tokenHint": "令牌在部署服务器的网页端「设置 → 访问令牌」里创建；只存本机令牌文件，与 CLI login 共享同一份存储。",
+  "ui.relay.logout": "登出", "ui.relay.tokenBad": "已存的令牌被服务端拒绝——重新登录一次。",
+  "ui.relay.sendTitle": "发文件到服务器", "ui.relay.pick": "选文件", "ui.relay.note": "留言：",
+  "ui.relay.keep": "保留：", "ui.relay.keepDefault": "服务端默认", "ui.relay.go": "上传",
+  "ui.relay.note2": "文件落在服务器，按保留期到期销毁；接收码是唯一凭证。",
+  "ui.relay.needLogin": "先登录跨网服务器", "ui.relay.pickNone": "先选文件",
+  "ui.relay.loginFailedPrefix": "登录失败：", "ui.relay.uploading": "上传中",
+  "ui.relay.openLink": "打开取件页", "ui.relay.linkCopiedToast": "取件链接已复制",
+  "ui.relay.startedToast": "已开始上传（见下方任务）",
   "ui.settings.device": "本机", "ui.settings.deviceName": "设备名：", "ui.settings.dest": "接收目录：",
   "ui.settings.portLabel": "固定接收端口：", "ui.settings.portAuto": "0 = 自动分配",
   "ui.settings.langLabel": "界面语言：", "ui.settings.save": "保存设置",
@@ -564,6 +630,19 @@ en: {
   "ui.drive.linkCopiedToast": "Link copied",
   "ui.drive.expDays": "Auto-stops in ~{n} days", "ui.drive.expHours": "Auto-stops in ~{n} hours",
   "ui.drive.qrOff": "Off",
+  "ui.nav.relay": "Relay",
+  "ui.relay.loginTitle": "Relay",
+  "ui.relay.lede": "Face-to-face is the default: transfer, chat and drive stay on the LAN. This page is the explicit cross-network path — files upload to a server and expire by retention.",
+  "ui.relay.server": "Server:", "ui.relay.token": "Access token:", "ui.relay.login": "Sign in",
+  "ui.relay.tokenHint": "Create the token on the deployed server's web UI (Settings → Access tokens). It is stored in the local token file only, shared with CLI login.",
+  "ui.relay.logout": "Sign out", "ui.relay.tokenBad": "The stored token was rejected by the server — sign in again.",
+  "ui.relay.sendTitle": "Send files to the server", "ui.relay.pick": "Pick files", "ui.relay.note": "Note:",
+  "ui.relay.keep": "Retention:", "ui.relay.keepDefault": "Server default", "ui.relay.go": "Upload",
+  "ui.relay.note2": "Files live on the server and expire by retention; the pickup code is the only key.",
+  "ui.relay.needLogin": "Sign in to the relay server first", "ui.relay.pickNone": "Pick files first",
+  "ui.relay.loginFailedPrefix": "Sign-in failed: ", "ui.relay.uploading": "Uploading",
+  "ui.relay.openLink": "Open pickup page", "ui.relay.linkCopiedToast": "Pickup link copied",
+  "ui.relay.startedToast": "Upload started (see tasks below)",
   "ui.settings.device": "This device", "ui.settings.deviceName": "Device name:", "ui.settings.dest": "Save folder:",
   "ui.settings.portLabel": "Fixed listen port:", "ui.settings.portAuto": "0 = auto",
   "ui.settings.langLabel": "Language:", "ui.settings.save": "Save settings",
@@ -757,7 +836,7 @@ document.querySelectorAll("nav button").forEach(function(b){
   b.addEventListener("click", function(){
     document.querySelectorAll("nav button").forEach(function(x){ x.classList.remove("on"); });
     b.classList.add("on");
-    ["transfer","chat","drive","settings"].forEach(function(t){
+    ["transfer","chat","drive","relay","settings"].forEach(function(t){
       $("#tab-"+t).classList.toggle("hidden", t!==b.dataset.tab);
     });
   });
@@ -1595,6 +1674,114 @@ $("#pick-voice").onclick=function(){
     toast(t("ui.chat.recording"));
   }).catch(function(){ toast(t("ui.chat.micDenied"),"err"); });
 };
+
+/* ───────────────── 跨网（显式通道，见 relay.go 包注释）───────────────── */
+var relayLoggedIn = false;
+var relayPicked = [];       // 待上传的 File 列表
+var relayTaskMap = {};      // id → task（SSE upsert）
+
+function renderRelay(){
+  $("#relay-login-form").classList.toggle("hidden", relayLoggedIn);
+  $("#relay-user").classList.toggle("hidden", !relayLoggedIn);
+  $("#relay-bad").classList.toggle("hidden", !relayBadToken);
+  $("#relay-go").disabled = !relayLoggedIn;
+  if(relayLoggedIn){
+    $("#relay-server-tag").textContent = relayServer;
+    $("#relay-who").textContent = relayWho;
+  }
+  $("#relay-picked").textContent = relayPicked.length
+    ? t("ui.history.files",{n:relayPicked.length}) + " · " + humanBytes(relayPicked.reduce(function(a,f){ return a+f.size; },0))
+    : "";
+}
+var relayBadToken = false, relayWho = "";
+function loadRelayState(){
+  api("/api/relay/state").then(function(d){
+    relayLoggedIn = !!d.loggedIn;
+    relayServer = d.server || "";
+    relayBadToken = !!d.tokenBad;
+    relayWho = d.loggedIn ? (d.email + "（" + (d.tokenName||"") + "）") : "";
+    renderRelay();
+    if(relayLoggedIn) api("/api/relay/tasks").then(function(x){ (x.tasks||[]).forEach(function(tk){ relayTaskMap[tk.id]=tk; }); renderRelayTasks(); }).catch(function(){});
+  }).catch(function(){});
+}
+$("#relay-login").onclick=function(){
+  var server=$("#relay-server").value.trim(), token=$("#relay-token").value.trim();
+  var b=this; b.disabled=true;
+  api("/api/relay/login",{server:server,token:token})
+    .then(function(){ $("#relay-token").value=""; relayBadToken=false; loadRelayState(); })
+    .catch(function(err){ toast(t("ui.relay.loginFailedPrefix")+err.message,"err"); })
+    .then(function(){ b.disabled=false; });
+};
+$("#relay-logout").onclick=function(){ api("/api/relay/logout").then(function(){ relayLoggedIn=false; renderRelay(); loadRelayState(); }).catch(function(){}); };
+$("#relay-pick").onclick=function(){ $("#relay-files").click(); };
+$("#relay-files").onchange=function(){
+  relayPicked=Array.prototype.slice.call(this.files||[]);
+  this.value="";
+  renderRelay();
+};
+$("#relay-go").onclick=function(){
+  if(!relayLoggedIn){ toast(t("ui.relay.needLogin"),"err"); return; }
+  if(!relayPicked.length){ toast(t("ui.relay.pickNone"),"err"); return; }
+  var fd=new FormData();
+  relayPicked.forEach(function(f){ fd.append("files",f,f.name); });
+  fd.append("note",$("#relay-note").value.trim());
+  fd.append("keep",$("#relay-keep").value);
+  var b=this; b.disabled=true;
+  fetch("/api/relay/send",{method:"POST",headers:{"X-Yankdrop-UI":"1"},body:fd})
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if(d.ok===false){ toast(d.error||"","err"); }
+      else{
+        relayPicked=[]; renderRelay();
+        toast(t("ui.relay.startedToast"),"ok");
+      }
+    })
+    .catch(function(err){ toast(err.message,"err"); })
+    .then(function(){ b.disabled=false; });
+};
+es.addEventListener("relay-task", function(e){
+  var tk=JSON.parse(e.data);
+  relayTaskMap[tk.id]=tk;
+  renderRelayTasks();
+});
+function renderRelayTasks(){
+  var box=$("#relay-tasks"); box.innerHTML="";
+  var ids=Object.keys(relayTaskMap).sort().reverse();
+  ids.forEach(function(id){
+    var tk=relayTaskMap[id];
+    var pct = tk.total>0 ? Math.round(100*tk.done/tk.total) : 0;
+    var d=document.createElement("div");
+    d.className="task "+(tk.state==="done"?"done":(tk.state==="running"?"":"failed"));
+    var st = tk.state==="running" ? (t("ui.relay.uploading")+" "+pct+"%")
+           : tk.state==="done" ? t("ui.tasks.done") : t("ui.tasks.failed");
+    d.innerHTML=
+      '<span class="tag">'+esc(t("ui.nav.relay"))+'</span>'+
+      '<span class="meta">'+esc(tk.name|| (tk.files+" "+t("ui.history.text"))) +'</span>'+
+      '<div class="pbar'+(tk.state!=="running"?" hidden":"")+'"><i style="width:'+pct+'%"></i></div>'+
+      '<span class="st muted">'+esc(st)+'</span>'+
+      '<span class="muted small">'+humanBytes(tk.total)+'</span>';
+    box.appendChild(d);
+    if(tk.code){
+      var line=document.createElement("div"); line.className="row"; line.style.cssText="padding:4px 0 8px 0";
+      line.innerHTML='<span class="muted small mono">'+esc(tk.code)+'</span>';
+      if(tk.url){
+        var open=document.createElement("a"); open.className="btn ghost small"; open.href=tk.url; open.target="_blank";
+        open.textContent=t("ui.relay.openLink");
+        var cp=document.createElement("button"); cp.className="btn ghost small";
+        cp.textContent=t("ui.drive.copy");
+        cp.onclick=function(){ copyText(tk.url); toast(t("ui.relay.linkCopiedToast"),"ok"); };
+        line.appendChild(open); line.appendChild(cp);
+      }
+      box.appendChild(line);
+    }
+    if(tk.err){
+      var e2=document.createElement("div"); e2.className="small"; e2.style.color="var(--err)";
+      e2.textContent=tk.err;
+      box.appendChild(e2);
+    }
+  });
+}
+loadRelayState();
 
 /* ───────────────── 未读角标 ───────────────── */
 function updateUnread(){
