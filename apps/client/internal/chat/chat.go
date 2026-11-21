@@ -96,10 +96,13 @@ const (
 //   - recall：撤回消息。1 对 1 直发；群内成员 → 主机，主机验「撤回的是
 //     自己发的」后转发给其他成员。ID 是被撤回的消息 ID。
 //   - edit：编辑自己已发出的文本消息。载荷在 Text，ID 是目标消息 ID。
-//   - typing：正在输入（仅 1 对 1）。前端节流（每 3s 至多一帧），
-//     对端展示 4s 后自动消失，协议层完全无状态。
-//   - read：已读回执（仅 1 对 1）。IDs 是对方发来、本机已读的消息 ID 批次；
-//     对端把自己 out 消息标「已读」。去重靠各端自己的 reads.json。
+//   - typing：正在输入。1 对 1 直发；群内成员 → 主机，主机验成员身份后
+//     转交其他成员（帧带 Room + Actor，接收端展示「谁在输入」）。
+//     前端节流（每 3s 至多一帧），展示 4s 后自动消失，协议层完全无状态。
+//   - read：已读回执。IDs 是本机已读的消息 ID 批次。1 对 1 直发对端；
+//     群内成员 → 主机转交其他成员、主机 → 扇出（帧带 Room + ActorFP
+//     标明读者），各端记进 room-reads.json（per-actor），作者端展示
+//     「已读 x/y」。去重靠各端自己的回执表。
 //
 // 六期增量（群管理，主机权威）：
 //   - gkick：主机 → 被踢成员，逐出（目标侧删房、保历史）；主机侧同时
@@ -236,6 +239,10 @@ type Message struct {
 	// ReadAt 是对端确认已读的时刻（Unix 毫秒，仅 out 消息有值）。
 	// 独立于会话 JSONL 存（reads.json），落库时由读取层合入，同 Reactions。
 	ReadAt int64 `json:"readAt,omitempty"`
+	// Readers 是群消息的已读明细（读者指纹 → 时刻，不含消息作者自己）。
+	// 存在 room-reads.json（per-actor 维度），由读取层合入；1 对 1 恒为空
+	//（那条走 ReadAt）。前端用它展示「已读 x/y」。
+	Readers map[string]int64 `json:"readers,omitempty"`
 	// TS 是消息时刻（Unix 毫秒）。收到的消息以**本机收到**的时刻为准。
 	TS int64 `json:"ts"`
 	// State: "ok" / "failed"。仅 out 消息有 failed 的可能。

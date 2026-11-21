@@ -209,6 +209,9 @@ func (h *Hub) sendRoomControl(fp string, f chat.Frame) error {
 /* ── 群消息收发 ── */
 
 // RoomHistory 返回房间会话（房间元数据 + 消息，时间正序）。
+// 已读明细在这里合入：每条消息的 Readers = 该消息的全部读者（剔除
+// 消息作者自己——作者的「已读 x/y」不把自己算进去），与 1 对 1 的
+// ReadAt 合成同一口径（side-file 在读取层叠加，不进会话 JSONL）。
 func (h *Hub) RoomHistory(roomID string, limit int) (*RoomThreadDTO, error) {
 	r, ok := chat.FindRoom(roomID)
 	if !ok {
@@ -217,7 +220,23 @@ func (h *Hub) RoomHistory(roomID string, limit int) (*RoomThreadDTO, error) {
 	if limit <= 0 || limit > chat.MaxHistoryLimit {
 		limit = chat.MaxHistoryLimit
 	}
-	return &RoomThreadDTO{Room: h.roomDTO(r), Messages: chat.ThreadRoom(r.ID, limit)}, nil
+	msgs := chat.ThreadRoom(r.ID, limit)
+	marks := chat.RoomReadMarksOf(r.ID)
+	for i := range msgs {
+		if readers, ok := marks[msgs[i].ID]; ok && len(readers) > 0 {
+			mine := make(map[string]int64, len(readers))
+			for actor, ts := range readers {
+				if fpKey(actor) == fpKey(msgs[i].ActorFP) {
+					continue // 作者不算自己的已读
+				}
+				mine[actor] = ts
+			}
+			if len(mine) > 0 {
+				msgs[i].Readers = mine
+			}
+		}
+	}
+	return &RoomThreadDTO{Room: h.roomDTO(r), Messages: msgs}, nil
 }
 
 // SendRoom 在群里发一条消息（文本 / 图片 / 文件），replyTo 非空时为引用回复。

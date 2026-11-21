@@ -547,6 +547,9 @@ func (s *Service) onChatFrame(fp, fromName string, msg chat.Frame, payload []byt
 	case "edit":
 		return 0, s.onChatEdit(fp, msg)
 	case "typing":
+		if msg.Room != "" {
+			return 0, s.rooms.HandleTyping(fp, fromName, msg)
+		}
 		return 0, s.onChatTyping(fp)
 	case "read":
 		return 0, s.onChatRead(fp, msg)

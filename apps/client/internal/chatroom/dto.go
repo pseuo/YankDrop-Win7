@@ -72,6 +72,23 @@ type ReactEventDTO struct {
 	Reactions []chat.Reaction `json:"reactions"`
 }
 
+// TypingDTO 是「正在输入」事件的载荷。1 对 1 走 PeerFP（与 GUI 既有
+// 前端字段兼容）；群走 Room + Actor（展示「谁在输入」）。
+type TypingDTO struct {
+	PeerFP string `json:"peerFp,omitempty"`
+	Room   string `json:"room,omitempty"`
+	Actor  string `json:"actor,omitempty"`
+	TS     int64  `json:"ts"`
+}
+
+// ReadEventDTO 是群已读回执事件的载荷：conv 下这些消息的读者明细
+//（msgID → 读者指纹 → 时刻）。1 对 1 的已读事件沿用 GUI 侧既有的
+// {conv, ids, ts} 形状（ChatReadDTO），不经本包。
+type ReadEventDTO struct {
+	Conv    string                   `json:"conv"`
+	Readers map[string]map[string]int64 `json:"readers"`
+}
+
 // roomDTO 把 chat.Room 组装成给前端的形状（在线状态、gap 计算都在这）。
 func (h *Hub) roomDTO(r chat.Room) RoomDTO {
 	self := h.env.SelfFP()

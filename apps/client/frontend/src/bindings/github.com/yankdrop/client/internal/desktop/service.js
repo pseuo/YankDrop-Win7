@@ -279,8 +279,9 @@ export function ChatLeaveRoom(roomID) {
 }
 
 /**
- * ChatMarkRead 把一批「我已读的 1 对 1 来信」落盘并尽力回执给对端。
- * 前端在会话打开且窗口聚焦时调用；reads.json 去重，重复调用只回执增量。
+ * ChatMarkRead 把一批「我已读的来信」落盘并尽力回执。前端在会话打开
+ * 且窗口聚焦时调用；去重表按会话类型分流——1 对 1 走 reads.json，
+ * 群走 per-actor 的 room-reads.json（chatroom.SendRoomReads 内部增量）。
  * 只对真实存在的来信回执：凭空的 ID 不落盘也不外发（防灌帧）。
  * @param {string} fp
  * @param {string[]} msgIDs
@@ -539,8 +540,9 @@ export function ChatTransferOwner(roomID, newHostFP) {
 }
 
 /**
- * ChatTyping 发送「正在输入」提示（仅 1 对 1）。前端节流：输入中每 3 秒
- * 至多调一次；对端离线或发送失败一律静默——这是提示，不是消息。
+ * ChatTyping 发送「正在输入」提示（1 对 1 直发；群经主机转交，帧带
+ * Room / Actor）。前端节流：输入中每 3 秒至多调一次；对端离线或发送
+ * 失败一律静默——这是提示，不是消息。
  * @param {string} fp
  * @returns {$CancellablePromise<void>}
  */

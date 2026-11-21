@@ -381,6 +381,124 @@ func TestHubAdminAndRecallEdit(t *testing.T) {
 	}
 }
 
+/* ── 群 typing / 群已读 ── */
+
+func TestHubReadAndTyping(t *testing.T) {
+	host, henv := newTestHub(t, strings.Repeat("ab", 32), "主机")
+	memberFP := strings.Repeat("ef", 32)
+	henv.online(memberFP, 1) // 在线（假端口：转发失败只记日志，不影响断言）
+
+	res, err := host.CreateRoom("回执群", []string{memberFP})
+	if err != nil {
+		t.Fatalf("建房失败：%v", err)
+	}
+	roomID := res.Room.ID
+	waitRoom(t, roomID)
+
+	// 成员发一条消息（主机编序落库）。
+	raw := chat.Frame{Type: "gmsg", Room: roomID, ID: chat.NewMessageID(), Kind: chat.KindText, Text: "成员的话"}
+	if _, err := host.HandleGroupMessage(memberFP, "成员甲", raw, nil); err != nil {
+		t.Fatalf("成员消息失败：%v", err)
+	}
+	msgID := chat.ThreadRoom(roomID, 0)[0].ID
+
+	/* ── 已读：成员 → 主机（记录 + 转交） ── */
+	if err := host.HandleRead(memberFP, chat.Frame{Type: "read", Room: roomID, IDs: []string{msgID}, ActorFP: memberFP, Actor: "成员甲"}); err != nil {
+		t.Fatalf("群已读失败：%v", err)
+	}
+	marks := chat.RoomReadMarksOf(fpKey(roomID))
+	if marks[msgID][memberFP] == 0 {
+		t.Fatalf("读者明细应落库：%+v", marks)
+	}
+	// 历史合成：Readers 剔除作者自己（作者是成员，读者也是成员 → 不剔除；
+	// 主机视角这条消息 dir=in，作者=成员，读者=成员 → 被剔除 → 空）。
+	if _, err := host.RoomHistory(roomID, 10); err != nil {
+		t.Fatal(err)
+	}
+	// 主机自己读成员的消息并回执：SendRoomReads 标记 + 外发（对端假地址静默）。
+	if err := host.SendRoomReads(roomID, []string{msgID}); err != nil {
+		t.Fatalf("主机回执失败：%v", err)
+	}
+	if marks2 := chat.RoomReadMarksOf(fpKey(roomID)); marks2[msgID][strings.Repeat("ab", 32)] == 0 {
+		t.Fatalf("主机自己的读者记录应落库：%+v", marks2[msgID])
+	}
+	th2, _ := host.RoomHistory(roomID, 10)
+	readers := th2.Messages[0].Readers
+	// 合成口径：Readers 剔除消息作者自己——作者（成员）读过不算，
+	// 只剩主机这份。
+	if _, isAuthor := readers[memberFP]; isAuthor {
+		t.Fatalf("作者不应出现在 Readers 里：%+v", readers)
+	}
+	if readers[strings.Repeat("ab", 32)] == 0 {
+		t.Fatalf("主机读者应在 Readers 里：%+v", readers)
+	}
+
+	/* ── 冒名回执 / 非成员回执：拒绝 ── */
+	thirdFP := strings.Repeat("77", 32)
+	if err := host.HandleRead(memberFP, chat.Frame{Type: "read", Room: roomID, IDs: []string{msgID}, ActorFP: thirdFP}); err == nil {
+		t.Fatal("谎报读者应被拒（读者≠连接身份）")
+	}
+	if err := host.HandleRead(thirdFP, chat.Frame{Type: "read", Room: roomID, IDs: []string{msgID}, ActorFP: thirdFP}); err == nil {
+		t.Fatal("非成员回执应被拒")
+	}
+	// 凭空消息 ID：不落库。
+	if err := host.HandleRead(memberFP, chat.Frame{Type: "read", Room: roomID, IDs: []string{"no-such-id"}, ActorFP: memberFP}); err != nil {
+		t.Fatalf("凭空 ID 应静默跳过而不是报错：%v", err)
+	}
+
+	/* ── typing：成员 → 主机（转交）→ 事件带 Actor ── */
+	if err := host.HandleTyping(memberFP, "成员甲", chat.Frame{Type: "typing", Room: roomID, ActorFP: memberFP, Actor: "成员甲"}); err != nil {
+		t.Fatalf("群 typing 失败：%v", err)
+	}
+	if err := host.HandleTyping(memberFP, "成员甲", chat.Frame{Type: "typing", Room: roomID, ActorFP: thirdFP}); err == nil {
+		t.Fatal("谎报 typing 主体应被拒")
+	}
+	// 事件推给前端：最后一条 typing 事件应带 Room + Actor。
+	foundTyping := false
+	henv.mu.Lock()
+	for _, ev := range henv.events {
+		if dto, ok := ev.payload.(TypingDTO); ok && dto.Room == roomID && dto.Actor == "成员甲" {
+			foundTyping = true
+		}
+	}
+	henv.mu.Unlock()
+	if !foundTyping {
+		t.Fatal("typing 事件应带房间与 Actor")
+	}
+
+	/* ── 成员侧：收到主机转交的 typing / read（成员 hub） ── */
+	member, menv := newTestHub(t, memberFP, "成员甲")
+	if err := member.HandleInvite(strings.Repeat("ab", 32), chat.Frame{Type: "invite", Room: roomID+"x", RName: "对称群",
+		Members: []chat.RoomMember{{FP: strings.Repeat("ab", 32), Name: "主机"}, {FP: memberFP, Name: "成员甲"}}}); err != nil {
+		t.Fatalf("成员入群失败：%v", err)
+	}
+	// 成员发 typing（SendRoomTyping → 主机不在线，静默），再收主机转交帧。
+	if err := member.SendRoomTyping(roomID + "x"); err != nil {
+		t.Fatalf("成员 SendRoomTyping 不应报错：%v", err)
+	}
+	if err := member.HandleTyping(strings.Repeat("ab", 32), "主机", chat.Frame{Type: "typing", Room: roomID + "x", Actor: "主机", ActorFP: strings.Repeat("ab", 32)}); err != nil {
+		t.Fatalf("成员收转交 typing 失败：%v", err)
+	}
+	// 非 主机 转交的 typing 必须被拒。
+	if err := member.HandleTyping(thirdFP, "路人", chat.Frame{Type: "typing", Room: roomID + "x", ActorFP: thirdFP}); err == nil {
+		t.Fatal("非主机转交的 typing 应被拒")
+	}
+	// 成员收主机转交的 read：记录读者（主机）。
+	seed := chat.Frame{Type: "gmsg", Room: roomID + "x", Seq: 1, ID: chat.NewMessageID(), Kind: chat.KindText, Text: "开场", Actor: "主机", ActorFP: strings.Repeat("ab", 32)}
+	if _, err := member.HandleGroupMessage(strings.Repeat("ab", 32), "主机", seed, nil); err != nil {
+		t.Fatalf("成员收扇出失败：%v", err)
+	}
+	if err := member.HandleRead(strings.Repeat("ab", 32), chat.Frame{Type: "read", Room: roomID + "x", IDs: []string{seed.ID}, ActorFP: strings.Repeat("ab", 32)}); err != nil {
+		t.Fatalf("成员收转交已读失败：%v", err)
+	}
+	if marks := chat.RoomReadMarksOf(fpKey(roomID + "x")); marks[seed.ID][strings.Repeat("ab", 32)] == 0 {
+		t.Fatalf("成员侧读者明细应落库：%+v", marks)
+	}
+	if len(menv.toasts) != 0 {
+		t.Fatalf("typing 不该走 toast：%+v", menv.toasts)
+	}
+}
+
 func containsEvent(names []string, want string) bool {
 	for _, n := range names {
 		if n == want {

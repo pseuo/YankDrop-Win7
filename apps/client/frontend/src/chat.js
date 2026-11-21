@@ -144,7 +144,19 @@ export async function initChat() {
   });
   // 已读回执：对端读走了一批我发的消息 → 更新气泡时间行。
   events.onChatRead((r) => {
-    if (!r?.conv || !(r.ids || []).length) return;
+    if (!r?.conv) return;
+    if (r.readers) {
+      // 群已读：按 msgID 合并读者明细（「已读 x/y」随气泡刷新）。
+      const arr = chatHistories.get(r.conv) || [];
+      let changed = false;
+      for (const [id, readers] of Object.entries(r.readers)) {
+        const m = arr.find(x => x.id === id);
+        if (m) { m.readers = Object.assign({}, m.readers || {}, readers); changed = true; }
+      }
+      if (changed && r.conv === chatActiveId()) renderChatThread();
+      return;
+    }
+    if (!(r.ids || []).length) return;
     const arr = chatHistories.get(r.conv) || [];
     const set = new Set(r.ids || []);
     let changed = false;
@@ -154,7 +166,10 @@ export async function initChat() {
     if (changed && r.conv === chatActiveId()) renderChatThread();
   });
   // 正在输入：提示条 + 自动消失。
-  events.onChatTyping((t2) => { if (t2?.peerFp) showChatTyping(String(t2.peerFp).toLowerCase()); });
+  events.onChatTyping((t2) => {
+    if (t2?.room) showChatTypingRoom(String(t2.room), String(t2.actor || ''));
+    else if (t2?.peerFp) showChatTyping(String(t2.peerFp).toLowerCase());
+  });
   // 托盘「跳到未读会话」：切到聊天页并直接打开目标会话（不让人再自己找）。
   events.onChatOpen((conv) => {
     const id = String(conv || '').toLowerCase();
@@ -577,7 +592,7 @@ export function chatBubbleHTML(m, idx) {
     ? `<div class="chat-actor">${esc(m.actor)}</div>` : '';
   return `<div class="chat-row${mine ? ' mine' : ''}" data-msg-idx="${idx}" data-mid="${esc(m.id || '')}">
     <div class="chat-bubble${stateCls}">${actor}${reply}${body}${progress}
-      <div class="chat-msg-time">${esc(fmtChatTime(m.ts))}${mine && m.state === 'ok' ? (m.readAt ? ' · ' + esc(t('chat.read')) : ' · ' + esc(t('chat.delivered'))) : ''}${mine && m.state === 'failed' ? ' · ' + esc(t('chat.undelivered')) : ''}</div>
+      <div class="chat-msg-time">${esc(fmtChatTime(m.ts))}${mine && m.state === 'ok' ? ' · ' + esc(chatReadLabel(m)) : ''}${mine && m.state === 'failed' ? ' · ' + esc(t('chat.undelivered')) : ''}</div>
       ${failed}${actions}
       <div class="chat-msg-reactions" data-reactions-for="${esc(m.id || '')}"></div>
     </div>
@@ -1521,6 +1536,24 @@ export function chatMentionedMe(m) {
   return (m.mentions || []).some(fp => String(fp || '').toLowerCase() === self);
 }
 
+/**
+ * 消息时间行上的已读标注：1 对 1 用 readAt（已读 / 已送达）；
+ * 群用 readers 明细算「已读 x/y」（x 不含作者自己，y = 其他成员数）。
+ */
+function chatReadLabel(m) {
+  if (m.room) {
+    const room = chatRoomsList.find(r => r.id === m.room);
+    const total = Math.max(0, ((room?.members || []).length) - 1);
+    if (!total) return t('chat.delivered');
+    let n = 0;
+    for (const fp of Object.keys(m.readers || {})) {
+      if (String(fp).toLowerCase() !== String(m.actorFp || '').toLowerCase()) n++;
+    }
+    return t('chat.read') + ` ${n}/${total}`;
+  }
+  return m.readAt ? t('chat.read') : t('chat.delivered');
+}
+
 /** 对方正在输入：显示提示条，4 秒无后续自动消失。 */
 
 export function showChatTyping(peerFp) {
@@ -1533,14 +1566,32 @@ export function showChatTyping(peerFp) {
   chatTypingBarTimer = setTimeout(() => { bar.hidden = true; }, 4000);
 }
 
+/** 群「正在输入」：提示真正在输入的人（帧 Actor 经主机转交保留）。 */
+
+export function showChatTypingRoom(roomId, actor) {
+  if (!chatIsRoom() || chatActiveId() !== roomId) return;
+  const bar = $('chatTypingBar');
+  if (!bar) return;
+  bar.textContent = t('chat.typingHintRoom', { actor: actor || '?' });
+  bar.hidden = false;
+  clearTimeout(chatTypingBarTimer);
+  chatTypingBarTimer = setTimeout(() => { bar.hidden = true; }, 4000);
+}
+
 /** 输入框有动静时节流发 typing 提示（3 秒最多一帧，协议一发一连很贵）。 */
 
 export function notifyChatTyping() {
-  if (!chatActiveFp || chatIsRoom()) return;
-  const c = chatContactsList.find(c => String(c.fp).toLowerCase() === chatActiveFp);
-  if (!c?.online || !(c.chatPort > 0)) return;
+  if (!chatActiveFp) return;
   const now = Date.now();
   if (now - chatTypingSendAt < 3000) return;
+  if (chatIsRoom()) {
+    // 群：帧带房间经主机转交（主机 / 成员离线由编排层静默兜底）。
+    chatTypingSendAt = now;
+    api.chatTyping(chatActiveFp).catch(() => {});
+    return;
+  }
+  const c = chatContactsList.find(c => String(c.fp).toLowerCase() === chatActiveFp);
+  if (!c?.online || !(c.chatPort > 0)) return;
   chatTypingSendAt = now;
   api.chatTyping(chatActiveFp).catch(() => {});
 }
@@ -1552,7 +1603,7 @@ export function notifyChatTyping() {
  */
 
 export function markConvRead(conv) {
-  if (!conv || chatIsRoom()) return; // 已读回执仅 1 对 1
+  if (!conv) return; // 群与 1 对 1 都回执（后端按会话类型分流：群走 per-actor 表）
   const msgs = chatHistories.get(conv) || [];
   let sent = chatReadSent.get(conv);
   if (!sent) { sent = new Set(); chatReadSent.set(conv, sent); }

@@ -279,8 +279,14 @@ func (s *Service) onChatFrame(fp, fromName string, msg chat.Frame, payload []byt
 		}
 		return 0, s.onChatEdit(fp, msg)
 	case "typing":
+		if msg.Room != "" {
+			return 0, s.rooms.HandleTyping(fp, fromName, msg)
+		}
 		return 0, s.onChatTyping(fp)
 	case "read":
+		if msg.Room != "" {
+			return 0, s.rooms.HandleRead(fp, msg)
+		}
 		return 0, s.onChatRead(fp, msg)
 	case "fget":
 		return 0, s.onChatFileGet(fp, msg, reply)
@@ -838,9 +844,24 @@ func (s *Service) handleChatRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := fpKeyOf(conv)
-	// 群聊没有全员已读回执的语义（chat_receipts.go 包注释）：打开房间
-	// 只清本机角标，不发 read 帧。
+	// 群会话：回执「别人发的」消息（per-actor 记录 + 经主机转交 /
+	// 主机扇出，chatroom.SendRoomReads 内部增量去重），同时清本机角标。
 	if _, isRoom := chat.FindRoom(conv); isRoom {
+		valid := map[string]bool{}
+		for _, m := range chat.ThreadConv(key, 0) {
+			if m.Dir == "in" {
+				valid[m.ID] = true
+			}
+		}
+		pending := make([]string, 0, len(in.IDs))
+		for _, id := range in.IDs {
+			if valid[strings.TrimSpace(id)] {
+				pending = append(pending, strings.TrimSpace(id))
+			}
+		}
+		if len(pending) > 0 {
+			_ = s.rooms.SendRoomReads(conv, pending)
+		}
 		s.mu.Lock()
 		delete(s.unread, key)
 		s.mu.Unlock()
@@ -906,6 +927,12 @@ func (s *Service) handleChatTyping(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	crash.Guard("webui-chat-typing", func() {
+		// 群会话：typing 带房间经主机转交（帧 Actor 由编排层回填）；
+		// 1 对 1 直发对端。
+		if _, isRoom := chat.FindRoom(conv); isRoom {
+			_ = s.rooms.SendRoomTyping(conv)
+			return
+		}
 		s.sendConvControl(conv, chat.Frame{Type: "typing"})
 	})
 	okJSON(w, nil)

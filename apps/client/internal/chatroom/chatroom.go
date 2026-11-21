@@ -50,6 +50,8 @@ const (
 	EventChatMessage  = "chat:message"
 	EventChatProgress = "chat:progress"
 	EventChatReact    = "chat:react"
+	EventChatTyping   = "chat:typing"
+	EventChatRead     = "chat:read"
 )
 
 // Peer 是房间编排需要的最小设备视图（宿主从各自设备表回填）。

@@ -1187,6 +1187,54 @@ counter / gauge / histogram + 一段文本序列化。
 
 | 事项 | 状态 | 说明 |
 | --- | --- | --- |
-| 真机 Win7 双端群聊演练 | 待排 | Win10 上 gui+ui 同机冒烟已做；真 Win7 现场演练仍是发版前最后一关 |
-| 群 typing / 群已读回执 | 未做 | 协议刻意不做（群内 typing 太吵、群已读要维护全员状态），两端口径一致 |
-| 界面多语言 | 未做 | 同 §16.4 |
+| 真机 Win7 双端群聊演练 | 待排 | Win10 上 gui+ui 同机冒烟已做；真 Win7 现场演练仍是发版前最后一关（验收脚本见 manual-acceptance §8） |
+| 群 typing / 群已读回执 | **已做（§19）** | 2026-11-21：推翻「收益配不上复杂度」的旧口径——read/typing 帧带 Room 经主机转交，群已读 per-actor 存 room-reads.json，两端展示「已读 x/y」 |
+| 界面多语言 | 未做 | webui 页面中文单语；进行中（对齐 GUI 键表后移植） |
+| push / 跨网中转进 ui | 未做 | 进行中：ui 将新增「跨网」区（PAT 登录 + 显式中转发送） |
+
+## 19. 群 typing 与群已读回执（2026-11-21）
+
+> §18.4 里「协议刻意不做」的两项，经产品决定推翻旧口径落地：群内也要
+> 「谁在输入」与「已读 x/y」。路由完全复用群控制帧的既有信任模型
+> （成员 → 主机验身份转交、成员只认主机转交），没有新的帧型。
+
+### 19.1 方案
+
+- **read 帧**：`{Type:"read", Room, IDs, ActorFP}`——本机读了一批群
+  消息后回执；成员 → 主机转交其他成员、主机 → 扇出。各端存进
+  **room-reads.json**（`convKey → msgID → 读者指纹 → 时刻`，per-actor
+  新 side-file，与 1 对 1 的 reads.json 分开——群要算「已读 x/y」需要
+  actor 维度，硬塞旧表得迁移）。历史合成时把 Readers 剔除作者后挂到
+  消息上（`Message.Readers`），前端展示「已读 x/y」。
+- **typing 帧**：`{Type:"typing", Room, Actor, ActorFP}`——转发不改写
+  Actor，接收端展示「「谁」正在输入…」。协议层无状态，4 秒自动消失。
+- **回执去重**：发送端按「自己的读者记录」增量外发
+  （MarkRoomRead 幂等返回新增）；掉线的读者回来**不补发旧回执**——
+  回执是临场感不是历史事实（与 1 对 1 同口径）。
+- **两个冒充口子当场堵上**：主机分支校验「读者 / 输入主体 == 连接身份」，
+  谎报 ActorFP 直接拒绝（成员侧收到的是主机转交的帧，由主机背书）；
+  兼容回退按字段进行——「谎报 ActorFP + 空 Actor」的整体回退会把冒充帧
+  洗成合法帧，typing 的回退改成了按字段。
+
+### 19.2 两端接入
+
+- desktop：`ChatTyping` / `ChatMarkRead` 按会话类型分流（房间 →
+  chatroom）；`onChatFrame` 的 typing / read 群帧进 chatroom。
+  GUI 前端：群打开会话也回执（原来 chatIsRoom() 直接跳过）、typing
+  提示条显示「「谁」正在输入…」、气泡时间行显示「已读 x/y」、
+  chat-read 事件带 readers 时按 msgID 合并。
+- webui：`/api/chat/read` 群分支从「只清角标」升级为回执 + 清角标；
+  `/api/chat/typing` 群分支走 SendRoomTyping；SSE 映射补
+  chat:typing / chat:read。页面同 GUI 三件展示。
+- chat 包：`Message.Readers` 字段 + room-reads.json 存储
+  （MarkRoomRead / RoomReadMarksOf）；1 对 1 的 reads.json 零改动。
+
+### 19.3 验证（本轮实跑）
+
+- `go test ./internal/{chat,chatroom,desktop,webui}` 全绿；新增
+  chat 存储 per-actor 幂等测试 + chatroom 群已读/typing 编排测试
+  （含冒名回执拒绝、非成员拒绝、凭空 ID 静默、作者剔除合成、
+  成员侧收主机转交）；desktop 既有测试零改动通过。
+- frontend vitest 27/27 绿、eslint 0 错误；bindings 重生成。
+- `build-win7.sh --test --package` 通过（14 包闭包，Go 1.20 编译）。
+- 真机双向冒烟待做（manual-acceptance §8.3/§8.6 已补验收点）。

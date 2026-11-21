@@ -4,53 +4,54 @@ package desktop
 //
 // 协议形态刻意维持「一发一连」：typing / read 都走 SendControl 的
 // fire-and-forget 通道，失败静默——提示与回执丢了不值得知道。
-// 两者都只覆盖 1 对 1（群内 typing 太吵、群已读要维护全员状态，
-// 收益配不上复杂度）。
+// 两者都覆盖 1 对 1 与群（群分支在 chatroom.receipts：成员 → 主机
+// 转交、主机 → 扇出；群已读存 per-actor 的 room-reads.json，作者端
+// 展示「已读 x/y」）。本文件只留 1 对 1 分支与绑定层的分流。
 //
-// 已读落盘沿用 reactions.json 的「独立 side-file + 整读整写」模式
-// （store.go 里的 reads.json）：两个方向共用一张表，
-//   - 本机读了对面的 in 消息 → 记录，防止对同一批消息反复回执；
-//   - 对面读了我发的 out 消息 → 记录时刻，读历史时合成 Message.ReadAt。
+// 已读落盘沿用 reactions.json 的「独立 side-file + 整读整写」模式：
+//   - 1 对 1 走 reads.json（方向合并的两用表，见 store.go）；
+//   - 群走 room-reads.json（per-actor，见 chat 包）。
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/yankdrop/client/internal/chat"
+	"github.com/yankdrop/client/internal/chatroom"
 )
 
-// ChatTypingDTO 是「对方正在输入」事件的载荷。
-type ChatTypingDTO struct {
-	PeerFP string `json:"peerFp"`
-	// TS 是事件到达时刻（Unix 毫秒）。前端据此决定提示还剩几秒消失。
-	TS int64 `json:"ts"`
-}
+// ChatTypingDTO 是「对方正在输入」事件的载荷（1 对 1 带 PeerFP；
+// 群带 Room / Actor——类型定义在 chatroom，两端同形）。
+type ChatTypingDTO = chatroom.TypingDTO
 
-// ChatReadDTO 是已读回执变化的载荷：对端确认读走了 ids 这批我发出的消息。
+// ChatReadDTO 是已读回执变化的载荷：对端确认读走了 ids 这批我发出的消息
+//（1 对 1 专用；群的已读事件走 chatroom.ReadEventDTO，带读者明细）。
 type ChatReadDTO struct {
 	Conv string   `json:"conv"`
 	IDs  []string `json:"ids"`
 	TS   int64    `json:"ts"`
 }
 
-// ChatTyping 发送「正在输入」提示（仅 1 对 1）。前端节流：输入中每 3 秒
-// 至多调一次；对端离线或发送失败一律静默——这是提示，不是消息。
+// ChatTyping 发送「正在输入」提示（1 对 1 直发；群经主机转交，帧带
+// Room / Actor）。前端节流：输入中每 3 秒至多调一次；对端离线或发送
+// 失败一律静默——这是提示，不是消息。
 func (s *Service) ChatTyping(fp string) error {
-	fp = strings.ToLower(strings.TrimSpace(fp))
+	fp = strings.TrimSpace(fp)
 	if fp == "" {
 		return nil
 	}
-	peer, ok := s.peerByFingerprint(fp)
-	if !ok || peer.ChatPort <= 0 {
-		return nil
+	if _, ok := chat.FindRoom(fp); ok {
+		return s.rooms.SendRoomTyping(fp)
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(s.ensureCtx(), 5*time.Second)
-		defer cancel()
-		_ = chat.SendControl(ctx, s.chatDialAddr(fp, peer.Addr), fp, s.deviceDisplayName(), chat.Frame{Type: "typing"})
-	}()
+	fp = strings.ToLower(fp)
+	if peer, ok := s.peerByFingerprint(fp); ok && peer.ChatPort > 0 {
+		go func() {
+			ctx, cancel := context.WithTimeout(s.ensureCtx(), 5*time.Second)
+			defer cancel()
+			_ = chat.SendControl(ctx, s.chatDialAddr(fp, peer.Addr), fp, s.deviceDisplayName(), chat.Frame{Type: "typing"})
+		}()
+	}
 	return nil
 }
 
@@ -60,14 +61,40 @@ func (s *Service) onChatTyping(fp string) error {
 	return nil
 }
 
-// ChatMarkRead 把一批「我已读的 1 对 1 来信」落盘并尽力回执给对端。
-// 前端在会话打开且窗口聚焦时调用；reads.json 去重，重复调用只回执增量。
+// ChatMarkRead 把一批「我已读的来信」落盘并尽力回执。前端在会话打开
+// 且窗口聚焦时调用；去重表按会话类型分流——1 对 1 走 reads.json，
+// 群走 per-actor 的 room-reads.json（chatroom.SendRoomReads 内部增量）。
 // 只对真实存在的来信回执：凭空的 ID 不落盘也不外发（防灌帧）。
 func (s *Service) ChatMarkRead(fp string, msgIDs []string) error {
-	fp = strings.ToLower(strings.TrimSpace(fp))
+	fp = strings.TrimSpace(fp)
 	if fp == "" || len(msgIDs) == 0 {
 		return nil
 	}
+	// 群会话：回执「别人发的」（本机视角 dir=in）消息，经主机转交 /
+	// 主机扇出；已读同时清托盘未读。
+	if _, ok := chat.FindRoom(fp); ok {
+		valid := map[string]bool{}
+		for _, m := range chat.ThreadRoom(fpKey(fp), 0) {
+			if m.Dir == "in" {
+				valid[m.ID] = true
+			}
+		}
+		pending := make([]string, 0, len(msgIDs))
+		for _, id := range msgIDs {
+			if valid[strings.TrimSpace(id)] {
+				pending = append(pending, strings.TrimSpace(id))
+			}
+		}
+		if len(pending) == 0 {
+			return nil
+		}
+		if err := s.rooms.SendRoomReads(fp, pending); err != nil {
+			return nil
+		}
+		s.clearChatUnread(fp)
+		return nil
+	}
+	fp = strings.ToLower(fp)
 	// 只挑「确实是对方发来的」消息 ID。
 	valid := map[string]bool{}
 	for _, m := range chat.Thread(fpKey(fp), 0) {
@@ -102,11 +129,12 @@ func (s *Service) ChatMarkRead(fp string, msgIDs []string) error {
 	return nil
 }
 
-// onChatRead 处理对端的已读回执：只认「我发出的」消息，落盘后推前端。
+// onChatRead 处理对端的已读回执。群分支（带 Room）在 chatroom.HandleRead
+// ——记录读者明细并转交；这里只留 1 对 1：只认「我发出的」消息。
 func (s *Service) onChatRead(fp string, msg chat.Frame) error {
 	fp = strings.ToLower(fp)
 	if msg.Room != "" {
-		return fmt.Errorf("已读回执仅支持 1 对 1")
+		return s.rooms.HandleRead(fp, msg)
 	}
 	if len(msg.IDs) == 0 {
 		return nil

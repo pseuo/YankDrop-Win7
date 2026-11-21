@@ -1247,6 +1247,112 @@ func ReadMarksOf(convKey string) map[string]int64 {
 	return loadReadMarks()[fpKey(convKey)]
 }
 
+/* ── 群已读回执存储（room-reads.json，per-actor 维度）── */
+
+// 群已读与 1 对 1 的 reads.json 分开存：群的语义是「每个成员各自读了
+// 哪些消息」（作者端要算「已读 x/y」），需要 actor 维度；1 对 1 的表
+// 是方向合并的两用表，硬塞 actor 进去要做迁移。两个 side-file 语义
+// 各自独立，群退群后房间键残留由 compaction 口径一致处理。
+var roomReadMu sync.Mutex
+
+func roomReadsPath() (string, error) {
+	dir, err := chatDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "room-reads.json"), nil
+}
+
+// roomReadFile: convKey → msgID → actorFP → 已读时刻（Unix 毫秒）。
+type roomReadFile map[string]map[string]map[string]int64
+
+func loadRoomReads() roomReadFile {
+	p, err := roomReadsPath()
+	if err != nil {
+		return roomReadFile{}
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return roomReadFile{}
+	}
+	var out roomReadFile
+	if json.Unmarshal(data, &out) != nil || out == nil {
+		return roomReadFile{}
+	}
+	return out
+}
+
+func saveRoomReads(r roomReadFile) {
+	p, err := roomReadsPath()
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	data, err := json.Marshal(r)
+	if err != nil {
+		return
+	}
+	if os.WriteFile(tmp, data, 0o600) != nil {
+		return
+	}
+	if os.Rename(tmp, p) != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+// MarkRoomRead 记录某位读者对一批群消息的已读时刻（幂等：该读者已
+// 记过的 ID 不动）。返回该读者**新增**的 ID 子集——收到回执帧的端
+// 用它判断「有没有新东西可推」；发送回执的端用它做增量去重。
+func MarkRoomRead(convKey, actorFP string, msgIDs []string, ts int64) []string {
+	key := fpKey(convKey)
+	actor := fpKey(actorFP)
+	if key == "" || actor == "" || len(msgIDs) == 0 {
+		return nil
+	}
+	if ts <= 0 {
+		ts = time.Now().UnixMilli()
+	}
+	roomReadMu.Lock()
+	defer roomReadMu.Unlock()
+	all := loadRoomReads()
+	conv := all[key]
+	if conv == nil {
+		conv = map[string]map[string]int64{}
+		all[key] = conv
+	}
+	added := make([]string, 0, len(msgIDs))
+	for _, id := range msgIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		msg := conv[id]
+		if msg == nil {
+			msg = map[string]int64{}
+			conv[id] = msg
+		}
+		if _, seen := msg[actor]; seen {
+			continue
+		}
+		msg[actor] = ts
+		added = append(added, id)
+	}
+	if len(added) > 0 {
+		saveRoomReads(all)
+	}
+	return added
+}
+
+// RoomReadMarksOf 返回一个房间键下全部群已读标记（msgID → 读者 → 时刻）。
+func RoomReadMarksOf(convKey string) map[string]map[string]int64 {
+	roomReadMu.Lock()
+	defer roomReadMu.Unlock()
+	return loadRoomReads()[fpKey(convKey)]
+}
+
 /* ── 全局搜索 ── */
 
 // SearchAll 跨会话搜索消息：关键词（大小写不敏感，匹配文本正文与附件名）、

@@ -355,7 +355,7 @@ td.wrap{white-space:normal;word-break:break-all}
       · 首次运行 Windows 防火墙会弹「允许访问网络」，必须允许，否则收不到设备广播。<br>
       · 本页面只绑定本机（127.0.0.1），局域网里其他设备看不到这个管理页面。<br>
       · 聊天与文件全部走局域网直连，不经过任何服务器；聊天记录与附件落在用户目录的 yankdrop 配置目录里。<br>
-      · 群聊与 GUI 版互通：同网设备可以建群、互发消息；「正在输入」与已读回执暂只覆盖 1 对 1。
+      · 群聊与 GUI 版互通：同网设备可以建群、互发消息；「正在输入」与已读回执同样覆盖群聊（群已读按人计，显示「已读 x/y」）。
     </div>
   </div>
 </section>
@@ -470,8 +470,15 @@ es.addEventListener("chat-rooms", function(e){
 es.addEventListener("chat-msg", function(e){ onChatMsg(JSON.parse(e.data)); });
 es.addEventListener("chat-typing", function(e){
   var d=JSON.parse(e.data);
-  if(currentConv && d.peerFp===currentConv){
-    var t=$("#typing-line"); t.classList.remove("hidden");
+  if(currentConv && d.room && d.room===currentConv){
+    // 群：提示真正在输入的人（帧 Actor 经主机转交保留）。
+    var t=$("#typing-line"); t.textContent="「"+(d.actor||"有人")+"」正在输入…";
+    t.classList.remove("hidden");
+    clearTimeout(typingTimer);
+    typingTimer=setTimeout(function(){ t.classList.add("hidden"); },4000);
+  }else if(currentConv && !currentRoom && d.peerFp===currentConv){
+    var t=$("#typing-line"); t.textContent="对方正在输入…";
+    t.classList.remove("hidden");
     clearTimeout(typingTimer);
     typingTimer=setTimeout(function(){ t.classList.add("hidden"); },4000);
   }
@@ -483,6 +490,15 @@ es.addEventListener("chat-react", function(e){
 es.addEventListener("chat-read", function(e){
   var d=JSON.parse(e.data);
   if(currentConv && d.conv===currentConv){
+    if(d.readers){
+      // 群已读：按 msgID 合并读者明细，气泡上刷新「已读 x/y」。
+      Object.keys(d.readers).forEach(function(id){
+        var m=msgById(id);
+        if(m){ m.readers=Object.assign({}, m.readers||{}, d.readers[id]); }
+      });
+      renderMessages();
+      return;
+    }
     var ids={}; (d.ids||[]).forEach(function(id){ ids[id]=1; });
     convMessages.forEach(function(m){ if(ids[m.id]) m.readAt=d.ts; });
     renderMessages();
@@ -831,8 +847,10 @@ function loadRoomHistory(roomID){
     if(res.room) currentRoom=res.room;
     renderMessages();
     renderConvMeta(currentRoom);
-    // 打开即已读：群只清本机角标（无全员回执语义）。
-    api("/api/chat/read",{conv:roomID,ids:[]}).catch(function(){});
+    // 打开即回执：把「别人发的」消息标已读（服务端 per-actor 增量去重，
+    // 同一批不会重复外发），同时清本机角标。
+    var ids=convMessages.filter(function(m){ return m.dir==="in"; }).map(function(m){ return m.id; });
+    api("/api/chat/read",{conv:roomID,ids:ids}).catch(function(){});
   }).catch(function(err){ toast(err.message,"err"); });
 }
 
@@ -1060,6 +1078,15 @@ function renderMsg(m){
       var rm=document.createElement("span"); rm.className="readmark"; rm.textContent="已读";
       tools.appendChild(rm);
     }
+    if(m.dir==="out" && m.room && currentRoom){
+      // 群已读 x/y：x = 除作者外已读的人数（readers 已剔除作者），y = 其他成员数。
+      var n=0; var rs=m.readers||{};
+      Object.keys(rs).forEach(function(a){ if(a!==m.actorFp) n++; });
+      var total=Math.max(0,(currentRoom.members||[]).length-1);
+      var rm2=document.createElement("span"); rm2.className="readmark";
+      rm2.textContent = total>0 ? ("已读 "+n+"/"+total) : "";
+      tools.appendChild(rm2);
+    }
     d.appendChild(tools);
   }
   return d;
@@ -1274,8 +1301,8 @@ $("#chat-input").addEventListener("keydown",function(e){
 });
 $("#chat-input").addEventListener("input",function(){
   var now=Date.now();
-  // 「正在输入」只服务 1 对 1（群内太吵，与 GUI 同口径）。
-  if(currentConv && !currentRoom && now-lastTypingSent>2800){
+  // 「正在输入」：1 对 1 与群都发（群的帧带房间，经主机转交；3 秒节流）。
+  if(currentConv && now-lastTypingSent>2800){
     lastTypingSent=now;
     api("/api/chat/typing",{conv:currentConv}).catch(function(){});
   }

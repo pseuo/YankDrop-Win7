@@ -198,6 +198,16 @@ export class Message {
              */
             this["readAt"] = undefined;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * Readers 是群消息的已读明细（读者指纹 → 时刻，不含消息作者自己）。
+             * 存在 room-reads.json（per-actor 维度），由读取层合入；1 对 1 恒为空
+             * （那条走 ReadAt）。前端用它展示「已读 x/y」。
+             * @member
+             * @type {{ [_ in string]?: number } | undefined}
+             */
+            this["readers"] = undefined;
+        }
         if (!("ts" in $$source)) {
             /**
              * TS 是消息时刻（Unix 毫秒）。收到的消息以**本机收到**的时刻为准。
@@ -233,12 +243,16 @@ export class Message {
     static createFrom($$source = {}) {
         const $$createField17_0 = $$createType1;
         const $$createField18_0 = $$createType2;
+        const $$createField20_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("reactions" in $$parsedSource) {
             $$parsedSource["reactions"] = $$createField17_0($$parsedSource["reactions"]);
         }
         if ("mentions" in $$parsedSource) {
             $$parsedSource["mentions"] = $$createField18_0($$parsedSource["mentions"]);
+        }
+        if ("readers" in $$parsedSource) {
+            $$parsedSource["readers"] = $$createField20_0($$parsedSource["readers"]);
         }
         return new Message(/** @type {Partial<Message>} */($$parsedSource));
     }
@@ -303,3 +317,4 @@ export class Reaction {
 const $$createType0 = Reaction.createFrom;
 const $$createType1 = $Create.Array($$createType0);
 const $$createType2 = $Create.Array($Create.Any);
+const $$createType3 = $Create.Map($Create.Any, $Create.Any);

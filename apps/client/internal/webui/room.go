@@ -62,6 +62,10 @@ func (s *Service) Emit(event string, payload any) {
 		s.hub.broadcast("chat-progress", payload)
 	case chatroom.EventChatReact:
 		s.hub.broadcast("chat-react", payload)
+	case chatroom.EventChatTyping:
+		s.hub.broadcast("chat-typing", payload)
+	case chatroom.EventChatRead:
+		s.hub.broadcast("chat-read", payload)
 	default:
 		s.hub.broadcast(event, payload)
 	}
