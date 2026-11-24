@@ -56,7 +56,3 @@ apps/client/**/*.test
 apps/client/.gocache/
 apps/client/release/
 apps/client/.win7build/
-
-# ZCode 内部计划/工作目录（会话产物，不属于代码库）
-.zcode/
-.workbuddy/
