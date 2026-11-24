@@ -137,6 +137,16 @@ func dialChat(ctx context.Context, addr, expectedFingerprint string) (*quic.Conn
 	})
 }
 
+// VerifyAddress performs only the chat QUIC/TLS handshake. The expected
+// fingerprint is checked by the same pinned TLS config used for messages.
+func VerifyAddress(ctx context.Context, addr, expectedFingerprint string) error {
+	conn, err := dialChat(ctx, addr, expectedFingerprint)
+	if err != nil {
+		return err
+	}
+	return conn.CloseWithError(0, "")
+}
+
 // runExchange 完成一次「hello → frame → (payload) → 读响应」的小会话，
 // 返回读到的第一帧。控制帧（invite/gleave/gbye）与 gpull 的发起都用它。
 func runExchange(ctx context.Context, conn *quic.Conn, fromName string, f Frame, payload []byte, readDeadline time.Duration) (Frame, error) {

@@ -1,7 +1,6 @@
 # 人工验收清单（本轮自动化覆盖不到的部分）
 
-有些验收必须由人来点、或必须在真实环境里跑。这一页是这些项的集中清单，
-每项都写清「怎么验、通过标准是什么」。做完请在本文件勾选并注明验收人/日期。
+> 当前客户端只支持 Windows 7 SP1 x64。历史章节里出现的桌面 GUI、Win10/11、macOS 等平台验收项已退役，不属于当前发布验收。
 
 ## 1. 浏览器扩展权限「点允许后能通」
 
@@ -27,19 +26,28 @@
 
 ## 2. Go -race（并发检测）
 
-背景：`-race` 需要 CGO + gcc。Windows 本机若无 gcc 会在编译阶段失败，
-因此这一项交由 **CI 的 Linux runner** 执行（`.github/workflows/client-ci.yml`
-的 `race` job，`CGO_ENABLED=1 go test -race -short ./internal/...`）。
+背景：`-race` 需要 CGO + gcc。CI 的 Linux runner（`race` job）运行 `CGO_ENABLED=1 go test -race -short -count=1 ./internal/... ./cmd/yankdrop`。Linux 在此只作为测试宿主。
+
+**2026-11-22 更新：race 检测已在本机真实跑过一次（WinLibs gcc via
+winget）。两个发现：**
+
+1. `internal/webui` 曾有一个真实死锁（stateLocked 嵌套拿锁，§22.8）
+   ——race 前的常规测试用超时 panic 才暴露，修掉；
+2. `internal/desktop` 的截图测试在 race 下 fatal：`-race` 会一并启用
+   checkptr，上游 `github.com/kbinani/screenshot` 的 Win32
+   EnumDisplayMonitors 回调违反 Go 指针规则——**不是竞态**。该测试已用
+   race 构建标记跳过（`chat_image_test.go` + `race_tag_test.go`），
+   等上游修复后可移除跳过。
 
 步骤：
 
 1. 推送包含 `apps/client/**` 改动的分支，打开 GitHub Actions 的
    「Client CI」工作流。
-2. 确认 `test`、`race`、`cross-build` 三个 job 全部绿色。
-   - `race` job 使用 `go-version-file: apps/client/go.mod`（1.26.0），
-     如果它因 go 版本报错，检查 setup-go 的 `go-version-file` 路径是否正确。
-3. 本机如有 gcc（Linux/macOS），可本地复跑：
-   `cd apps/client && CGO_ENABLED=1 go test -race -short -count=1 ./internal/...`
+2. 确认 `test`、`race`、`win7-build` 三个 job 全部绿色。
+   - CI 的检查 Go 版本来自 `apps/client/go.mod`；实际 Win7 二进制由
+     `build-win7.sh` 内部使用 Go 1.20.14 构建。
+3. 本机如有 gcc，可本地复跑：
+   `cd apps/client && CGO_ENABLED=1 go test -race -short -count=1 ./internal/... ./cmd/yankdrop`
 
 通过标准：CI race job 绿色（重点看竞态告警是否指向 transfer / desktop 包）。
 
@@ -85,9 +93,9 @@
       VITE_API_BASE_URL 指向别的域名，需要把它加进 CSP 的 connect-src）。
 
 
-## 7. 六项功能的人工验收（2026-11-20）
+### 7.1–7.6 已退役桌面 GUI 验收（历史记录）
 
-自动化覆盖不到的部分：真机双端、系统级入口、手机浏览器。
+以下验收条目记录已删除的 Windows 桌面 GUI、安装器和 macOS 集成行为，保留作历史，不属于当前产品验收。
 
 ### 7.1 定时勿扰
 
@@ -147,13 +155,9 @@
    - [ ] 窗口关闭缩托盘、托盘各菜单项可用。
 
 
-## 8. 群聊真机验收（ui 与 GUI 互通，2026-11-21）
+## 8. 群聊真机验收（历史记录）
 
-> 前置：双端都装本节对应的最新构建（GUI ≥ 群聊抽包重构、ui ≥ §18）。
-> 最小配置两台机器（一台真 Win7 跑 `yankdrop ui` + 一台 Win10/11 跑 GUI）；
-> 三台能额外验「扇出到第三方」。角色记法：**H** = 建群的主机，**M** = 被拉入的成员。
-> 自动化已覆盖协议分支（webui 群回路 / chatroom 直连 Hub / chat 群帧回环），
-> 本节只验真机链路：mDNS 发现、防火墙、真实 QUIC 往返、浏览器渲染。
+> 本节最初用于验证 Win7 浏览器界面与已退役的 Windows 桌面 GUI 互通。当前仅保留作历史记录；现行发布不再包含 GUI 对端。
 
 ### 8.1 准备与发现
 
@@ -213,6 +217,53 @@
    - [ ] 登录后 CLI `yankdrop whoami` 立即可用（登录态两端共享）；
    - [ ] 选 2 个文件上传 → 任务进度条走完 → 出现接收码与「打开取件页」；
    - [ ] 取件页（无痕窗口、不登录）凭接收码能下载全部文件；
-   - [ ] 中途断网失败 → 任务标红并显示接收码，CLI `push --resume <码>` 能续传；
+   - [ ] 中途断网失败 → 任务标红并显示接收码，**ui 任务行出现「续传」按钮，
+         点它跳过已传分片接着传**（本轮新增；CLI `push --resume <码>` 同码接力；
+         重启 ui 后任务表清空，重新上传）；
    - [ ] 到期后取件页失效（服务端销毁）；
    - [ ] 登出后 ui 与 CLI 的 push 都恢复未登录态，已传文件不受影响。
+
+### 8.8 本轮新增功能的真机验收（2026-11-22，ui 与 GUI 互通同前）
+
+> 对应 roadmap §22：接收确认制、勿扰三态、聊天增强、转发、历史导出、
+> errCode 双语。自动化已覆盖协议与存储分支（webui features_test.go），
+> 本节只验真机交互与浏览器渲染。
+
+### 8.8.1 接收确认弹层
+
+- [ ] GUI（RequireConfirm 开）向 ui 发文件：ui 页面弹确认层（文件清单、
+      大小、留言、倒计时），不点就 2 分钟自动拒收，GUI 端收到「对方拒收了
+      这次投递」；
+- [ ] 勾掉部分文件接收（pickCapable 生效）：只有勾选的文件落盘；
+- [ ] 勾「记住这台设备」并接收 → 该设备再发：直接落盘不弹层；
+- [ ] 确认中第二笔进来：第二笔被立即拒收并提示「另一个投递请求正在等你确认」；
+- [ ] 设置页关掉「投递前先问我」→ 全部自动接收（旧行为）。
+
+### 8.8.2 勿扰 / 隐身 / 定时勿扰
+
+- [ ] 切「勿扰」：GUI 发投递被自动拒收，ui 无弹窗无提示音无任务行；
+- [ ] 切「隐身」：GUI 的设备列表里 ui 消失（广播停了）；ui 主动发 GUI 正常；
+      手动直连 IP:端口仍可投递（监听没关）；
+- [ ] 切回「在线」：设备列表恢复；
+- [ ] 定时勿扰设当前起的下一分钟到两分钟后：时段内投递被自动拒收，
+      页面出现「定时勿扰中」徽标；出时段自动恢复；
+- [ ] 「勿扰 1 小时」：按钮显示恢复时刻，到点自动回在线；期间手动切回
+      「在线」立即生效。
+
+### 8.8.3 聊天增强
+
+- [ ] 🔍 搜索：关键词命中多会话消息，点结果跳进对应会话；
+- [ ] 📌 置顶：置顶的会话带标签、排最前；取消置顶恢复按时间排序；
+- [ ] 📤 导出：md / html 各下载一份，消息、时间、回应齐全；
+- [ ] 💾 备份：zip 落「下载」目录；📂 恢复后联系人 / 群 / 记录回来
+      （恢复前先删一个联系人制造差异）；
+- [ ] 转发：消息悬浮「转发」→ 勾多个会话 + 设备（文件类）→ 各目标都收到，
+      失败的逐条计数；没拉下来的大文件卡片转发时提示先下载。
+
+## 9. Win7 当前发布验收
+
+1. 在真实 Windows 7 SP1 x64 机器上解压 `YankDrop-Win7-CLI-v<版本>.zip`。
+2. 双击 `yankdrop.exe`，确认启动本机浏览器界面；访问地址只使用 `127.0.0.1`。
+3. 用另一台同网设备进行文件发送/接收，并验证聊天与网盘基本功能；需要两端时，另一端也使用 Win7 包。
+4. 安装右键菜单后，分别验证文件/目录发送和桌面/文件夹背景接收；确认控制台能显示结果，并验证卸载菜单。
+5. 对照包内 `VERSION`、Release tag、`SHA256SUMS.txt` 与 `release-metadata.json`，确认版本和 SHA256 一致；若配置了签名密钥，校验 metadata 中的 Ed25519 签名。

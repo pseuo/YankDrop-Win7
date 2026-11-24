@@ -312,6 +312,9 @@ func (r Room) MemberCount() int { return len(r.Members) }
 type Contact struct {
 	FP   string `json:"fp"`
 	Name string `json:"name"`
+	// ChatAddr 是用户手动配置的聊天 QUIC 地址（host:port）。
+	// 为空时仍可完全依赖 mDNS 发现，兼容旧版联系人文件。
+	ChatAddr string `json:"chatAddr,omitempty"`
 	// AddedAt 是加好友的时刻（Unix 毫秒）。
 	AddedAt int64 `json:"addedAt"`
 	// LastMsgAt 是最近一条消息的时刻，联系人列表按它排序。

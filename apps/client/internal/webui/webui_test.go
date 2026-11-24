@@ -16,10 +16,12 @@ import (
 	"encoding/json"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -245,6 +247,67 @@ func chatHistory(t *testing.T, h http.Handler, conv string) []chat.Message {
 		t.Fatalf("history 响应解析失败：%s", rec.Body.String())
 	}
 	return res.Messages
+}
+
+func TestManualChatContactHTTPValidationAndOfflineSend(t *testing.T) {
+	s, h := newTestService(t)
+	if err := s.startChat(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.stopChat)
+
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(s.chatPort))
+	fp := strings.ToLower(s.fp)
+	if rec := postJSON(t, h, "/api/chat/contact", map[string]any{
+		"action": "add", "fp": fp, "name": "手动好友", "addr": addr,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("正确地址和指纹应可添加：%d %s", rec.Code, rec.Body.String())
+	}
+	c, ok := chat.FindContact(fp)
+	if !ok || c.ChatAddr != addr {
+		t.Fatalf("手动地址没有保存：%+v found=%v", c, ok)
+	}
+	var dto struct {
+		Contacts []ChatContactDTO `json:"contacts"`
+	}
+	if rec := postJSON(t, h, "/api/chat/contacts", nil); json.NewDecoder(rec.Body).Decode(&dto) != nil {
+		t.Fatalf("联系人列表解码失败")
+	}
+	found := false
+	for _, contact := range dto.Contacts {
+		if contact.FP == fp {
+			found = contact.ManualAddr == addr
+		}
+	}
+	if !found {
+		t.Fatalf("联系人 DTO 未带手动地址：%+v", dto.Contacts)
+	}
+
+	wrongFP := strings.Repeat("0", 64)
+	if wrongFP == fp {
+		wrongFP = strings.Repeat("1", 64)
+	}
+	if rec := postJSON(t, h, "/api/chat/contact", map[string]any{
+		"action": "add", "fp": wrongFP, "name": "错误身份", "addr": addr,
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("错误指纹应拒绝：%d %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := chat.FindContact(wrongFP); ok {
+		t.Fatal("错误指纹不能写入联系人")
+	}
+	for _, bad := range []map[string]any{
+		{"action": "add", "fp": fp, "addr": "127.0.0.1"},
+		{"action": "add", "fp": "1234", "addr": addr},
+	} {
+		if rec := postJSON(t, h, "/api/chat/contact", bad); rec.Code != http.StatusBadRequest {
+			t.Errorf("无效手动联系人请求应拒绝：%d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	if out := chatSendText(t, h, fp, "无 mDNS 的手动连接"); out["ok"] != true {
+		t.Fatalf("无发现记录时应使用手动地址发送：%v", out)
+	}
+	s.Stop()
 }
 
 func TestChatLoopbackViaHTTP(t *testing.T) {

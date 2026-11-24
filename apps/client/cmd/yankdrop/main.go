@@ -89,6 +89,12 @@ func main() {
 func run() error {
 	// 子命令：send / recv / list / version
 	if len(os.Args) < 2 {
+		// 双击 Windows 版：独占新控制台时启动浏览器界面；从 shell 无参数运行
+		// 或管道重定向仍显示用法，脚本行为保持不变。
+
+		if launchedByDoubleClick() {
+			return cmdUI(nil)
+		}
 		usage()
 		return nil
 	}
@@ -144,7 +150,8 @@ func usage() {
     yankdrop logout              清除本机保存的令牌
 
   yankdrop version             版本号
-  yankdrop ui                  浏览器图形界面（聊天 / 网盘 / 传输；Win7 版的 GUI）
+	  yankdrop ui                  浏览器图形界面（聊天 / 网盘 / 传输）
+
 
 常见参数：
   send --to <地址>            直接连 ip:端口（绕过 mDNS 自动发现）

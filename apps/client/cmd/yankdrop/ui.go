@@ -3,15 +3,11 @@ package main
 // 「ui」子命令：Win7 版图形界面。
 //
 // 它把聊天、网盘、传输装进一个只绑定 127.0.0.1 的本地页面，浏览器打开
-// 即用。为什么是浏览器而不是原生窗口：GUI 用的 Wails v3 要求 Go 1.26，
-// 而 Go 1.21 起编译出的 exe 在 Win7 上起不来（PE 子系统版本 10.0，
-// 加载器直接拒）——所以 Win7 的「界面」只剩系统里现成的浏览器。
-// 协议与 Win10/11 的 GUI 完全一致：mDNS 互相发现、QUIC 直传、聊天帧
-// 同款（见 internal/webui 包注释）。
+// 即用。Go 1.20 是 Win7 上的构建工具链，界面通过系统浏览器呈现。
+// 协议由共享的 internal 包实现，浏览器页面通过本机 HTTP / SSE 与服务通信。
 //
-// 与 recv 的分工：recv 是给脚本 / 服务器用的无界面接收端；ui 是给
-// 「想在 Win7 上像 GUI 一样用」的人的常驻形态——接收默认开，
-// 广播里带上聊天端口，浏览器页面随时看进度、聊天、开网盘。
+// 与 recv 的分工：recv 是给脚本 / 服务器用的无界面接收端；ui 是 Win7 的
+// 常驻交互形态，接收默认开启，浏览器页面显示进度、聊天并管理网盘。
 
 import (
 	"context"
@@ -33,8 +29,8 @@ func cmdUI(args []string) error {
 	cfg := webui.LoadConfig()
 	addr := fs.String("addr", fmt.Sprintf("127.0.0.1:%d", webui.DefaultUIPort),
 		"本地界面监听地址（只对本机开放）")
-	name := fs.String("name", "", "局域网里显示的设备名（默认沿用 GUI 设置或主机名）")
-	dest := fs.String("dest", "", "文件保存目录（默认沿用 GUI 设置或 Downloads）")
+	name := fs.String("name", "", "局域网里显示的设备名（默认沿用已保存设置或主机名）")
+	dest := fs.String("dest", "", "文件保存目录（默认沿用已保存设置或 Downloads）")
 	port := fs.Int("port", 0, "QUIC 传输监听端口（0 = 自动分配）")
 	noOpen := fs.Bool("no-open", false, "启动后不自动打开浏览器")
 	if err := fs.Parse(args); err != nil {
@@ -72,7 +68,7 @@ func cmdUI(args []string) error {
 	fmt.Printf("  设备名    %s\n", cfg.DeviceName)
 	fmt.Printf("  身份码    %s\n", webui.ShortFingerprint(svc.Fingerprint()))
 	fmt.Printf("  保存到    %s\n", cfg.DestDir)
-	fmt.Printf("  聊天      与局域网里的 GUI 客户端互通（1 对 1）\n")
+	fmt.Printf("  聊天      与局域网里的其他 Win7 客户端互通\n")
 	fmt.Printf("  网盘      在页面「网盘」页开启后出二维码\n")
 	fmt.Println()
 	fmt.Println("  浏览器页面保持开着即可；按 Ctrl+C 退出。")

@@ -1,28 +1,16 @@
 // Package webui 是 Win7 版客户端的「图形界面」：一个只绑定 127.0.0.1 的
 // 本地 HTTP 服务 + 内嵌单页应用，把聊天、网盘、传输三件事装进浏览器。
 //
-// 为什么是浏览器而不是原生窗口：GUI 用的 Wails v3 要求 Go 1.26，而 Go 1.21
-// 起编译出的 exe 的 PE 子系统版本是 10.0，Win7 的加载器直接拒绝启动（见
-// build-win7.sh 顶部说明）。Go 1.20 是 Win7 上唯一可用的工具链，所以
-// Win7 的「界面」只剩两条路：控制台，或系统里现成的浏览器（Chrome 109 /
-// Firefox 115 ESR 是 Win7 上的最后版本，渲染这套页面绰绰有余）。
-//
-// 职责边界（与 internal/desktop 同构，但没有 Wails）：
+// 为什么使用浏览器界面：Win7 使用 Go 1.20 构建的 CLI，浏览器负责显示内嵌页面。
+
+// 职责边界：
 //   - internal/chat、internal/transfer、internal/drive 照常「上线」；
 //   - 这里负责生命周期、mDNS 广播带出聊天端口、把状态与事件推给页面
-//     （SSE）、把页面的动作翻译成协议调用。协议语义与 GUI 完全一致，
-//     Win7 版与 Win10/11 的 GUI 客户端可以互相发现、互传、互聊。
+//     （SSE）、把页面的动作翻译成协议调用。
 //
-// 安全边界：
-//   - 界面只绑 127.0.0.1——局域网里的其他设备访问不到这套管理页面；
-//   - 所有 POST 要求自定义头 X-Yankdrop-UI：跨站请求带不了自定义头，
-//     浏览器的预检会被拦下，恶意网页无法借用户的浏览器操控本机；
-//   - 网盘（对局域网开放的那个页面）走 internal/drive 自己的
-//     netguard + 令牌 + 口令闸，与本包无关。
-//
-// Go 1.20 兼容性红线：本包（含内嵌页面）不许 import log/slog、slices、
-// maps、cmp——那是 Win7 构建线（build-win7.sh）预检会拦下的东西，
-// 依赖闭包里只有 chat/transfer/drive 这些 Go 1.20 时代的包。
+// 管理页只绑定 127.0.0.1，局域网开放的网盘页另由来源检查、令牌和口令保护。
+// Go 1.20 兼容性红线：本包不许 import log/slog、slices、maps、cmp；构建脚本会
+// 预检这些依赖闭包，避免 Go 1.20 编译失败。
 package webui
 
 import (
@@ -59,23 +47,42 @@ const DefaultUIPort = 8588
 // uiHeader 是全部 POST 端点的门槛（见包注释「安全边界」）。
 const uiHeader = "X-Yankdrop-UI"
 
+// QuietHoursCfg 是定时勿扰时段（与 GUI 的 QuietHoursDTO 同形）：
+// HH:MM 24 小时制；End 早于 Start 视为跨零点；Start == End 全天生效。
+type QuietHoursCfg struct {
+	Enabled bool   `json:"enabled"`
+	Start   string `json:"start,omitempty"`
+	End     string `json:"end,omitempty"`
+}
+
 // Config 是 ui 模式的全部可持久化配置。
-// 落盘在 config.Dir()/ui-settings.json；首次启动时以 GUI 的 settings.json
-// （deviceName / destDir / driveDir 等键）为默认值——同一台机器换着用
-// 两个版本时，设备名与目录保持一致，而不是各说各话。
+// 落盘在 config.Dir()/ui-settings.json；首次启动时沿用设备名与目录等既有设置。
 type Config struct {
 	DeviceName      string
 	DestDir         string
 	DriveDir        string
 	DriveUploadPass string
-	// Language 是页面界面语言（"zh" / "en"）；空串按 zh 处理。
-	// 落 ui-settings.json；首次启动取 GUI settings.json 的 language 当默认，
-	// 之后 ui 自己的值说了算。
+		// Language 是页面界面语言（"zh" / "en"）；空串按 zh 处理。
+		// 落 ui-settings.json；空值按中文显示。
+
 	Language string
 	// ListenPort 是 QUIC 传输监听端口（0 = 系统分配），与 GUI 同义。
 	ListenPort int
 	// UIPort 是本地界面端口（0 = 默认 8588）。
 	UIPort int
+	// RequireConfirm 投递确认制（与 GUI 同名设置同语义）：true 时每笔
+	// 投递先推给页面等人决策（2 分钟超时自动拒收）。「记住的设备」
+	// （Trusted 指纹表）免询问。默认开——ui 页面此前「收到即落盘」，
+	// 与 GUI 的确认制是同一处安全语义差距，本轮对齐。
+	RequireConfirm bool
+	// ReceiveMode 接收状态：online（默认）/ dnd（自动拒收）/ invisible
+	// （停止 mDNS 广播）。见 receive.go。
+	ReceiveMode string
+	// QuietHours 定时勿扰时段（只在 online 时生效），见 receive.go。
+	QuietHours QuietHoursCfg
+	// Trusted 是「记住的设备」指纹表（投递免确认）。ui 自己维护，
+	// 与 GUI 的信任表互不读取——两边各自记忆各自的邻居。
+	Trusted []string
 }
 
 // uiSettingsFileName 是本包自己的配置文件。
@@ -92,6 +99,9 @@ const guiSettingsFileName = "settings.json"
 // 「在页面上清空口令」必须能落得住，不能每次启动被 GUI 的旧值复活。
 func LoadConfig() Config {
 	cfg := Config{}
+	// 确认制的默认口径与 GUI 一致（开）——安全语义的默认值永远从紧，
+	// 想关掉是显式动作。
+	cfg.RequireConfirm = true
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		cfg.DestDir = filepath.Join(home, "Downloads")
 	}
@@ -105,15 +115,18 @@ func LoadConfig() Config {
 	if err != nil {
 		return cfg
 	}
-	// GUI 的设置只取默认值（五个键），绝不写回——那是桌面版的地盘。
+	// GUI 的设置只取默认值（八个键），绝不写回——那是桌面版的地盘。
 	if b, err := os.ReadFile(filepath.Join(base, guiSettingsFileName)); err == nil {
 		var gui struct {
-			DeviceName      string `json:"deviceName"`
-			DestDir         string `json:"destDir"`
-			DriveDir        string `json:"driveDir"`
-			DriveUploadPass string `json:"driveUploadPass"`
-			ListenPort      int    `json:"listenPort"`
-			Language        string `json:"language"`
+			DeviceName      string         `json:"deviceName"`
+			DestDir         string         `json:"destDir"`
+			DriveDir        string         `json:"driveDir"`
+			DriveUploadPass string         `json:"driveUploadPass"`
+			ListenPort      int            `json:"listenPort"`
+			Language        string         `json:"language"`
+			RequireConfirm  *bool          `json:"requireConfirm"`
+			ReceiveMode     string         `json:"receiveMode"`
+			QuietHours      *QuietHoursCfg `json:"quietHours"`
 		}
 		if json.Unmarshal(b, &gui) == nil {
 			if strings.TrimSpace(gui.DeviceName) != "" {
@@ -134,18 +147,31 @@ func LoadConfig() Config {
 			if strings.TrimSpace(gui.Language) != "" {
 				cfg.Language = strings.TrimSpace(gui.Language)
 			}
+			if gui.RequireConfirm != nil {
+				cfg.RequireConfirm = *gui.RequireConfirm
+			}
+			if strings.TrimSpace(gui.ReceiveMode) != "" {
+				cfg.ReceiveMode = normalizeReceiveMode(gui.ReceiveMode)
+			}
+			if gui.QuietHours != nil {
+				cfg.QuietHours = *gui.QuietHours
+			}
 		}
 	}
 	// 自己的配置覆盖在上面。指针字段 = 「键存在」，空串也是有效值。
 	if b, err := os.ReadFile(filepath.Join(base, uiSettingsFileName)); err == nil {
 		var disk struct {
-			DeviceName      string  `json:"deviceName"`
-			DestDir         string  `json:"destDir"`
-			DriveDir        string  `json:"driveDir"`
-			DriveUploadPass *string `json:"driveUploadPass"`
-			ListenPort      *int    `json:"listenPort"`
-			UIPort          *int    `json:"uiPort"`
-			Language        string  `json:"language"`
+			DeviceName      string         `json:"deviceName"`
+			DestDir         string         `json:"destDir"`
+			DriveDir        string         `json:"driveDir"`
+			DriveUploadPass *string        `json:"driveUploadPass"`
+			ListenPort      *int           `json:"listenPort"`
+			UIPort          *int           `json:"uiPort"`
+			Language        string         `json:"language"`
+			RequireConfirm  *bool          `json:"requireConfirm"`
+			ReceiveMode     string         `json:"receiveMode"`
+			QuietHours      *QuietHoursCfg `json:"quietHours"`
+			Trusted         []string       `json:"trusted"`
 		}
 		if json.Unmarshal(b, &disk) == nil {
 			if strings.TrimSpace(disk.DeviceName) != "" {
@@ -169,8 +195,21 @@ func LoadConfig() Config {
 			if strings.TrimSpace(disk.Language) != "" {
 				cfg.Language = strings.TrimSpace(disk.Language)
 			}
+			if disk.RequireConfirm != nil {
+				cfg.RequireConfirm = *disk.RequireConfirm
+			}
+			if strings.TrimSpace(disk.ReceiveMode) != "" {
+				cfg.ReceiveMode = normalizeReceiveMode(disk.ReceiveMode)
+			}
+			if disk.QuietHours != nil {
+				cfg.QuietHours = *disk.QuietHours
+			}
+			if disk.Trusted != nil {
+				cfg.Trusted = disk.Trusted
+			}
 		}
 	}
+	cfg.ReceiveMode = normalizeReceiveMode(cfg.ReceiveMode)
 	return cfg
 }
 
@@ -281,6 +320,14 @@ type StateDTO struct {
 	ChatReady        bool          `json:"chatReady"`
 	UploadPassSet    bool          `json:"uploadPassSet"`
 	Drive            DriveStateDTO `json:"drive"`
+	// 接收状态与确认制（receive.go）：页面画三态开关、勿扰时段
+	// 输入框与状态徽标全靠这几个字段。
+	ReceiveMode    string        `json:"receiveMode"`
+	QuietActive    bool          `json:"quietActive"`
+	QuietHours     QuietHoursCfg `json:"quietHours"`
+	RequireConfirm bool          `json:"requireConfirm"`
+	// DndUntil 是勿扰小睡的恢复时刻（Unix 秒；0 = 没有小睡在生效）。
+	DndUntil int64 `json:"dndUntil,omitempty"`
 }
 
 // ChatContactDTO 是联系人列表的一行（与 GUI 的同名字段同口径）。
@@ -292,6 +339,7 @@ type ChatContactDTO struct {
 	Online     bool   `json:"online"`
 	Addr       string `json:"addr,omitempty"`
 	ChatPort   int    `json:"chatPort,omitempty"`
+	ManualAddr string `json:"manualAddr,omitempty"`
 	Compatible bool   `json:"compatible"`
 	Pinned     bool   `json:"pinned"`
 	// Unread 是这个会话的未读条数（ui 页面角标用）。
@@ -338,7 +386,7 @@ type task struct {
 
 /* ── Service ── */
 
-// Service 聚合 ui 模式的全部状态。锁规则与 internal/desktop 相同：
+// Service 聚合 ui 模式的全部状态。锁规则与其他内部服务一致：
 // s.mu 保护字段与 map；broadcast 只拿 hub 自己的锁，绝不在持 s.mu 时
 // 做慢 IO（落盘/网络），避免一次广播把整台服务的锁拖住。
 type Service struct {
@@ -391,6 +439,17 @@ type Service struct {
 	unread map[string]int
 	// lastTyping 是「正在输入」的节流表（convKey → 上次发送时刻）。
 	lastTyping map[string]time.Time
+
+	// 等待人工决策的投递（接收确认制，receive.go）：单槽，
+	// 第二笔投递在确认中到来时立即被拒。
+	pending *incomingAsk
+
+	// 勿扰小睡（receive.go）：内存态，不落盘——重启后勿扰本来就
+	// 回到配置里的 ReceiveMode。
+	dndTimer       *time.Timer
+	dndGen         uint64
+	dndRestoreFrom string
+	dndRestoreAt   time.Time
 
 	// 生命周期。
 	ctx    context.Context
@@ -476,6 +535,8 @@ func (s *Service) Start(uiAddr string) (string, error) {
 	if err := s.StartReceive(); err != nil {
 		logf("接收端启动失败：%v", err)
 	}
+	// 定时勿扰的翻牌循环（进 / 出时段推 state + toast）。
+	go crash.Guard("webui-quiet-hours", func() { s.startQuietHoursLoop(ctx) })
 	s.emitState()
 
 	url := fmt.Sprintf("http://127.0.0.1:%d", portFromAddr(ln.Addr().String()))
@@ -649,11 +710,11 @@ func (s *Service) stateLocked() StateDTO {
 		ListenPort:       s.cfg.ListenPort,
 		UIPort:           s.cfg.UIPort,
 		// 空串按 zh 下发（页面端 t() 也兜底，但 state 里给规范值省得各处判断）。
-		Language:         normalizeUILanguage(s.cfg.Language),
-		Receiving:        s.receiving,
-		ReceivePort:      s.recvPort,
-		ChatReady:        s.chatSrv != nil && s.chatPort > 0,
-		UploadPassSet:    s.cfg.DriveUploadPass != "",
+		Language:      normalizeUILanguage(s.cfg.Language),
+		Receiving:     s.receiving,
+		ReceivePort:   s.recvPort,
+		ChatReady:     s.chatSrv != nil && s.chatPort > 0,
+		UploadPassSet: s.cfg.DriveUploadPass != "",
 	}
 	if s.drive != nil {
 		st.Drive = DriveStateDTO{
@@ -663,6 +724,15 @@ func (s *Service) stateLocked() StateDTO {
 		}
 	} else {
 		st.Drive = DriveStateDTO{Root: s.cfg.DriveDir, UploadEnabled: s.cfg.DriveUploadPass != ""}
+	}
+	// 接收状态与确认制：receiveMode 落盘值规范成三态之一；
+	// quietActive 现算（节拍循环只推变化，快照永远给当下真值）。
+	st.ReceiveMode = normalizeReceiveMode(s.cfg.ReceiveMode)
+	st.QuietActive = quietActive(s.cfg.QuietHours, time.Now())
+	st.QuietHours = s.cfg.QuietHours
+	st.RequireConfirm = s.cfg.RequireConfirm
+	if ok, at := s.dndSnoozeStateLocked(); ok {
+		st.DndUntil = at.Unix()
 	}
 	return st
 }
@@ -702,6 +772,13 @@ func (s *Service) routes(mux *http.ServeMux) {
 
 	mux.Handle("/api/settings", s.guard(http.HandlerFunc(s.handleSettings)))
 	mux.Handle("/api/receive", s.guard(http.HandlerFunc(s.handleReceiveToggle)))
+	// 接收确认制与三态接收（receive.go）。
+	mux.Handle("/api/incoming/respond", s.guard(http.HandlerFunc(s.handleIncomingRespond)))
+	mux.Handle("/api/receive/mode", s.guard(http.HandlerFunc(s.handleReceiveMode)))
+	mux.Handle("/api/receive/snooze", s.guard(http.HandlerFunc(s.handleReceiveSnooze)))
+	// 转寄 / 转发（forward.go）：记录转发给第三台设备、聊天消息转发。
+	mux.Handle("/api/forward", s.guard(http.HandlerFunc(s.handleForward)))
+	mux.Handle("/api/chat/forward", s.guard(http.HandlerFunc(s.handleChatForward)))
 	mux.Handle("/api/send", s.guard(http.HandlerFunc(s.handleSend)))
 	mux.Handle("/api/send-text", s.guard(http.HandlerFunc(s.handleSendText)))
 	mux.Handle("/api/cancel", s.guard(http.HandlerFunc(s.handleCancel)))
@@ -716,6 +793,14 @@ func (s *Service) routes(mux *http.ServeMux) {
 	mux.Handle("/api/chat/read", s.guard(http.HandlerFunc(s.handleChatRead)))
 	mux.Handle("/api/chat/typing", s.guard(http.HandlerFunc(s.handleChatTyping)))
 	mux.Handle("/api/chat/pull", s.guard(http.HandlerFunc(s.handleChatPull)))
+	// 聊天增强（chatdata.go）：跨会话搜索 / 置顶 / 备份恢复；
+	// 导出与备份是 GET 下载（只读、无副作用，不进 guard），
+	// 恢复是 POST multipart（过 guard）。
+	mux.Handle("/api/chat/search", s.guard(http.HandlerFunc(s.handleChatSearch)))
+	mux.Handle("/api/chat/pin", s.guard(http.HandlerFunc(s.handleChatPin)))
+	mux.Handle("/api/chat/restore", s.guard(http.HandlerFunc(s.handleChatRestore)))
+	mux.HandleFunc("/api/chat/export", s.handleChatExport)
+	mux.HandleFunc("/api/chat/backup", s.handleChatBackup)
 	// 群聊：列表 / 生命周期（建/邀/退/踢/转/公告）/ 历史 / 发送 / 补拉。
 	mux.Handle("/api/chat/rooms", s.guard(http.HandlerFunc(s.handleChatRooms)))
 	mux.Handle("/api/chat/room", s.guard(http.HandlerFunc(s.handleChatRoom)))
@@ -732,6 +817,10 @@ func (s *Service) routes(mux *http.ServeMux) {
 	mux.Handle("/api/relay/logout", s.guard(http.HandlerFunc(s.handleRelayLogout)))
 	mux.Handle("/api/relay/send", s.guard(http.HandlerFunc(s.handleRelaySend)))
 	mux.Handle("/api/relay/tasks", s.guard(http.HandlerFunc(s.relaySnapshot)))
+	mux.Handle("/api/relay/resume", s.guard(http.HandlerFunc(s.handleRelayResume)))
+	// 历史记录：清空是 POST（过 guard），CSV 导出是 GET 下载（只读）。
+	mux.Handle("/api/history/clear", s.guard(http.HandlerFunc(s.handleHistoryClear)))
+	mux.HandleFunc("/api/history/export.csv", s.handleHistoryExport)
 	mux.Handle("/api/drive/on", s.guard(http.HandlerFunc(s.handleDriveOn)))
 	mux.Handle("/api/drive/off", s.guard(http.HandlerFunc(s.handleDriveOff)))
 	mux.Handle("/api/drive/rotate", s.guard(http.HandlerFunc(s.handleDriveRotate)))
@@ -872,27 +961,29 @@ func okJSON(w http.ResponseWriter, v any) {
 // 「界面写着新值、行为还停在旧值」比报一次错糟得多。
 func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		DeviceName      *string `json:"deviceName"`
-		DestDir         *string `json:"destDir"`
-		DriveDir        *string `json:"driveDir"`
-		DriveUploadPass *string `json:"driveUploadPass"`
-		ListenPort      *int    `json:"listenPort"`
-		Language        *string `json:"language"`
+		DeviceName      *string        `json:"deviceName"`
+		DestDir         *string        `json:"destDir"`
+		DriveDir        *string        `json:"driveDir"`
+		DriveUploadPass *string        `json:"driveUploadPass"`
+		ListenPort      *int           `json:"listenPort"`
+		Language        *string        `json:"language"`
+		RequireConfirm  *bool          `json:"requireConfirm"`
+		QuietHours      *QuietHoursCfg `json:"quietHours"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
-		fail(w, http.StatusBadRequest, "请求格式无效")
+		failCode(w, http.StatusBadRequest, errcodeBadReq, "请求格式无效")
 		return
 	}
 
 	restartDrive := false
-	bad := ""
+	bad, badCode := "", errcodeBadReq
 	func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if in.DeviceName != nil {
 			v := strings.TrimSpace(*in.DeviceName)
 			if v == "" {
-				bad = "设备名不能为空"
+				bad, badCode = "设备名不能为空", errcodeNameEmpty
 				return
 			}
 			s.cfg.DeviceName = v
@@ -900,7 +991,7 @@ func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 		if in.DestDir != nil {
 			v := strings.TrimSpace(*in.DestDir)
 			if info, err := os.Stat(v); err != nil || !info.IsDir() {
-				bad = "接收目录不存在或不是目录"
+				bad, badCode = "接收目录不存在或不是目录", errcodePathInvalid
 				return
 			}
 			s.cfg.DestDir = v
@@ -908,7 +999,7 @@ func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 		if in.DriveDir != nil {
 			v := strings.TrimSpace(*in.DriveDir)
 			if info, err := os.Stat(v); err != nil || !info.IsDir() {
-				bad = "网盘目录不存在或不是目录"
+				bad, badCode = "网盘目录不存在或不是目录", errcodePathInvalid
 				return
 			}
 			s.cfg.DriveDir = v
@@ -921,7 +1012,7 @@ func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.ListenPort != nil {
 			if *in.ListenPort < 0 || *in.ListenPort > 65535 {
-				bad = "端口超出范围"
+				bad, badCode = "端口超出范围", errcodePortInvalid
 				return
 			}
 			s.cfg.ListenPort = *in.ListenPort
@@ -931,9 +1022,33 @@ func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 			// 改语言不动接收端，SSE 的 state 快照会把新语言带下去。
 			s.cfg.Language = normalizeUILanguage(*in.Language)
 		}
+		if in.RequireConfirm != nil {
+			s.cfg.RequireConfirm = *in.RequireConfirm
+		}
+		if in.QuietHours != nil {
+			qh := *in.QuietHours
+			// 时段校验从严：开了就必须是合法 HH:MM 对（GUI 同口径——
+			// 解析失败的时段会被 quietActive 判成「不在时段内」，那等于
+			// 开了个开关却永远不生效，不如当场拒绝）。
+			if qh.Enabled {
+				if qh.Start == "" || qh.End == "" {
+					bad, badCode = "定时勿扰时段不完整", errcodeModeInvalid
+					return
+				}
+				if _, ok1 := parseClock(qh.Start); !ok1 {
+					bad, badCode = "开始时间格式应为 HH:MM", errcodeModeInvalid
+					return
+				}
+				if _, ok2 := parseClock(qh.End); !ok2 {
+					bad, badCode = "结束时间格式应为 HH:MM", errcodeModeInvalid
+					return
+				}
+			}
+			s.cfg.QuietHours = qh
+		}
 	}()
 	if bad != "" {
-		fail(w, http.StatusBadRequest, bad)
+		failCode(w, http.StatusBadRequest, badCode, bad)
 		return
 	}
 
@@ -972,7 +1087,8 @@ func normalizeUILanguage(v string) string {
 }
 
 // Receiving 报告接收端当前是否开着（cmd 层与页面都可用）。
-func (s *Service) Receiving() bool {	s.mu.Lock()
+func (s *Service) Receiving() bool {
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.receiving
 }

@@ -2,24 +2,13 @@
   "name": "yankdrop",
   "private": true,
   "version": "0.6.2",
-  "description": "拽一下 | YankDrop — Windows 客户端（Win10/11 GUI + Win7 浏览器界面 + CLI）",
+  "description": "拽一下 | YankDrop — Windows 7 SP1 x64 客户端（CLI + 浏览器界面）",
   "scripts": {
-    "client:build": "cd apps/client && go build -o yankdrop ./cmd/yankdrop",
-    "client:build:all": "cd apps/client && bash build.sh --all",
+    "client:build": "cd apps/client && bash build-win7.sh",
+    "client:build:win7": "cd apps/client && bash build-win7.sh",
     "client:test": "cd apps/client && go vet ./... && go test ./...",
     "client:test:short": "cd apps/client && go vet ./... && go test -short ./...",
-    "client:ui:dev": "cd apps/client/frontend && vite",
-    "client:ui:build": "cd apps/client/frontend && vite build && node -e \"require('fs').cpSync('dist','../cmd/yankdrop-gui/dist',{recursive:true})\"",
-    "client:ui:test": "cd apps/client/frontend && npm test",
-    "client:ui:lint": "cd apps/client/frontend && npm run lint",
-    "client:gui:bindings": "cd apps/client/cmd/yankdrop-gui && wails3 generate bindings -d ../../frontend/src/bindings",
-    "client:gui:build": "npm run client:ui:build && cd apps/client && go build -trimpath -ldflags \"-s -w\" -o yankdrop-gui.exe ./cmd/yankdrop-gui",
-    "client:gui:dev": "cd apps/client/frontend && vite",
-    "client:package": "powershell -ExecutionPolicy Bypass -File apps/client/build-package.ps1",
-    "client:package:win7": "cd apps/client && bash build-win7.sh --package",
-    "test:client-i18n": "node scripts/client-i18n-check.mjs",
-    "test:client-ui": "node scripts/client-ui-smoke.mjs",
-    "test:client-chat-ui": "node scripts/client-chat-ui-test.mjs"
+    "client:package:win7": "cd apps/client && bash build-win7.sh --package"
   },
   "devDependencies": {
     "playwright": "^1.65.0"

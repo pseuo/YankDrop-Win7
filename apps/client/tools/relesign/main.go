@@ -1,9 +1,7 @@
 // relesign —— YankDrop 发布签名小工具（ed25519）。
 //
-// 发布链路的信任锚落在「公钥」上：发布方用私钥对安装包 sha256 签名，
-// 客户端用内置/注入的公钥验签（见 internal/desktop/release_sign.go 与
-// internal/releasesign）。本工具是私钥侧的唯一入口，与客户端共用
-// internal/releasesign 的 domain/payload 实现，签出的签名必然可验。
+// 发布方用私钥对 Win7 ZIP 的 sha256 签名，服务端可通过发布 metadata 分发签名；
+// 客户端与服务端共用 internal/releasesign 的 domain/payload 实现。
 //
 // 用法（私钥 hex 仅经 secrets / 本机环境传递，绝不落库）：
 //

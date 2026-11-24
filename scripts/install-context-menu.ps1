@@ -4,25 +4,19 @@
 
 .DESCRIPTION
     四条入口，全部写在 HKCU（不需要管理员）：
-      *  文件           →  yankdrop-gui.exe --send "<选中的文件…>"
+      *  文件           →  yankdrop.exe send "<选中的文件…>"
       Directory        →  同上（发整个文件夹）
-      Directory\Background（Shift）→ 打开 YankDrop 接收文件
+      Directory\Background（Shift）→ yankdrop.exe recv --dest Downloads
       DesktopBackground（Shift）  → 同上
 
-    菜单调的是本地 exe，不是打开网页 —— 浏览器不允许网页拿到本地文件路径，
-    「右键 → 打开网页」做不到「文件已经在里面」，那种入口比没有入口更坏
-    （用户以为传了，其实没传）。
-
-    为什么默认调 GUI 而不是 CLI：GUI 走单实例锁，文件会推进「待传清单」，
-    窗口自动到前台；CLI 是另一条独立通道，会额外弹一个控制台窗口。
-    想挂 CLI（例如没有 WebView2 的机器）用 -Mode cli。
+    Win7 版本是 CLI + 浏览器界面，不包含 Wails 原生 GUI。
 
 .PARAMETER ExePath
-    yankdrop-gui.exe / yankdrop.exe 的完整路径。省略时依次找：
+    yankdrop.exe 的完整路径。省略时依次找：
     脚本旁边的 apps\client\dist、当前目录、PATH。
 
 .PARAMETER Mode
-    gui（默认）或 cli。
+    cli（唯一支持模式）。
 
 .PARAMETER Lang
     菜单文字语言：auto（默认，读客户端已保存的语言）、zh、en。
@@ -32,15 +26,13 @@
     移除全部菜单项。
 
 .PARAMETER SendTo
-    额外在「发送到」菜单（shell:sendto）装一个快捷方式。Windows 会把
-    右键选中的路径追加到快捷方式参数之后，形成 `--send "路径…"`,
-    与 GUI 的多路径解析直接兼容；卸载时一并移除。
+    额外在「发送到」菜单中创建指向 CLI 的快捷方式（单个文件）。
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\install-context-menu.ps1
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File scripts\install-context-menu.ps1 -ExePath "C:\Tools\yankdrop-gui.exe" -Lang en
+    powershell -ExecutionPolicy Bypass -File scripts\install-context-menu.ps1 -ExePath "C:\Tools\yankdrop.exe" -Lang en
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\install-context-menu.ps1 -Uninstall
@@ -48,10 +40,9 @@
 [CmdletBinding()]
 param(
     [string]$ExePath,
-    [ValidateSet('gui', 'cli')][string]$Mode = 'gui',
+    [ValidateSet('cli')][string]$Mode = 'cli',
     [ValidateSet('auto', 'zh', 'en')][string]$Lang = 'auto',
-    [switch]$Uninstall,
-    [switch]$SendTo
+    [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -150,7 +141,7 @@ if (-not $ExePath) {
     # $PSScriptRoot 在 PS 2.0 只对模块生效，普通脚本里是空值（PS 3.0 起才有）；
     # MyInvocation 两条版本都拿得到脚本所在目录。
     $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-    $names = if ($Mode -eq 'gui') { @('yankdrop-gui.exe', 'yankdrop.exe') } else { @('yankdrop.exe', 'yankdrop-gui.exe') }
+    $names = @('yankdrop.exe')
     $candidates = @()
     foreach ($n in $names) {
         $candidates += (Join-Path $scriptDir "..\apps\client\dist\$n")
@@ -176,11 +167,10 @@ if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath)) {
     Write-Host ''
     Write-Host '先构建，再把路径显式传进来：' -ForegroundColor Cyan
     Write-Host '  cd apps\client' -ForegroundColor Gray
-    Write-Host '  npm --prefix frontend run build' -ForegroundColor Gray
-    Write-Host '  go build -o dist\yankdrop-gui.exe .\cmd\yankdrop-gui' -ForegroundColor Gray
-    Write-Host '  powershell -File scripts\install-context-menu.ps1 -ExePath "apps\client\dist\yankdrop-gui.exe"' -ForegroundColor Gray
+    Write-Host '  bash apps\client\build-win7.sh --package' -ForegroundColor Gray
+    Write-Host '  powershell -File scripts\install-context-menu.ps1 -ExePath "apps\client\release\YankDrop-Win7-CLI-v<版本>\yankdrop.exe"' -ForegroundColor Gray
     Write-Host ''
-    Write-Host '（没有 WebView2、只用 CLI 的机器可以加 -Mode cli）' -ForegroundColor DarkGray
+    Write-Host ''
     exit 1
 }
 
@@ -206,9 +196,7 @@ foreach ($t in $Targets) {
     $key.SetValue('', $label, [Microsoft.Win32.RegistryValueKind]::String)
     $key.SetValue('Icon', "$ExePath,0", [Microsoft.Win32.RegistryValueKind]::String)
 
-    # 多选：Player 允许一次选很多文件（上限约 100 个）。
-    # 设了它之后 %1 会被展开成「所有选中项的完整路径列表」，每个都自带引号，
-    # 于是 --send 后面直接就是一串路径，GUI 那边按参数顺序全部入队。
+        # CLI 启动接收后保持控制台窗口，供用户观察接收状态。
     if ($t.Scope -eq 'file' -or $t.Scope -eq 'dir') {
         $key.SetValue('MultiSelectModel', 'Player', [Microsoft.Win32.RegistryValueKind]::String)
     }
@@ -219,22 +207,10 @@ foreach ($t in $Targets) {
         $key.SetValue('Extended', '', [Microsoft.Win32.RegistryValueKind]::String)
     }
 
-    if ($Mode -eq 'gui') {
-        # GUI 自己不弹控制台，也不需要 pause：窗口就是反馈。
-        $commandLine = if ($t.Scope -eq 'file' -or $t.Scope -eq 'dir') {
-            "`"$ExePath`" --send `"%1`""
-        } else {
-            # 不带参数启动 = 打开窗口并自动开始接收（默认行为）。
-            "`"$ExePath`""
-        }
+    $commandLine = if ($t.Scope -eq 'file' -or $t.Scope -eq 'dir') {
+        "cmd.exe /c `"`"$ExePath`" send `"%1`" & echo. & pause`""
     } else {
-        # CLI 把进度写在控制台上：用 cmd /c ... & pause 让窗口留住，
-        # 否则传输一结束窗口就消失，用户看不到结果。
-        $commandLine = if ($t.Scope -eq 'file' -or $t.Scope -eq 'dir') {
-            "cmd.exe /c `"`"$ExePath`" send `"%1`" & echo. & pause`""
-        } else {
-            "cmd.exe /c `"`"$ExePath`" recv --dest `"%USERPROFILE%\Downloads`"`""
-        }
+        "cmd.exe /c `"`"$ExePath`" recv --dest `"%USERPROFILE%\Downloads`" & echo. & pause`""
     }
 
     $cmdKey = $key.CreateSubKey('command')
@@ -267,32 +243,8 @@ try {
 
 Write-Host ''
 Write-Host '装好了。现在右键一个文件试试。' -ForegroundColor Green
-Write-Host '  · Windows 11 的右键菜单默认折叠：点「显示更多选项」，或直接按 Shift+F10。' -ForegroundColor DarkGray
+Write-Host '  · Windows 7 SP1 x64：使用 Go 1.20 构建版；界面在系统浏览器中打开。' -ForegroundColor DarkGray
 Write-Host '  · 已打开的文件夹窗口如果还没出现，关掉重开一个。' -ForegroundColor DarkGray
 Write-Host '  · 卸载：powershell -File scripts\install-context-menu.ps1 -Uninstall' -ForegroundColor DarkGray
 
-# ── 「发送到」入口（可选）─────────────────────────────────────────────
-# SendTo 文件夹里的 .lnk 会出现在「右键 → 发送到」。Windows 把右键选中的
-# 路径追加在快捷方式参数之后（MultiSelectModel 同款语义），于是落到
-# GUI 的是 `--send "路径1" "路径2" …`，与 parseLaunchIntent 直接兼容。
-# 之所以不写注册表：SendTo 是「每个用户自己的菜单文件夹」，一个 lnk
-# 就够了，比注册表少一整棵要打扫的树。
-if ($SendTo -and $Mode -eq 'gui') {
-    try {
-        $sendToDir = [Environment]::GetFolderPath('SendTo')
-        $lnkPath = Join-Path $sendToDir '拽一下 YankDrop.lnk'
-        $shell = New-Object -ComObject WScript.Shell
-        $lnk = $shell.CreateShortcut($lnkPath)
-        $lnk.TargetPath = $ExePath
-        $lnk.Arguments = '--send'
-        $lnk.WorkingDirectory = Split-Path -Parent $ExePath
-        $lnk.IconLocation = "$ExePath,0"
-        $lnk.Description = '用拽一下发送（局域网直连，不经过服务器）'
-        $lnk.Save()
-        Write-Host ''
-        Write-Host "  ✓ 「发送到」已装好：$lnkPath" -ForegroundColor Green
-    } catch {
-        Write-Host ''
-        Write-Host "  ✗ 「发送到」安装失败：$($_.Exception.Message)" -ForegroundColor Red
-    }
-}
+# SendTo 安装暂不提供：CLI 没有 GUI 的多路径入队协议。

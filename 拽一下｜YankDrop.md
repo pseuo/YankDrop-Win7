@@ -2,8 +2,7 @@
 
 > 猛拽过来，最野的一个 最脆的一声。啪一下｜Pah
 
-> **本仓库副本口径（2026-11-21）**：这份工作副本只收敛为 Windows 客户端三线
-> （Win10/11 GUI + Win7 浏览器界面 + CLI，全部在 `apps/client`）。服务端
+> **本仓库副本口径（2026-11-23）**：客户端当前只支持 Windows 7 SP1 x64（CLI + 浏览器界面）。服务端
 > （`apps/api` / `apps/web` / `apps/admin` 与 Caddy/Docker 部署）的代码已从
 > 本副本移除，下文的服务端章节**保留为完整产品的设计档案**——它们描述的是
 > 完整仓库的能力，不是本副本的可运行部分。客户端相关的权威章节：
@@ -1235,7 +1234,9 @@ SMOKE_BASE=http://127.0.0.1:8799 WEB_BASE=http://127.0.0.1:5199 npm run test:lan
 
 ## 原生客户端（Go）
 
-`apps/client/` 是一个独立的 CLI 客户端：QUIC 直传 + mDNS 局域网发现，**后端接口一个都不用改**。
+> **当前客户端支持范围（2026-11-23）**：只支持 Windows 7 SP1 x64，发行包为 Go 1.20.14 构建的 CLI + 本机浏览器界面。Win10/11 Wails GUI、Linux/macOS 和移动端客户端构建已退役；后文相关章节仅作历史规格或完整产品设计档案。
+
+`apps/client/` 是 Windows 7 客户端：QUIC 直传 + mDNS 局域网发现，另提供显式的服务器中转命令。
 
 它和浏览器版是两条完全独立的通道，分工明确：
 
@@ -1268,7 +1269,7 @@ yankdrop logout                                    # 清除本机令牌
 
 ```bash
 cd apps/client
-./build.sh --all          # 五平台单文件产物，7~8 MB，无运行时依赖
+./build-win7.sh --package   # Win7 SP1 x64：Go 1.20.14 + CLI/浏览器界面 ZIP
 go test ./...             # 或 npm run client:test
 
 yankdrop recv --dest ~/Downloads     # 接收方等待
@@ -1417,7 +1418,7 @@ go test -count=1 ./...   # 禁用缓存再跑一遍，排除侥幸
 - 服务端 `GET /api/client/release` 匿名只读，返回版本号 + 下载链接 + 更新说明；
   下载源由 `CLIENT_DOWNLOAD_URL` 配置（不把 zip 入库），未配置时下载页如实说「联系管理员」。
 - 客户端启动时异步拉一次（配了地址才拉），发现新版弹内嵌提示条；失败静默，不打扰传文件。
-- 版本常量单点维护在 `discovery.AppVersion`，CLI 与 GUI 都引用它，避免两处漂移。
+- 版本常量单点维护在 `internal/version/version.go`，Win7 CLI 的 mDNS 广播、version 子命令和诊断报告共用该值。
 
 ## 后续规划
 

@@ -17,19 +17,12 @@
 #        现代 quic-go 里 Stream 是 struct（*quic.Stream），v0.40 里还是
 #        interface，也要去掉指针改回去。
 #
-#   Wails v3 要求 Go 1.26，所以桌面 GUI（Wails 原生窗口）在 Win7 上没有
-#   出路。但「界面」不只有原生窗口一条路：`yankdrop ui` 起一个只绑
-#   127.0.0.1 的本地页面，用系统里现成的浏览器当 GUI（Win7 上最后一代
-#   Chrome 109 / Firefox 115 ESR 渲染这套页面绰绰有余）——聊天 / 网盘 /
-#   传输三个区块都在（internal/webui），协议与 Win10/11 的 GUI 完全一致，
-#   可以互相发现、互传、互聊。GUI 原生窗口那条线（build-package.ps1）
-#   仍只覆盖 Win10/11。
+#   Go 1.20.x 是 Win7 唯一可用的构建工具链。`yankdrop ui` 用系统浏览器呈现，
+#   浏览器页面内嵌在 CLI 二进制中，无需 Wails 或 WebView2 运行时。
 #
 # ── 依赖闭包为什么能编过 ──
-#   ui 把 internal/chat（聊天）与 internal/drive（网盘）拉进了 CLI 的
-#   可达闭包，而它们用了 log/slog（Go 1.21 才有的库）。标准库没法用
-#   模块替换，所以构建副本里放了一个同签名的小 shim（internal/w7log），
-#   把 `"log/slog"` 的 import 与 `slog.` 调用整体替换过去——调用形态
+#   internal/chat 与 internal/drive 使用 Go 1.21 才有的 log/slog；构建副本会
+#   用同签名的 internal/w7log shim 替换日志调用。除此之外，闭包里不许再
 #   全部是 Debug/Info/Warn/Error(msg, kv...)，替换是机械且可校验的
 #   （staging 末尾断言副本里不再出现 slog.）。除此之外，闭包里不许再
 #   出现 1.21+ 的东西（slices / maps / cmp），脚本开头会检查这一点，
@@ -214,15 +207,10 @@ pin_deps() {
 build_bin() {
   echo "== 4/5 编译（GOOS=windows GOARCH=amd64，PE 子系统 6.1） =="
   mkdir -p "$DIST_DIR"
-  # 发布公钥信任锚：与 build.sh / build-package.ps1 同一环境变量口径。
-  local pubkey_flag=""
-  if [ -n "${YANKDROP_UPDATE_PUBKEY:-}" ]; then
-    pubkey_flag=" -X github.com/yankdrop/client/internal/desktop.updatePubKeysDefault=$(printf '%s' "${YANKDROP_UPDATE_PUBKEY}" | tr -d '[:space:]')"
-  fi
   cd "$BUILD_DIR"
   GOTOOLCHAIN="$TOOLCHAIN" GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
     go build -trimpath \
-      -ldflags "-s -w -X github.com/yankdrop/client/internal/version.Version=${VERSION}${pubkey_flag}" \
+      -ldflags "-s -w -X github.com/yankdrop/client/internal/version.Version=${VERSION}" \
       -o "${DIST_DIR}/${OUT_NAME}" ./cmd/yankdrop
   cd "$CLIENT_DIR"
   log "→ dist/${OUT_NAME} $(du -h "${DIST_DIR}/${OUT_NAME}" | cut -f1)"
@@ -249,9 +237,7 @@ package_bin() {
 
   # 右键菜单脚本一起带上：README 里让用户跑它，包里没有就是断链。
   local menu_script="${CLIENT_DIR}/../../scripts/install-context-menu.ps1"
-  if [ -f "$menu_script" ]; then
-    cp "$menu_script" "$pkg_dir/install-context-menu.ps1"
-  fi
+  cp "$menu_script" "$pkg_dir/install-context-menu.ps1"
 
   cat > "$pkg_dir/README.txt" <<EOF
 拽一下 · YankDrop v${VERSION}（Windows 7 版）
@@ -267,10 +253,9 @@ package_bin() {
     落到「设置」里配置的目录（默认是 Downloads）。
   - 聊天：把对方「加好友」后即可 1 对 1 聊天，支持文字 / 图片 /
     文件 / 语音、大文件卡片、表情回应、撤回、已读；也能「发起群聊」
-    （建群 / 邀请 / 踢人 / 转群主 / 群公告 / @提及，与 Win10/11 的
-    GUI 客户端完全互通——同一 QUIC 协议，消息只走局域网直连，
-    记录只落在本机。「正在输入」与已读回执同样覆盖群聊
-    （群已读展示「已读 x/y」，经主机转交））。
+    （建群 / 邀请 / 踢人 / 转群主 / 群公告 / @提及，支持多个 Win7 浏览器版客户端
+    互通——同一 QUIC 协议，消息只走局域网直连，记录只落在本机。"正在输入"
+    与已读回执同样覆盖群聊（群已读展示「已读 x/y」，经主机转交））。
   - 网盘：在「网盘」页设置共享文件夹并开启，手机扫码即可浏览
     下载（默认只读；设置上传口令后对方才能上传）。
 
@@ -297,12 +282,11 @@ package_bin() {
 【注意事项】
 - 只在同一片局域网内直传；跨网请用网页版或 push。
 - Win7 需要 SP1；界面页面只对本机开放，局域网里其他设备看不到。
-- 新版 GUI 客户端（Win10/11）与本版可以互相传、互聊：走的是同一个
-  QUIC 协议，版本号一致。
+- 当前产品只发布 Windows 7 SP1 x64 客户端；其他 Windows 版本不在本包支持范围内。
 EOF
 
-  # Git Bash 里通常没有 zip，退回 PowerShell 的 Compress-Archive；
-  # 在 Linux/macOS 上交叉编时走 zip。两条路产物结构一致（文件在根）。
+  # Git Bash 里通常没有 zip，退回 PowerShell Compress-Archive；Linux CI runner
+  # 有 zip。两条路产物结构一致（文件在 ZIP 根目录）。
   if command -v zip >/dev/null 2>&1; then
     ( cd "$pkg_dir" && zip -qr "$zip_path" . )
   else

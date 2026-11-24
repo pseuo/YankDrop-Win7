@@ -2,23 +2,20 @@ package webui
 
 // 聊天在 ui 模式的落点。
 //
-// 职责边界与 internal/desktop 的 chat.go 一致：internal/chat 只管「上线」
-// （协议、拨号、监听、ack）与「落盘」（会话 JSONL、附件），这里负责
-// 把它们接进本地页面：启动监听、mDNS 带出聊天端口、收消息落库 + 推
-// SSE 事件、联系人增删改查。
+// 聊天逻辑由 internal/chat 提供协议、拨号、监听、ack 与落盘能力；本包负责
+// 接入本机页面，包括监听生命周期、mDNS 聊天端口、SSE 事件与联系人管理。
 //
-// 群聊（invite/gmsg/gpull/gbye/gkick/gowner 帧）自 2026-11-21 起支持：
-// 编排逻辑在 internal/chatroom（与 GUI 共用同一份实现，本 Service 以
-// chatroom.Env 接入，端点见 room.go）。1 对 1 的全部帧型
-// （msg/react/recall/edit/typing/read/fget）照旧在本文件处理，与 GUI
-// 完全互通；typing / read 保持「只服务 1 对 1」的既有口径（群内 typing
-// 太吵、群已读要维护全员状态，收益配不上复杂度，见 chat_receipts.go）。
+// 编排逻辑在 internal/chatroom（本 Service 通过 chatroom.Env 接入，端点见
+// room.go）。1 对 1 的全部帧型（msg/react/recall/edit/typing/read/fget）
+// 在本文件处理；typing / read 保持只服务 1 对 1 的既有口径。
 //
 // 身份模型与文件直传一致：好友 = 对端证书指纹 + 本机备注名，永不上报
 // 服务器。首次收到消息自动加为联系人（TOFU）。
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -74,11 +71,16 @@ func (s *Service) stopChat() {
 
 // chatDialAddr 返回聊天拨号地址：设备表广播了聊天端口就拨 Host:ChatPort
 // （传输端口与聊天端口是两个 QUIC 监听，ALPN 也不同——拨传输端口必然
-// 握手失败）。设备表没有时保持调用方给的地址。
+// 握手失败）；设备表没有时回退到联系人保存的手动地址。
 func (s *Service) chatDialAddr(fp, fallback string) string {
 	if peer, ok := s.peerByFingerprint(fp); ok && peer.ChatPort > 0 {
 		if host, _, err := net.SplitHostPort(peer.Addr); err == nil {
-			return host + ":" + strconv.Itoa(peer.ChatPort)
+			return net.JoinHostPort(host, strconv.Itoa(peer.ChatPort))
+		}
+	}
+	if fallback == "" {
+		if c, ok := chat.FindContact(fp); ok {
+			return c.ChatAddr
 		}
 	}
 	return fallback
@@ -96,12 +98,13 @@ func (s *Service) chatContactsLocked() []ChatContactDTO {
 	out := make([]ChatContactDTO, 0, len(list))
 	for _, c := range list {
 		dto := ChatContactDTO{
-			FP:        c.FP,
-			Name:      c.Name,
-			AddedAt:   c.AddedAt,
-			LastMsgAt: c.LastMsgAt,
-			Pinned:    c.Pinned,
-			Online:    false,
+			FP:         c.FP,
+			Name:       c.Name,
+			AddedAt:    c.AddedAt,
+			LastMsgAt:  c.LastMsgAt,
+			Pinned:     c.Pinned,
+			Online:     false,
+			ManualAddr: c.ChatAddr,
 		}
 		if peer, ok := s.peerByFingerprintLocked(c.FP); ok {
 			dto.Online = true
@@ -119,6 +122,26 @@ func (s *Service) chatContactsLocked() []ChatContactDTO {
 		return out[i].Name < out[j].Name
 	})
 	return out
+}
+
+func validChatFingerprint(fp string) bool {
+	if len(fp) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(fp)
+	return err == nil
+}
+
+func validateChatAddr(addr string) error {
+	host, portText, err := net.SplitHostPort(addr)
+	if err != nil || net.ParseIP(strings.Trim(host, "[]")) == nil {
+		return fmt.Errorf("聊天地址必须是 IP:端口（IPv6 请使用 [地址]:端口）")
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("聊天端口必须在 1 到 65535 之间")
+	}
+	return nil
 }
 
 func (s *Service) emitChatContacts() {
@@ -143,6 +166,7 @@ func (s *Service) handleChatContact(w http.ResponseWriter, r *http.Request) {
 		Action string `json:"action"` // add / rename / remove
 		FP     string `json:"fp"`
 		Name   string `json:"name"`
+		Addr   string `json:"addr"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
 		fail(w, http.StatusBadRequest, "请求格式无效")
@@ -156,6 +180,21 @@ func (s *Service) handleChatContact(w http.ResponseWriter, r *http.Request) {
 	switch in.Action {
 	case "add":
 		display := strings.TrimSpace(in.Name)
+		addr := strings.TrimSpace(in.Addr)
+		if addr != "" {
+			if !validChatFingerprint(fp) {
+				fail(w, http.StatusBadRequest, "设备指纹必须是完整的 64 位十六进制字符串")
+				return
+			}
+			if err := validateChatAddr(addr); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if err := chat.VerifyAddress(s.ctx, addr, fp); err != nil {
+				fail(w, http.StatusBadRequest, "聊天地址验证失败："+err.Error())
+				return
+			}
+		}
 		if display == "" {
 			if peer, ok := s.peerByFingerprint(fp); ok {
 				display = peer.Name
@@ -165,6 +204,9 @@ func (s *Service) handleChatContact(w http.ResponseWriter, r *http.Request) {
 		if c.FP == "" {
 			fail(w, http.StatusBadRequest, "设备指纹无效")
 			return
+		}
+		if addr != "" {
+			c = chat.SetContactChatAddr(fp, addr)
 		}
 	case "rename":
 		name := strings.TrimSpace(in.Name)
@@ -543,15 +585,25 @@ func (s *Service) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	peer, online := s.peerByFingerprint(conv)
+	contact, hasContact := chat.FindContact(conv)
 	if !online || peer.ChatPort <= 0 {
-		fail(w, http.StatusBadRequest, "对方不在线，无法发送")
+		if !hasContact || contact.ChatAddr == "" {
+			fail(w, http.StatusBadRequest, "对方不在线，无法发送")
+			return
+		}
+	}
+	addr := s.chatDialAddr(conv, "")
+	if addr == "" {
+		fail(w, http.StatusBadRequest, "对方没有可用的聊天地址")
 		return
 	}
-	addr := s.chatDialAddr(conv, peer.Addr)
 
-	peerName := peer.Name
-	if c, ok := chat.FindContact(conv); ok {
-		peerName = c.Name
+	peerName := conv
+	if online && peer.Name != "" {
+		peerName = peer.Name
+	}
+	if hasContact {
+		peerName = contact.Name
 	}
 
 	out := chat.Outgoing{

@@ -2,16 +2,8 @@ package webui
 
 // 传输（发送 / 接收）在 ui 模式的落点。
 //
-// 形态与 internal/desktop 的 send/receive 同构：
-//   - 接收端常驻（accept 循环 + 容量 1 的「忙」信号量——第二笔立刻收到
-//     明确的「对方忙」，而不是排在 Accept 队列里让发送方干等 5 秒超时）；
-//   - 发送一笔一笔来（sending 闸）：并发发送会让进度事件互相覆盖，
-//     且 ui 页面的任务列表语义就是「批次」；
-//   - 成功与失败都写历史（ui-history.jsonl）——失败不留痕的话，
-//     「成功率」永远虚高，这是 desktop 侧修过的指标 bug，这里不再犯。
-//
-// 与 GUI 的差异：没有「投递前确认」弹层（浏览器页面可以问，但 ui 模式
-// 的定位是「常驻可收」，默认全部接收；冲突策略固定 rename 保底）。
+// 传输（发送 / 接收）在 ui 模式的实现。接收端常驻，发送端串行化避免进度事件冲突；
+// 成功和失败都会写入历史记录。
 
 import (
 	"context"
@@ -19,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -71,21 +65,29 @@ func (s *Service) StartReceive() error {
 
 		actualPort := portFromAddr(server.Addr())
 		instance := fmt.Sprintf("%s-%d", sanitizeInstance(name), actualPort)
-		s.mu.Lock()
-		chatPort := s.chatPort
-		s.mu.Unlock()
-		// 广播带上聊天端口：对端据此知道「这台设备支持聊天」以及往哪发消息。
-		adv, err := discovery.AdvertiseChat(instance, name, actualPort, chatPort, transfer.CertificateFingerprint())
-		if err != nil {
-			_ = server.Close()
-			logf("mDNS 广播失败（端口 %d）：%v", actualPort, err)
-			s.setReceiving(false)
-			s.emitState()
-			return
+		// 隐身接收（receive.go）：跳过 mDNS 广播——设备列表里看不到这台
+		// 机器，监听照开，知道地址的设备仍可直连；自己主动发送不受影响。
+		var adv *discovery.Advertiser
+		if normalizeReceiveMode(s.Cfg().ReceiveMode) != receiveModeInvisible {
+			s.mu.Lock()
+			chatPort := s.chatPort
+			s.mu.Unlock()
+			// 广播带上聊天端口：对端据此知道「这台设备支持聊天」以及往哪发消息。
+			a, err := discovery.AdvertiseChat(instance, name, actualPort, chatPort, transfer.CertificateFingerprint())
+			if err != nil {
+				_ = server.Close()
+				logf("mDNS 广播失败（端口 %d）：%v", actualPort, err)
+				s.setReceiving(false)
+				s.emitState()
+				return
+			}
+			adv = a
 		}
 
 		if err := os.MkdirAll(dest, 0o755); err != nil {
-			adv.Stop()
+			if adv != nil {
+				adv.Stop()
+			}
 			_ = server.Close()
 			logf("接收目录不可用：%v", err)
 			s.setReceiving(false)
@@ -96,7 +98,11 @@ func (s *Service) StartReceive() error {
 		s.mu.Lock()
 		s.recvPort = actualPort
 		s.mu.Unlock()
-		logf("接收端就绪 port=%d dest=%s chat=%d", actualPort, dest, chatPort)
+		if adv != nil {
+			logf("接收端就绪 port=%d dest=%s chat=%d", actualPort, dest, s.chatPort)
+		} else {
+			logf("接收端就绪（隐身，不广播） port=%d dest=%s", actualPort, dest)
+		}
 		s.emitState()
 
 		// 清掉上次中断遗留、超过 7 天没续传的 .ydpart（后台，不挡启动）。
@@ -108,7 +114,9 @@ func (s *Service) StartReceive() error {
 
 		defer wg.Wait()
 		defer func() { _ = server.Close() }()
-		defer adv.Stop()
+		if adv != nil {
+			defer adv.Stop()
+		}
 
 		for {
 			conn, accErr := server.Accept(ctx)
@@ -181,6 +189,14 @@ func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn,
 	// 哑连接看门狗：握手后不开流的连接不能无限占住接收槽。
 	// 正常传输几百毫秒内就会读到清单并触发 OnStart。
 
+	// 接收状态的决策前置（receive.go）：勿扰 / 定时勿扰（只在 online
+	// 时生效）一律自动拒收——本机不弹窗不留痕（连任务行都不会出现，
+	// 清单没读过就不算「开始」），对端收到「对方拒收了这次投递」。
+	// 其余按确认制走：免确认 / 记住的设备直接收，否则弹层等人。
+	cfg := s.Cfg()
+	mode := normalizeReceiveMode(cfg.ReceiveMode)
+	quietOn := mode == receiveModeOnline && quietActive(cfg.QuietHours, time.Now())
+
 	opts := transfer.ReceiveOptions{
 		ConflictPolicy: transfer.ConflictRename,
 		FreeSpace:      func() int64 { return diskfree.Free(dest) },
@@ -202,6 +218,14 @@ func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn,
 				FileName: "文本", TotalBytes: int64(len(text)), OK: true,
 			})
 		},
+	}
+	switch {
+	case mode == receiveModeDND || quietOn:
+		opts.DecideFiles = func(ctx context.Context, offer transfer.Offer) transfer.Decision {
+			return transfer.Decision{Accept: false}
+		}
+	default:
+		opts.DecideFiles = s.confirmDecideFiles
 	}
 
 	res, err := conn.ReceiveWithOptions(tctx, dest, opts, func(p transfer.Progress) {
@@ -755,6 +779,102 @@ func (s *Service) appendHistory(it HistoryItem) {
 			}
 		}
 	}
+}
+
+// handleHistoryClear 清空传输记录（内存 + 落盘文件重写为空）。
+// 与 desktop.ClearHistory 同语义：清的是记录不是文件——接收目录里
+// 已经落盘的文件原封不动。
+func (s *Service) handleHistoryClear(w http.ResponseWriter, r *http.Request) {
+	s.histMu.Lock()
+	s.hist = nil
+	s.histMu.Unlock()
+	if base, err := config.Dir(); err == nil {
+		_ = os.WriteFile(filepath.Join(base, historyFileName), nil, 0o600)
+	}
+	s.hub.broadcast("history", map[string]any{"items": []HistoryItem{}})
+	okJSON(w, nil)
+}
+
+// historyCSVHeader 与 GUI 的 historyCSV 同一列序：webui 的记录没有
+// 时长 / 校验 / 目的地字段（那三列留空），保持表头一致——两边导出的
+// CSV 可以用同一套表格工具打开。
+const historyCSVHeader = "time,direction,peer,file,count,bytes,duration_ms,verified,ok,error,dest"
+
+// handleHistoryExport 把记录导出成 CSV（GET 下载）。UTF-8 BOM +
+// CRLF：Excel 直接双击打开不乱码，与 GUI 的导出文件完全同构。
+// 支持与 GUI 滤器同义的查询参数（全部可选）：
+// direction=send|recv、failOnly=1、peer=子串、since/until=Unix 秒。
+func (s *Service) handleHistoryExport(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	direction := strings.TrimSpace(q.Get("direction"))
+	failOnly := q.Get("failOnly") == "1"
+	peer := strings.ToLower(strings.TrimSpace(q.Get("peer")))
+	since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
+	until, _ := strconv.ParseInt(q.Get("until"), 10, 64)
+
+	s.histMu.Lock()
+	items := append([]HistoryItem(nil), s.hist...)
+	s.histMu.Unlock()
+
+	var b strings.Builder
+	b.WriteString("\uFEFF")
+	b.WriteString(historyCSVHeader)
+	b.WriteString("\r\n")
+	for _, it := range items {
+		if direction != "" && it.Direction != direction {
+			continue
+		}
+		if failOnly && it.OK {
+			continue
+		}
+		if peer != "" && !strings.Contains(strings.ToLower(it.Peer), peer) {
+			continue
+		}
+		if since > 0 && it.Time < since {
+			continue
+		}
+		if until > 0 && it.Time > until {
+			continue
+		}
+		name := it.FileName
+		if name == "" && it.FileCount > 0 {
+			name = fmt.Sprintf("%d 个文件", it.FileCount)
+		}
+		row := []string{
+			time.Unix(it.Time, 0).Format("2006-01-02 15:04:05"),
+			it.Direction,
+			it.Peer,
+			name,
+			strconv.Itoa(it.FileCount),
+			strconv.FormatInt(it.TotalBytes, 10),
+			"", // duration_ms：ui 的记录没有时长字段
+			"", // verified：同上（页面只区分「成功/失败」）
+			strconv.FormatBool(it.OK),
+			it.Error,
+			"", // dest：ui 的记录没有目的地字段
+		}
+		for i, v := range row {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(csvEscape(v))
+		}
+		b.WriteString("\r\n")
+	}
+
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition",
+		mime.FormatMediaType("attachment", map[string]string{"filename": "yankdrop-history.csv"}))
+	_, _ = io.WriteString(w, b.String())
+}
+
+// csvEscape 与 GUI 的同名辅助同语义：含逗号 / 引号 / 换行的字段用
+// 引号包起来并把内部引号翻倍。
+func csvEscape(v string) string {
+	if strings.ContainsAny(v, ",\"\n\r") {
+		return `"` + strings.ReplaceAll(v, `"`, `""`) + `"`
+	}
+	return v
 }
 
 /* ── 杂项 ── */

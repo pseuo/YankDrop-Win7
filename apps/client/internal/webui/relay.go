@@ -9,9 +9,14 @@ package webui
 // 协议流程与 cmd/yankdrop/push.go 同一套（建单 → 逐片 → 齐片收尾），
 // 区别只在：这里跑在后台任务里，进度经 SSE 推给页面。
 //
-// 与 CLI 的差异（v1 刻意收窄）：不做 --resume 断点续传——上传失败的
-// 接收码仍然有效（已传分片保留在服务端），页面上把码亮出来，续传
-// 用 CLI `push --resume <码>` 接力；ui 端重跑同一条新建单即可。
+// 断点续传：上传失败的任务保留暂存目录（接收码仍然有效，已传分片
+// 留在服务端），页面在失败任务上给「续传」按钮——POST /api/relay/resume
+// 拉服务端分片快照（RelayStatusOf），本地文件名与大小逐个比对一致后
+// 跳过已传分片接着传。**暂存目录是唯一本地凭据**：进程重启后任务表
+// 清空（内存态），暂存目录随之下落不明，那就重建一条新单——与 CLI
+// 「本地不存进度、服务端存储为准」的口径一致，只是 ui 侧连暂存都
+// 不跨进程。CLI `push --resume <码>` 仍可接力同一接收码（分片粒度
+// 两端一致）。
 
 import (
 	"context"
@@ -44,6 +49,19 @@ type relayTaskState struct {
 	Done  int64  `json:"done,omitempty"`
 	Total int64  `json:"total,omitempty"`
 	Files int    `json:"files"`
+	// Resumable 表示失败任务还留着暂存目录、可以点「续传」接力。
+	Resumable bool `json:"resumable,omitempty"`
+	// staging 是本任务的暂存目录与上传上下文（内存态，不进 JSON）——
+	// 续传靠它重读原始文件；任务表是内存态，重启即失。
+	staging *relayStaging
+}
+
+// relayStaging 是一笔上传的本地上下文：暂存目录、文件清单与建单参数。
+type relayStaging struct {
+	dir     string
+	entries []relayEntry
+	note    string
+	keep    int
 }
 
 // relayLoginDTO 是登录状态快照（/api/relay/state 的载荷）。
@@ -308,7 +326,10 @@ func (s *Service) handleRelaySend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := fmt.Sprintf("r%d", time.Now().UnixNano())
-	task := &relayTaskState{ID: id, State: "running", Files: len(entries)}
+	task := &relayTaskState{
+		ID: id, State: "running", Files: len(entries),
+		staging: &relayStaging{dir: tmpDir, entries: entries, note: note, keep: keep},
+	}
 	for _, e := range entries {
 		task.Total += e.Size
 	}
@@ -316,20 +337,22 @@ func (s *Service) handleRelaySend(w http.ResponseWriter, r *http.Request) {
 	okJSON(w, map[string]any{"ok": true, "id": id})
 
 	crash.Guard("webui-relay-upload", func() {
-		defer func() { _ = os.RemoveAll(tmpDir) }()
-		s.relayUpload(c, server, task, entries, note, keep)
+		s.relayUpload(c, server, task)
 	})
 }
 
 // relayUpload 是后台上传主体：建单 → 逐片 → 齐片收尾。
-// 失败不自动撤单——已传分片留在服务端（凭接收码才能取，到期销毁），
-// 页面把接收码亮出来，续传用 CLI `push --resume <码>` 接力。
-func (s *Service) relayUpload(c *api.PatClient, server string, task *relayTaskState, entries []relayEntry, note string, keep int) {
+// 失败不自动撤单（与 CLI 同口径）：已传分片留在服务端（凭接收码才能
+// 取，到期销毁），暂存目录也留着——页面在失败任务上给「续传」按钮，
+// 凭接收码跳过已传分片接着传；只有成功（或校验后发现暂存不可续）
+// 才清暂存目录。
+func (s *Service) relayUpload(c *api.PatClient, server string, task *relayTaskState) {
 	ctx, cancel := context.WithTimeout(s.Ctx(), 24*time.Hour)
 	defer cancel()
+	st := task.staging
 
-	metas := make([]api.FileMeta, 0, len(entries))
-	for _, e := range entries {
+	metas := make([]api.FileMeta, 0, len(st.entries))
+	for _, e := range st.entries {
 		metas = append(metas, api.FileMeta{
 			Name: api.BaseName(e.Name),
 			Size: e.Size,
@@ -340,11 +363,12 @@ func (s *Service) relayUpload(c *api.PatClient, server string, task *relayTaskSt
 	}
 	transfer, err := c.CreateTransfer(ctx, api.CreateTransferRequest{
 		Files:          metas,
-		Note:           note,
-		RetentionHours: keep,
+		Note:           st.note,
+		RetentionHours: st.keep,
 	})
 	if err != nil {
 		task.State, task.Err = "failed", "建单失败："+err.Error()
+		task.Resumable = true // 建单都没成，没有接收码可续，但暂存留着也无妨——重跑就是新建单
 		s.relayUpdateTask(task)
 		return
 	}
@@ -352,9 +376,10 @@ func (s *Service) relayUpload(c *api.PatClient, server string, task *relayTaskSt
 	s.relayUpdateTask(task)
 
 	var sent int64
-	for i, e := range entries {
-		if err := s.relayUploadOne(ctx, c, transfer.Code, i, e, task, &sent); err != nil {
+	for i, e := range st.entries {
+		if err := s.relayUploadOne(ctx, c, transfer.Code, i, e, task, &sent, nil); err != nil {
 			task.State, task.Err = "failed", err.Error()
+			task.Resumable = true
 			s.relayUpdateTask(task)
 			return
 		}
@@ -362,17 +387,136 @@ func (s *Service) relayUpload(c *api.PatClient, server string, task *relayTaskSt
 	final, err := c.CompleteRelay(ctx, transfer.Code)
 	if err != nil {
 		task.State, task.Err = "failed", "收尾失败："+err.Error()
+		task.Resumable = true
 		s.relayUpdateTask(task)
 		return
 	}
 	task.State = "done"
 	task.URL = server + "/receive/" + final.Code
 	task.Name = ""
+	task.Resumable = false
+	task.staging = nil
 	s.relayUpdateTask(task)
+	// 成功收尾：暂存目录完成使命。
+	_ = os.RemoveAll(st.dir)
 }
 
-// relayUploadOne 上传单个文件的全部分片，进度经 relay-task 事件推送。
-func (s *Service) relayUploadOne(ctx context.Context, c *api.PatClient, code string, index int, e relayEntry, task *relayTaskState, sent *int64) error {
+// handleRelayResume 续传一个失败的上传任务：拉服务端分片快照，本地
+// 暂存文件逐个比对（文件数 / 名字 / 大小，与 CLI --resume 同一判据），
+// 已传分片跳过，其余接着传，最后齐片收尾。
+func (s *Service) handleRelayResume(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
+		failCode(w, http.StatusBadRequest, errcodeBadReq, "请求格式无效")
+		return
+	}
+	s.mu.Lock()
+	task, ok := s.relayTasks[strings.TrimSpace(in.ID)]
+	s.mu.Unlock()
+	if !ok {
+		failCode(w, http.StatusNotFound, errcodeNotFound, "任务不存在（重启后任务表清空，请重新上传）")
+		return
+	}
+	if task.State != "failed" || !task.Resumable || task.staging == nil {
+		failCode(w, http.StatusConflict, errcodeBusy, "这个任务不能续传")
+		return
+	}
+	c, server, loggedIn := relayClient()
+	if !loggedIn {
+		failCode(w, http.StatusBadRequest, errcodeNoLogin, "先登录跨网服务器（需要访问令牌）")
+		return
+	}
+	if task.Code == "" {
+		// 建单就失败了：没有接收码，服务端没有已传分片，续传无从谈起
+		// ——按新建单重跑（暂存还在，文件不用重选）。
+		task.State, task.Err, task.Resumable = "running", "", false
+		s.relayUpdateTask(task)
+		crash.Guard("webui-relay-upload", func() { s.relayUpload(c, server, task) })
+		okJSON(w, map[string]any{"ok": true, "restarted": true})
+		return
+	}
+
+	// 服务端快照是续传的全部依据；暂存文件名与大小逐个比对。
+	// 校验不过就整单拒绝（与 CLI 一致）——文件已经对不上号，
+	// 没有任何本地或远端的后续操作能把它续上。
+	ctx, cancel := context.WithTimeout(s.Ctx(), 30*time.Second)
+	status, err := c.RelayStatusOf(ctx, task.Code)
+	cancel()
+	if err != nil {
+		failCode(w, http.StatusBadRequest, errcodeNotReady, "拉取续传快照失败："+err.Error())
+		return
+	}
+	if len(status.Files) != len(task.staging.entries) {
+		failCode(w, http.StatusConflict, errcodeBusy, "服务端分片与本次文件数不一致，无法续传")
+		return
+	}
+	skips := make([]map[int]bool, len(status.Files))
+	for i, sf := range status.Files {
+		e := task.staging.entries[i]
+		if sf.Name != api.BaseName(e.Name) || sf.Size != e.Size {
+			failCode(w, http.StatusConflict, errcodeBusy, "「"+e.Name+"」与服务端的记录不一致，无法续传")
+			return
+		}
+		skips[i] = api.ReceivedPartsOf(sf)
+	}
+
+	task.State, task.Err, task.Resumable = "running", "", false
+	s.relayUpdateTask(task)
+	crash.Guard("webui-relay-resume", func() {
+		s.relayResume(c, server, task, skips)
+	})
+	okJSON(w, map[string]any{"ok": true})
+}
+
+// relayResume 续传主体：跳过已传分片 → 齐片收尾（复用 relayUploadOne
+// 的分片循环，skip 非空时按序号跳过）。
+func (s *Service) relayResume(c *api.PatClient, server string, task *relayTaskState, skips []map[int]bool) {
+	ctx, cancel := context.WithTimeout(s.Ctx(), 24*time.Hour)
+	defer cancel()
+	st := task.staging
+
+	var sent int64
+	// 进度基线：已传分片的字节先计入，进度条不回跳。
+	for i, e := range st.entries {
+		for part := range skips[i] {
+			base := int64(part-1) * relayChunkSize
+			if base > e.Size {
+				base = e.Size
+			}
+			sent += base
+		}
+	}
+	task.Done = sent
+	s.relayUpdateTask(task)
+
+	for i, e := range st.entries {
+		if err := s.relayUploadOne(ctx, c, task.Code, i, e, task, &sent, skips[i]); err != nil {
+			task.State, task.Err = "failed", err.Error()
+			task.Resumable = true
+			s.relayUpdateTask(task)
+			return
+		}
+	}
+	final, err := c.CompleteRelay(ctx, task.Code)
+	if err != nil {
+		task.State, task.Err = "failed", "收尾失败："+err.Error()
+		task.Resumable = true
+		s.relayUpdateTask(task)
+		return
+	}
+	task.State = "done"
+	task.URL = server + "/receive/" + final.Code
+	task.Name = ""
+	task.staging = nil
+	s.relayUpdateTask(task)
+	_ = os.RemoveAll(st.dir)
+}
+
+// relayUploadOne 上传单个文件的分片（skip 里的序号已传过，跳过），
+// 进度经 relay-task 事件推送。
+func (s *Service) relayUploadOne(ctx context.Context, c *api.PatClient, code string, index int, e relayEntry, task *relayTaskState, sent *int64, skip map[int]bool) error {
 	f, err := os.Open(e.Path)
 	if err != nil {
 		return fmt.Errorf("打开「%s」失败：%w", e.Name, err)
@@ -388,6 +532,10 @@ func (s *Service) relayUploadOne(ctx context.Context, c *api.PatClient, code str
 	s.relayUpdateTask(task)
 
 	for part := 1; part <= plan.Total; part++ {
+		if skip != nil && skip[part] {
+			// 已传分片：字节计入进度（进度条不回跳），本地不重读。
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

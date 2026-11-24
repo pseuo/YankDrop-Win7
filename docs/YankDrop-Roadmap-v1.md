@@ -1310,3 +1310,132 @@ counter / gauge / histogram + 一段文本序列化。
   的 CI 上才会真实发生——至今未跑过。
 - 配好 remote 后的一次性同步：
   `git remote add origin <url> && git push -u origin master`
+
+## 22. Win7 ui 第二轮：确认制、勿扰、续传、聊天增强与 errCode（2026-11-22）
+
+> 起点是完成度盘点给出的差距清单：webui 对 GUI 还缺「投递确认 / 勿扰 /
+> 跨网续传 / 聊天搜索置顶导出备份 / 粘贴图片 / 转发 / 历史导出」，
+> Go 侧错误文案还是中文单语。本轮一次补齐，全部对齐既有 GUI 语义，
+> 协议零改动（唯一的新帧为零——确认制复用 DecideFiles，勿扰复用
+> RejectReason 决策路径）。
+
+### 22.1 接收确认制（GUI 的 pendingIncoming 对齐）
+
+- `internal/webui/receive.go`：单槽 `pending`（确认中第二笔立即拒 +
+  toast，绝不排队）→ SSE `transfer:incoming`（IncomingDTO 与 GUI 同形：
+  文件清单 / 大小 / 留言 / expiresIn / pickCapable）→ 页面弹层决策 →
+  `POST /api/incoming/respond`（accept / decline / remember / picked 子集）。
+  2 分钟超时自动拒收（GUI 同值），超时推 `transfer:incoming-canceled`。
+- 「记住这台设备」落 ui-settings.json 的 `trusted` 指纹表（ui 自治，
+  不读 GUI 的信任表——两边各自记忆各自的邻居）；免确认设备直接收。
+- 默认口径**从紧**：`requireConfirm` 缺省 = 开（沿用 GUI settings.json
+  的值；ui-settings.json 旧文件没有这个键的也会翻成默认开——这是有意
+  的行为变化，§16 时代「收到即落盘」的边界就此取消）。
+
+### 22.2 三态接收与定时勿扰（quiet.go / dnd_snooze.go 对齐）
+
+- `SetReceiveMode`（online / dnd / invisible）：dnd = 投递一律自动拒收，
+  本机零痕迹（任务行都不会出现——清单没读过不算「开始」）；invisible =
+  跳过 mDNS 广播（`AdvertiseChat` 不调），监听照开。
+- 与 GUI 的一处刻意差异：**不无条件重启接收循环**——只有 invisible ↔
+  非 invisible 才重建广播；dnd 与 online 的监听配置完全相同，重启只会
+  把进行中的传输连坐杀掉。GUI 的无条件重启是托盘菜单的产物。
+- 定时勿扰：HH:MM–HH:MM（End < Start 跨零点，Start == End 全天，解析
+  失败视为不生效）；每分钟翻牌循环推 state + toast；「时段内自动拒收」
+  不靠循环——每笔投递决策时现算。只在 online 生效（稀释「在线」，不
+  稀释手动勿扰 / 隐身）。设置页时段校验从严：开了但格式不对当场拒绝。
+- 勿扰小睡 1 小时（`/api/receive/snooze`）：重复点击延长，到点恢复原
+  状态（gen 校验），手动切出作废；state 带 `dndUntil` 给页面画恢复时刻。
+  隐身状态下拒绝小睡（隐身比勿扰更严格，小睡只会把状态变宽松）。
+
+### 22.3 跨网断点续传进 ui（§21 收窄项的收尾）
+
+- 上传失败的任务保留暂存目录（staging），任务带 `resumable` 标记；
+  页面失败任务行出「续传」按钮 → `POST /api/relay/resume` →
+  `RelayStatusOf` 拉服务端分片快照（**服务端存储是唯一依据**，与 CLI
+  同口径）→ 暂存文件名与大小逐个比对 → `ReceivedPartsOf` 跳过已传
+  分片接着传 → 齐片收尾。进度基线把已传字节先计入，进度条不回跳。
+- 边界如实：任务表是内存态——**进程重启后任务表清空，续传无从谈起**，
+  只能重新上传（CLI `push --resume` 仍可凭接收码接力同一批分片，
+  分片粒度两端一致）。建单就失败的任务（没有接收码）走「重跑」而非续传。
+- 分片循环加了 `skip` 参数，建单与续传共用同一个 `relayUploadOne`。
+
+### 22.4 聊天增强（chat_features.go / chat_backup.go 的移植）
+
+- 搜索：`/api/chat/search`（conv 空 = 全部，chat.SearchAll 直连，200 条
+  上限）；页面 🔍 弹层，点结果跳进对应会话。
+- 置顶：`/api/chat/pin`（房间与好友分流到 SetRoomPinned / SetContactPinned）；
+  会话列表置顶优先 + 标签。
+- 导出：`GET /api/chat/export?conv=&format=md|html`——GUI 走原生保存
+  对话框，浏览器页面没有这个入口，改 Content-Disposition 下载；
+  exportMarkdown / exportHTML / reactionLine 逐字移植。
+- 备份恢复：`GET /api/chat/backup`（zip 流式打包）+
+  `POST /api/chat/restore`（multipart 上传 zip）。恢复的安全闸全量移植：
+  entry 名校验、聊天数据白名单（四份 JSON + files/ 树 + history-*.jsonl）、
+  条目数 / 解压总量双上限、暂存 + 旧文件回滚——校验不过整包拒绝，
+  一字节都不碰现有数据。
+
+### 22.5 转发与历史增强
+
+- `POST /api/forward`：本机已有路径直传第三台设备（记录页「转寄」与
+  聊天转发的「直传到设备」共用）——与 /api/send 平行，区别只是文件
+  已经在磁盘上，不用再过一次浏览器。走同一个 sending 闸。
+- `POST /api/chat/forward`：聊天消息转发到群（rooms.SendRoom，编排层
+  归档扇出）或好友（chat.Send + 归档，与手发尾段同构）。文本转正文；
+  附件转本机存档件，**没拉下来的大文件卡片当场拒绝**（与 GUI 前端口径
+  同源）；转发不删原件（removeAttachmentQuiet 的红线原样适用）。
+- 历史：`POST /api/history/clear`（内存 + ui-history.jsonl 清空）与
+  `GET /api/history/export.csv`（UTF-8 BOM + CRLF，列序与 GUI 一致；
+  duration_ms / verified / dest 三列 ui 没有就留空——两边导出的文件
+  用同一套表格工具打开）。支持 direction / failOnly / peer / since /
+  until 查询参数（与 GUI 滤器同义）。
+
+### 22.6 errCode：Go 侧错误的机器可读化
+
+- GUI 的错误是 `yd:<code>` 字符串协议 + 前端 err.* 词典；webui 原本
+  只有中文文案。本轮给「有固定词表」的错误补 `failCode`：响应体加
+  `code` 字段，页面按 `err.<code>` 词典翻译，缺词典回退原文——机制与
+  GUI 同构，载体从 Error() 字符串换成 JSON 字段。
+- 码值与 GUI errcode.go 对齐（bad-request / not-found / busy / no-target /
+  no-files / text-empty / text-too-long / name-empty / port-invalid /
+  chat-invalid / drive-off / not-ready…），GUI 没有的场景用新码
+  （mode-invalid / path-invalid / peer-offline / no-login）。
+- 边界保持诚实：一次性上下文文案（「打开「x」失败：…」、relay 任务
+  错误）没有稳定词表，不强行编码，页面显示 Go 原文——§20 的边界
+  收窄了但没消失。
+
+### 22.7 剪贴板图片粘贴
+
+- 聊天输入框 paste 事件：`clipboardData.items` 里的 image/* → Blob →
+  File（`剪贴板图片-<ts>.<ext>`）→ 既有 /api/chat/send image 分支。
+  与 GUI 的 paste_image.go 同一入口形态（那边也是页面取 Blob 转 base64），
+  零后端改动。
+
+### 22.8 本轮踩的坑（都写进了代码注释）
+
+- **stateLocked 里调 dndSnoozeState 死锁**：调用方持 s.mu，被调方再拿
+  同一把锁——§16.2 chatContactsLocked 的坑原样复刻了一次。拆
+  `dndSnoozeStateLocked`，注释写明同源。race / 超时 panic 的 goroutine
+  dump 一次定位。
+- **SSE 帧两种格式**：hub.broadcast 是手工拼的 `data:{json}`（无空格），
+  writeSSE 是 `data: {json}`（带空格）——测试解析器两种都得吃。
+- **测试自己的丢结果 goroutine**：`go func() { _ = askIncoming(...) }()`
+  丢了决策却还在等它——一个 15 秒 timeout 才暴露。
+
+### 22.9 验证（本轮实跑）
+
+- `go vet` 全仓干净；`go test -short` 全绿（webui 新增
+  features_test.go 9 个测试：确认流 / 单槽 / 三态 / 时段窗口 / 搜索置顶
+  导出备份恢复 / 转发守卫 / CSV 清空 / 续传守卫 / errCode 形状）。
+- page.html：`node --check` 语法通过；zh/en 词典 286 键两侧对齐
+  （脚本对账）。
+- race 检测：本机装 WinLibs gcc（winget）后 `CGO_ENABLED=1 go test
+  -race ./internal/...` —— §21.4 里「race 只有 push 后的 CI 才会真实
+  发生」的欠账第一次还上。两个发现：webui 的 stateLocked 死锁（§22.8）
+  被超时 panic 暴露并修掉；desktop 截图测试在 race 下 fatal——`-race`
+  附带启用 checkptr，上游 kbinani/screenshot 的 Win32 回调违反 Go 指针
+  规则，**不是竞态**，已用 race 构建标记跳过（等上游修复）。
+- Win7 构建线 `build-win7.sh --test` 复验（新代码只引入 ≤ Go 1.20 的
+  标准库：archive/zip、mime、strconv、io/fs 等，闭包不受影响）。
+- 真机验收点补进 manual-acceptance §8.8（确认制 / 勿扰 / 聊天增强 /
+  转发 / 双语错误），§8.7 补 ui 端续传按钮的验收点。

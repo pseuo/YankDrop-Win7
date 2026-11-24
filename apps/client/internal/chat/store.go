@@ -564,6 +564,25 @@ func UpsertContact(fp, name string, touch bool) Contact {
 	return c
 }
 
+// SetContactChatAddr 保存好友的手动聊天地址，不改变联系人名称或时间线。
+func SetContactChatAddr(fp, addr string) Contact {
+	key := fpKey(fp)
+	if key == "" {
+		return Contact{}
+	}
+	contactsMu.Lock()
+	defer contactsMu.Unlock()
+	list, _ := loadContacts()
+	for i := range list {
+		if fpKey(list[i].FP) == key {
+			list[i].ChatAddr = strings.TrimSpace(addr)
+			saveContacts(list)
+			return list[i]
+		}
+	}
+	return Contact{}
+}
+
 // RemoveContact 删除好友。会话历史保留（删好友不该抹掉聊天记录）。
 func RemoveContact(fp string) bool {
 	key := fpKey(fp)
@@ -1153,6 +1172,7 @@ func ReactionsForMessage(convKey, msgID string) []Reaction {
 // 已读回执同样独立于会话 JSONL：两个方向共用一张表——
 //   - 本机读了对面的 in 消息 → 记下来，下次不再给对方发 read 帧（去重）；
 //   - 对面读了我发的 out 消息 → 记下时刻，渲染时合成 Message.ReadAt。
+//
 // 消息 ID 全局唯一，两个方向不会撞键；reads.json 整读整写，语义同 reactions.json。
 var readMu sync.Mutex
 

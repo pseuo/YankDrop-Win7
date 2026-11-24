@@ -9,9 +9,7 @@ package webui
 //      风格）/ 房间历史 / 群消息发送 / 补拉；
 //   3. 群消息落库后的宿主侧效应（未读角标、toast、TOFU 后刷新联系人）。
 //
-// 事件词表：chatroom 用 GUI 侧的 Wails 事件名（chat:rooms / chat:message /
-// chat:progress / chat:react），Env.Emit 负责翻译成 SSE 的 chat-rooms /
-// chat-msg / chat-progress / chat-react——页面订阅的其余事件名不变。
+// 事件词表由 chatroom 定义，Env.Emit 映射为页面订阅的 SSE 事件名。
 
 import (
 	"context"
