@@ -83,7 +83,7 @@ func ListenUnicast(ctx context.Context, addr string, current func() (Peer, bool)
 			if err != nil {
 				return
 			}
-			if n > unicastPacketLimit || !(remote.IP.IsPrivate() || remote.IP.IsLoopback()) {
+			if n > unicastPacketLimit || !(allowedDiscoveryIPv4(remote.IP) || remote.IP.IsLoopback()) {
 				continue
 			}
 			// 全局上限同时限制无效报文的解析成本和应答放大。
@@ -247,20 +247,26 @@ func DiscoverUnicast(parent context.Context, addr string) (Peer, error) {
 	return Peer{}, context.DeadlineExceeded
 }
 
-// ParseScanTarget 只接受 RFC1918 IPv4，最多一个 /22；/31 和 /32 不剔除端点。
+// 现场内网还使用 83.0.0.0/8 和 100.0.0.0/8；搜索端和应答端共用同一地址范围。
+func allowedDiscoveryIPv4(ip net.IP) bool {
+	ip = ip.To4()
+	return ip != nil && (ip.IsPrivate() || ip[0] == 83 || ip[0] == 100)
+}
+
+// ParseScanTarget 接受 RFC1918、83.0.0.0/8 或 100.0.0.0/8 内的 IPv4，最多一个 /22；/31 和 /32 不剔除端点。
 // 按实际掩码处理网络/广播地址，不能按最后一个字节是否为 0 或 255 判断。
 func ParseScanTarget(target string) (string, []net.IP, error) {
 	target = strings.TrimSpace(target)
 	prefix, err := netip.ParsePrefix(target)
 	if err != nil {
 		ip, ipErr := netip.ParseAddr(target)
-		if ipErr != nil || !ip.Is4() || !ip.IsPrivate() {
-			return "", nil, errors.New("enter a private IPv4 address or CIDR (at most 1024 addresses)")
+		if ipErr != nil || !ip.Is4() || !allowedDiscoveryIPv4(net.IP(ip.AsSlice())) {
+			return "", nil, errors.New("enter a private, 83.x.x.x or 100.x.x.x IPv4 address or CIDR (at most 1024 addresses)")
 		}
 		return ip.String(), []net.IP{net.IP(ip.AsSlice())}, nil
 	}
-	if !prefix.Addr().Is4() || !prefix.Addr().IsPrivate() || prefix.Bits() < 22 {
-		return "", nil, errors.New("enter a private IPv4 address or CIDR (at most 1024 addresses)")
+	if !prefix.Addr().Is4() || !allowedDiscoveryIPv4(net.IP(prefix.Addr().AsSlice())) || prefix.Bits() < 22 {
+		return "", nil, errors.New("enter a private, 83.x.x.x or 100.x.x.x IPv4 address or CIDR (at most 1024 addresses)")
 	}
 	prefix = prefix.Masked()
 	first := prefix.Addr().As4()
@@ -278,8 +284,8 @@ func ParseScanTarget(target string) (string, []net.IP, error) {
 	for n := start; n < end; n++ {
 		ip := make(net.IP, 4)
 		binary.BigEndian.PutUint32(ip, uint32(n))
-		if !ip.IsPrivate() {
-			return "", nil, errors.New("scan range must be private IPv4")
+		if !allowedDiscoveryIPv4(ip) {
+			return "", nil, errors.New("scan range must be private IPv4 or within 83.0.0.0/8 or 100.0.0.0/8")
 		}
 		hosts = append(hosts, ip)
 	}

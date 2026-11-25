@@ -44,6 +44,8 @@ import (
 // 完全无关；被占用时给出明确的错误，让用户用 --addr 换一个。
 const DefaultUIPort = 8588
 
+const maxTransferLimit int64 = 10240 << 20
+
 // uiHeader 是全部 POST 端点的门槛（见包注释「安全边界」）。
 const uiHeader = "X-Yankdrop-UI"
 
@@ -85,6 +87,11 @@ type Config struct {
 	// Trusted 是「记住的设备」指纹表（投递免确认）。ui 自己维护，
 	// 与 GUI 的信任表互不读取——两边各自记忆各自的邻居。
 	Trusted []string
+	// TrustedMeta 只保存名称和备注，不能代替 Trusted 授予免确认权限。
+	TrustedMeta map[string]TrustedDeviceMeta
+	// 直传的方向总上限，单位 B/s；0 表示不限速。
+	SendLimitBytes    int64
+	ReceiveLimitBytes int64
 }
 
 // uiSettingsFileName 是本包自己的配置文件。
@@ -163,18 +170,21 @@ func LoadConfig() Config {
 	// 自己的配置覆盖在上面。指针字段 = 「键存在」，空串也是有效值。
 	if b, err := os.ReadFile(filepath.Join(base, uiSettingsFileName)); err == nil {
 		var disk struct {
-			DeviceName      string         `json:"deviceName"`
-			DestDir         string         `json:"destDir"`
-			DriveDir        string         `json:"driveDir"`
-			DriveUploadPass *string        `json:"driveUploadPass"`
-			ListenPort      *int           `json:"listenPort"`
-			UIPort          *int           `json:"uiPort"`
-			Language        string         `json:"language"`
-			RequireConfirm  *bool          `json:"requireConfirm"`
-			ReceiveMode     string         `json:"receiveMode"`
-			QuietHours      *QuietHoursCfg `json:"quietHours"`
-			Trusted         []string       `json:"trusted"`
-			DiscoveryTarget string         `json:"discoveryTarget"`
+			DeviceName        string                       `json:"deviceName"`
+			DestDir           string                       `json:"destDir"`
+			DriveDir          string                       `json:"driveDir"`
+			DriveUploadPass   *string                      `json:"driveUploadPass"`
+			ListenPort        *int                         `json:"listenPort"`
+			UIPort            *int                         `json:"uiPort"`
+			Language          string                       `json:"language"`
+			RequireConfirm    *bool                        `json:"requireConfirm"`
+			ReceiveMode       string                       `json:"receiveMode"`
+			QuietHours        *QuietHoursCfg               `json:"quietHours"`
+			Trusted           []string                     `json:"trusted"`
+			TrustedMeta       map[string]TrustedDeviceMeta `json:"trustedMeta"`
+			SendLimitBytes    int64                        `json:"sendLimitBytes"`
+			ReceiveLimitBytes int64                        `json:"receiveLimitBytes"`
+			DiscoveryTarget   string                       `json:"discoveryTarget"`
 		}
 		if json.Unmarshal(b, &disk) == nil {
 			if strings.TrimSpace(disk.DeviceName) != "" {
@@ -209,6 +219,13 @@ func LoadConfig() Config {
 			}
 			if disk.Trusted != nil {
 				cfg.Trusted = disk.Trusted
+			}
+			cfg.TrustedMeta = disk.TrustedMeta
+			if disk.SendLimitBytes >= 0 && disk.SendLimitBytes <= maxTransferLimit {
+				cfg.SendLimitBytes = disk.SendLimitBytes
+			}
+			if disk.ReceiveLimitBytes >= 0 && disk.ReceiveLimitBytes <= maxTransferLimit {
+				cfg.ReceiveLimitBytes = disk.ReceiveLimitBytes
 			}
 			if target, _, err := discovery.ParseScanTarget(disk.DiscoveryTarget); err == nil {
 				cfg.DiscoveryTarget = target
@@ -339,7 +356,9 @@ type StateDTO struct {
 	QuietHours     QuietHoursCfg `json:"quietHours"`
 	RequireConfirm bool          `json:"requireConfirm"`
 	// DndUntil 是勿扰小睡的恢复时刻（Unix 秒；0 = 没有小睡在生效）。
-	DndUntil int64 `json:"dndUntil,omitempty"`
+	DndUntil          int64 `json:"dndUntil,omitempty"`
+	SendLimitBytes    int64 `json:"sendLimitBytes"`
+	ReceiveLimitBytes int64 `json:"receiveLimitBytes"`
 }
 
 // ChatContactDTO 是联系人列表的一行（与 GUI 的同名字段同口径）。
@@ -385,6 +404,8 @@ type TaskDTO struct {
 	BytesTotal int64    `json:"bytesTotal,omitempty"`
 	Verifying  bool     `json:"verifying,omitempty"`
 	Verified   bool     `json:"verified,omitempty"`
+	Paused     bool     `json:"paused,omitempty"`
+	CanPause   bool     `json:"canPause,omitempty"`
 	Texts      []string `json:"texts,omitempty"`
 	Err        string   `json:"err,omitempty"`
 	StartedAt  int64    `json:"startedAt"`
@@ -395,6 +416,8 @@ type TaskDTO struct {
 type task struct {
 	dto    TaskDTO
 	cancel context.CancelFunc
+	gate   *transfer.Gate
+	hidden bool // 接收清单到达前，探测／哑连接不展示为任务。
 }
 
 /* ── Service ── */
@@ -403,8 +426,11 @@ type task struct {
 // s.mu 保护字段与 map；broadcast 只拿 hub 自己的锁，绝不在持 s.mu 时
 // 做慢 IO（落盘/网络），避免一次广播把整台服务的锁拖住。
 type Service struct {
-	mu  sync.Mutex
-	cfg Config
+	mu             sync.Mutex
+	cfg            Config
+	configSaveMu   sync.Mutex
+	sendLimiter    *transfer.BandwidthLimiter
+	receiveLimiter *transfer.BandwidthLimiter
 
 	// 身份（Start 时确定，之后只读）。
 	fp string
@@ -492,15 +518,17 @@ type driveState struct {
 // 与传输、聊天共用同一张证书——对方看到的「身份码」在任何入口都一致。
 func New(cfg Config) *Service {
 	s := &Service{
-		cfg:          cfg,
-		hub:          newHub(),
-		peers:        make(map[string]PeerInfo),
-		mdnsPeers:    make(map[string]discovery.Peer),
-		unicastPeers: make(map[string]discovery.Peer),
-		tasks:        make(map[string]*task),
-		unread:       make(map[string]int),
-		fp:           transfer.CertificateFingerprint(),
-		nextTask:     1,
+		cfg:            cloneConfig(cfg),
+		sendLimiter:    transfer.NewBandwidthLimiter(cfg.SendLimitBytes),
+		receiveLimiter: transfer.NewBandwidthLimiter(cfg.ReceiveLimitBytes),
+		hub:            newHub(),
+		peers:          make(map[string]PeerInfo),
+		mdnsPeers:      make(map[string]discovery.Peer),
+		unicastPeers:   make(map[string]discovery.Peer),
+		tasks:          make(map[string]*task),
+		unread:         make(map[string]int),
+		fp:             transfer.CertificateFingerprint(),
+		nextTask:       1,
 		// Start 之前（单测直连 handler）也要有可用的 ctx：聊天发送、
 		// 控制帧都从它派生超时。Start 会换成真正的可取消 ctx。
 		ctx:    context.Background(),
@@ -535,6 +563,7 @@ func (s *Service) Start(uiAddr string) (string, error) {
 	}
 	s.startDiscovery()
 	s.loadHistory()
+	s.startTasksSweeper(ctx)
 
 	mux := http.NewServeMux()
 	s.routes(mux)
@@ -592,7 +621,26 @@ func (s *Service) Stop() {
 func (s *Service) Cfg() Config {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cfg
+	return cloneConfig(s.cfg)
+}
+
+func cloneConfig(cfg Config) Config {
+	cfg.Trusted = append([]string(nil), cfg.Trusted...)
+	if cfg.TrustedMeta != nil {
+		meta := make(map[string]TrustedDeviceMeta, len(cfg.TrustedMeta))
+		for fp, value := range cfg.TrustedMeta {
+			meta[fp] = value
+		}
+		cfg.TrustedMeta = meta
+	}
+	return cfg
+}
+
+// 保存锁先于取快照：较早的修改不能在较新的撤销之后写回旧信任表。
+func (s *Service) saveConfig() error {
+	s.configSaveMu.Lock()
+	defer s.configSaveMu.Unlock()
+	return SaveConfig(s.Cfg())
 }
 
 /* ── 设备发现 ── */
@@ -721,14 +769,16 @@ func peerInfoOf(p discovery.Peer) PeerInfo {
 
 func (s *Service) stateLocked() StateDTO {
 	st := StateDTO{
-		Version:          version.Version,
-		DeviceName:       s.cfg.DeviceName,
-		Fingerprint:      s.fp,
-		ShortFingerprint: transfer.ShortFingerprint(s.fp),
-		DestDir:          s.cfg.DestDir,
-		DriveDir:         s.cfg.DriveDir,
-		ListenPort:       s.cfg.ListenPort,
-		UIPort:           s.cfg.UIPort,
+		Version:           version.Version,
+		SendLimitBytes:    s.cfg.SendLimitBytes,
+		ReceiveLimitBytes: s.cfg.ReceiveLimitBytes,
+		DeviceName:        s.cfg.DeviceName,
+		Fingerprint:       s.fp,
+		ShortFingerprint:  transfer.ShortFingerprint(s.fp),
+		DestDir:           s.cfg.DestDir,
+		DriveDir:          s.cfg.DriveDir,
+		ListenPort:        s.cfg.ListenPort,
+		UIPort:            s.cfg.UIPort,
 		// 空串按 zh 下发（页面端 t() 也兜底，但 state 里给规范值省得各处判断）。
 		Language:        normalizeUILanguage(s.cfg.Language),
 		Receiving:       s.receiving,
@@ -811,6 +861,9 @@ func (s *Service) routes(mux *http.ServeMux) {
 	mux.Handle("/api/send", s.guard(http.HandlerFunc(s.handleSend)))
 	mux.Handle("/api/send-text", s.guard(http.HandlerFunc(s.handleSendText)))
 	mux.Handle("/api/cancel", s.guard(http.HandlerFunc(s.handleCancel)))
+	mux.Handle("/api/pause", s.guard(http.HandlerFunc(s.handlePause)))
+	mux.Handle("/api/trusted/devices", s.guard(http.HandlerFunc(s.handleTrustedDevices)))
+	mux.Handle("/api/trusted/device", s.guard(http.HandlerFunc(s.handleTrustedDevice)))
 
 	mux.Handle("/api/chat/contacts", s.guard(http.HandlerFunc(s.handleChatContacts)))
 	mux.Handle("/api/chat/contact", s.guard(http.HandlerFunc(s.handleChatContact)))
@@ -932,11 +985,18 @@ func (s *Service) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case b := <-ch:
-			_, _ = w.Write(b)
+		case b, open := <-ch:
+			if !open {
+				return
+			}
+			if _, err := w.Write(b); err != nil {
+				return
+			}
 			fl.Flush()
 		case <-keepalive.C:
-			_, _ = w.Write([]byte(": ping\n\n"))
+			if _, err := w.Write([]byte(": ping\n\n")); err != nil {
+				return
+			}
 			fl.Flush()
 		}
 	}
@@ -990,20 +1050,28 @@ func okJSON(w http.ResponseWriter, v any) {
 // 「界面写着新值、行为还停在旧值」比报一次错糟得多。
 func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		DeviceName      *string        `json:"deviceName"`
-		DestDir         *string        `json:"destDir"`
-		DriveDir        *string        `json:"driveDir"`
-		DriveUploadPass *string        `json:"driveUploadPass"`
-		ListenPort      *int           `json:"listenPort"`
-		Language        *string        `json:"language"`
-		RequireConfirm  *bool          `json:"requireConfirm"`
-		QuietHours      *QuietHoursCfg `json:"quietHours"`
+		DeviceName        *string        `json:"deviceName"`
+		DestDir           *string        `json:"destDir"`
+		DriveDir          *string        `json:"driveDir"`
+		DriveUploadPass   *string        `json:"driveUploadPass"`
+		ListenPort        *int           `json:"listenPort"`
+		Language          *string        `json:"language"`
+		RequireConfirm    *bool          `json:"requireConfirm"`
+		QuietHours        *QuietHoursCfg `json:"quietHours"`
+		SendLimitBytes    *int64         `json:"sendLimitBytes"`
+		ReceiveLimitBytes *int64         `json:"receiveLimitBytes"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
 		failCode(w, http.StatusBadRequest, errcodeBadReq, "请求格式无效")
 		return
 	}
 
+	for _, limit := range []*int64{in.SendLimitBytes, in.ReceiveLimitBytes} {
+		if limit != nil && (*limit < 0 || *limit > maxTransferLimit) {
+			failCode(w, http.StatusBadRequest, errcodeBadReq, "限速应在 0 到 10240 MiB/s 之间")
+			return
+		}
+	}
 	restartDrive := false
 	bad, badCode := "", errcodeBadReq
 	func() {
@@ -1075,15 +1143,24 @@ func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			s.cfg.QuietHours = qh
 		}
+		if in.SendLimitBytes != nil {
+			s.cfg.SendLimitBytes = *in.SendLimitBytes
+			s.sendLimiter.SetRate(*in.SendLimitBytes)
+		}
+		if in.ReceiveLimitBytes != nil {
+			s.cfg.ReceiveLimitBytes = *in.ReceiveLimitBytes
+			s.receiveLimiter.SetRate(*in.ReceiveLimitBytes)
+		}
 	}()
 	if bad != "" {
 		failCode(w, http.StatusBadRequest, badCode, bad)
 		return
 	}
 
-	cfg := s.Cfg()
-	if err := SaveConfig(cfg); err != nil {
-		logf("配置落盘失败：%v", err)
+	if err := s.saveConfig(); err != nil {
+		s.emitState()
+		failCode(w, http.StatusInternalServerError, "config-save-failed", "设置已更新，但未能保存到磁盘："+err.Error())
+		return
 	}
 
 	// 接收端影响了（名字/目录/端口/开着中）：先停再起，绝不「改了设置、

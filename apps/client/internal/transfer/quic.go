@@ -475,11 +475,12 @@ type ReceiveOptions struct {
 	 *
 	 * 发送侧早有限速（SendOptions.BytesPerSecond）；接收侧此前没有——
 	 * 「别人给我发多快」其实也是本机的体验：一边录屏一边收几个 GB 的
-	 * 电影，磁盘与网卡都被吃满。语义与发送侧一致（平均速率，
-	 * schedule 型限速器 rateLimiter，不用令牌桶——见其注释），
-	 * 限的是整个连接（跨文件累计），不是单文件。
+	 * 电影，磁盘与网卡都被吃满。语义与发送侧一致（平均速率），
+	 * 未提供 Limiter 时限的是整个连接（跨文件累计），不是单文件。
 	 */
 	RateLimitBytes int64
+	// Limiter 非空时优先于 RateLimitBytes；同方向共用实例可合计限速并热更新。
+	Limiter *BandwidthLimiter
 	/**
 	 * ConflictPolicyFor 允许按本连接的清单重定冲突策略（可为空）。
 	 *
@@ -560,6 +561,9 @@ func (g *Gate) Paused() bool {
 
 // Wait 在暂停期间阻塞，直到恢复或被 ctx 取消。
 func (g *Gate) Wait(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if g == nil {
 		return nil
 	}
@@ -594,6 +598,8 @@ type SendOptions struct {
 	 * 限速是礼貌，不是技术妥协：节流点在读盘之后、写流之前，只影响发送节奏。
 	 */
 	BytesPerSecond int64
+	// Limiter 非空时优先于 BytesPerSecond；同方向共用实例可合计限速并热更新。
+	Limiter *BandwidthLimiter
 	// Gate 非空时，数据循环在每个分片前都会等闸门放行（用于暂停/继续）。
 	Gate *Gate
 	/**

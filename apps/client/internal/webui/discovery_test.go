@@ -94,12 +94,12 @@ func TestDiscoveryScanCancelAndConfig(t *testing.T) {
 		<-ctx.Done()
 		return discovery.Peer{}, ctx.Err()
 	}
-	st, err := s.beginDiscoveryScan("192.168.5.20/23", probe)
+	st, err := s.beginDiscoveryScan("83.20.5.20/23", probe)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.stopDiscoveryScan()
-	if st.Target != "192.168.4.0/23" || st.Total != 510 || !st.Running {
+	if st.Target != "83.20.4.0/23" || st.Total != 510 || !st.Running {
 		t.Fatalf("bad scan: %+v", st)
 	}
 	if cfg := LoadConfig(); cfg.DiscoveryTarget != st.Target {
@@ -133,14 +133,19 @@ func TestDiscoveryScanCancelAndConfig(t *testing.T) {
 	if rec := get(t, h, "/api/discovery/state"); rec.Code != 200 {
 		t.Fatal(rec.Code)
 	}
-	// Cancellation must leave the service ready for the next search.
-	_, err = s.beginDiscoveryScan("192.168.4.1", func(context.Context, string) (discovery.Peer, error) { return discovery.Peer{}, errors.New("offline") })
-	if err != nil {
-		t.Fatal(err)
-	}
-	st = waitScan(t, s)
-	if st.Cancelled || st.Found != 0 || st.Checked != 1 {
-		t.Fatalf("empty completed scan: %+v", st)
+	// Cancellation must leave the service ready for searches in every supported range.
+	for _, target := range []string{"192.168.4.1", "83.99.4.1", "100.200.4.1", "10.255.4.1"} {
+		_, err = s.beginDiscoveryScan(target, func(context.Context, string) (discovery.Peer, error) { return discovery.Peer{}, errors.New("offline") })
+		if err != nil {
+			t.Fatal(err)
+		}
+		st = waitScan(t, s)
+		if st.Target != target || st.Cancelled || st.Found != 0 || st.Checked != 1 {
+			t.Fatalf("empty completed scan: %+v", st)
+		}
+		if cfg := LoadConfig(); cfg.DiscoveryTarget != target {
+			t.Fatalf("target not restored: %+v", cfg)
+		}
 	}
 }
 

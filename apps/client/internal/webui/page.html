@@ -238,12 +238,12 @@ td.wrap{white-space:normal;word-break:break-all}
     <div id="no-devices" class="muted small" style="margin-top:8px" data-i18n="ui.devices.empty">还没发现其他设备。对方需要开启接收；跨子网可在下方搜索。</div>
     <div class="row" style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
       <label for="discovery-target" class="muted small" data-i18n="ui.discovery.label">跨网段搜索：</label>
-      <input id="discovery-target" placeholder="192.168.4.0/23" maxlength="48" spellcheck="false" style="width:200px" data-i18n-ph="ui.discovery.targetPh">
+      <input id="discovery-target" placeholder="83.20.4.0/23" maxlength="48" spellcheck="false" style="width:200px" data-i18n-ph="ui.discovery.targetPh">
       <button class="btn ghost" id="discovery-start" data-i18n="ui.discovery.start">搜索</button>
       <button class="btn ghost" id="discovery-cancel" disabled data-i18n="ui.common.cancel">取消</button>
       <span id="discovery-status" class="muted small" role="status" aria-live="polite"></span>
     </div>
-    <div class="muted small" style="margin-top:6px" data-i18n="ui.discovery.hint">填写私有 IPv4 或网段（最多 1024 个地址）。双方需使用支持此功能的版本，且网络路由和防火墙允许 UDP 53318 及传输端口；搜索结果 90 秒后过期，可重新搜索。</div>
+    <div class="muted small" style="margin-top:6px" data-i18n="ui.discovery.hint">支持私有 IPv4（如 10.x.x.x）及 83.x.x.x、100.x.x.x 地址或网段（每次最多 1024 个地址）。双方需使用支持此功能的版本，且网络路由和防火墙允许 UDP 53318 及传输端口；搜索结果 90 秒后过期，可重新搜索。</div>
     <div id="discovery-warning" class="muted small" role="status" style="margin-top:4px"></div>
     <div class="row" style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
       <span class="muted small" data-i18n="ui.devices.manual">手动直连：</span>
@@ -460,6 +460,24 @@ td.wrap{white-space:normal;word-break:break-all}
     <div class="row" style="margin-top:8px"><span class="muted small" data-i18n="ui.settings.langLabel">界面语言：</span><select id="set-lang"><option value="zh">中文</option><option value="en">English</option></select></div>
     <div class="row" style="margin-top:12px"><button class="btn" id="set-save" data-i18n="ui.settings.save">保存设置</button></div>
   </div>
+  <div class="card" id="trusted-card">
+    <h3 data-i18n="ui.trusted.title">受信设备</h3>
+    <div class="muted small" data-i18n="ui.trusted.hint">记住的设备投递时免询问；备注仅存本机，最多 60 个 Unicode 字符，留空保存可清除。</div>
+    <div id="trusted-confirm-off" class="muted small hidden" style="margin-top:6px" data-i18n="ui.trusted.confirmOff">「投递前先问我」当前关闭；撤销信任后，全局确认仍关闭。开启后，下次投递才会重新询问。</div>
+    <div id="trusted-devices" style="margin-top:10px"></div>
+    <div id="no-trusted-devices" class="muted small" role="status" aria-live="polite"></div>
+  </div>
+  <div class="card" id="limits-card">
+    <h3 data-i18n="ui.limits.title">传输限速</h3>
+    <div class="row">
+      <label for="set-send-limit" class="muted small" data-i18n="ui.limits.send">发送上限（MiB/s）：</label>
+      <input id="set-send-limit" type="text" inputmode="decimal" spellcheck="false" style="width:150px" aria-describedby="limits-hint">
+      <label for="set-receive-limit" class="muted small" data-i18n="ui.limits.receive">接收上限（MiB/s）：</label>
+      <input id="set-receive-limit" type="text" inputmode="decimal" spellcheck="false" style="width:150px" aria-describedby="limits-hint">
+      <button class="btn" id="limits-save" data-i18n="ui.limits.save">保存限速</button>
+    </div>
+    <div id="limits-hint" class="muted small" style="margin-top:8px" data-i18n="ui.limits.hint">0 = 不限速；范围 0–10240 MiB/s，支持小数（1 MiB = 1048576 字节，正值最低 1 B/s）。保存后立即作用于运行中的任务，仅限本进程 WebUI 直传文件、文本和历史转寄。</div>
+  </div>
   <div class="card">
     <h3 data-i18n="ui.settings.identity">身份</h3>
     <div class="row"><span class="muted small" data-i18n="ui.settings.fpLabel">身份码（sha256 指纹，发送时用于校验防冒充）：</span></div>
@@ -508,15 +526,16 @@ zh: {
   "ui.incoming.title": "有人想给你发东西",
   "ui.incoming.accept": "接收", "ui.incoming.decline": "拒收",
   "ui.incoming.remember": "记住这台设备，下次不再询问",
+  "ui.incoming.noFingerprint": "对方未提供身份码，无法记住这台设备。",
   "ui.incoming.countdown": "{n} 秒后自动拒收",
   "ui.incoming.withNote": "对方留言：{note}", "ui.incoming.withText": "含剪贴板文本",
   "ui.incoming.pickHint": "勾掉不要的文件可以只收选中的部分",
   "ui.err.peer": "来自 {peer}（{code}）",
   "ui.devices.title": "局域网设备",
   "ui.devices.empty": "还没发现其他设备。对方需要开启接收；跨子网可在下方搜索。",
-  "ui.discovery.label": "跨网段搜索：", "ui.discovery.targetPh": "私有 IP 或网段，如 192.168.4.0/23",
+  "ui.discovery.label": "跨网段搜索：", "ui.discovery.targetPh": "内网 IP 或网段，如 83.20.4.0/23",
   "ui.discovery.start": "搜索", "ui.discovery.starting": "正在开始…", "ui.discovery.cancelling": "正在取消…",
-  "ui.discovery.hint": "填写私有 IPv4 或网段（最多 1024 个地址）。双方需使用支持此功能的版本，且网络路由和防火墙允许 UDP 53318 及传输端口；搜索结果 90 秒后过期，可重新搜索。",
+  "ui.discovery.hint": "支持私有 IPv4（如 10.x.x.x）及 83.x.x.x、100.x.x.x 地址或网段（每次最多 1024 个地址）。双方需使用支持此功能的版本，且网络路由和防火墙允许 UDP 53318 及传输端口；搜索结果 90 秒后过期，可重新搜索。",
   "ui.discovery.idle": "按目标网段查找设备",
   "ui.discovery.progress": "已检查 {checked}/{total}，发现 {found} 台",
   "ui.discovery.done": "搜索完成：发现 {found} 台设备",
@@ -525,7 +544,7 @@ zh: {
   "ui.discovery.invisible": "当前隐身：本机不回应发现请求，仍可主动搜索。",
   "ui.discovery.stopped": "本机接收已关闭，不回应发现请求，仍可主动搜索。",
   "ui.discovery.unavailable": "本机发现端口 UDP 53318 未能监听（可能被占用）。接收和主动搜索仍可用，其他设备暂时无法通过单播搜索找到本机。",
-  "err.discovery-target-invalid": "请输入私有 IPv4 或 CIDR 网段，每次最多 1024 个地址（如 192.168.4.0/23）。",
+  "err.discovery-target-invalid": "请输入私有 IPv4（如 10.x.x.x）、83.x.x.x 或 100.x.x.x 地址/CIDR 网段，每次最多 1024 个地址（如 100.1.4.0/23）。",
   "err.discovery-running": "已有搜索正在进行，请先取消或等待完成。",
   "err.discovery-save-failed": "无法保存搜索目标，请检查配置目录权限。",
   "err.discovery-failed": "搜索未完成，请重试。" ,
@@ -538,6 +557,7 @@ zh: {
   "ui.tasks.title": "传输任务", "ui.tasks.empty": "还没有传输。",
   "ui.tasks.send": "发", "ui.tasks.recv": "收", "ui.tasks.done": "完成", "ui.tasks.doneUnverified": "完成(未校验)",
   "ui.tasks.canceled": "已取消", "ui.tasks.failed": "失败",
+  "ui.tasks.pause": "暂停", "ui.tasks.resume": "继续", "ui.tasks.paused": "已暂停",
   "ui.texts.title": "收到的文本",
   "ui.texts.empty": "还没有收到文本。对方发来的文字会出现在这里，并自动进剪贴板。",
   "ui.texts.copy": "复制", "ui.texts.copiedToast": "收到一段文本，已放进剪贴板",
@@ -660,6 +680,19 @@ zh: {
   "ui.settings.portLabel": "固定接收端口：", "ui.settings.portAuto": "0 = 自动分配",
   "ui.settings.langLabel": "界面语言：", "ui.settings.save": "保存设置",
   "ui.settings.savedToast": "设置已保存（接收端已按新设置重启）",
+  "ui.trusted.title": "受信设备",
+  "ui.trusted.hint": "记住的设备投递时免询问；备注仅存本机，最多 60 个 Unicode 字符，留空保存可清除。",
+  "ui.trusted.confirmOff": "「投递前先问我」当前关闭；撤销信任后，全局确认仍关闭。开启后，下次投递才会重新询问。",
+  "ui.trusted.loading": "正在加载受信设备…", "ui.trusted.empty": "还没有受信设备。接收投递时可勾选「记住这台设备」。",
+  "ui.trusted.loadFailed": "受信设备加载失败；重新进入设置页可重试。",
+  "ui.trusted.unnamed": "未命名设备", "ui.trusted.note": "本机备注", "ui.trusted.noteTooLong": "备注最多 60 个 Unicode 字符。",
+  "ui.trusted.copy": "复制完整指纹", "ui.trusted.save": "保存备注", "ui.trusted.saved": "备注已保存",
+  "ui.trusted.revoke": "撤销信任", "ui.trusted.revoked": "已撤销设备信任",
+  "ui.trusted.revokeAsk": "确定撤销对「{name}」的信任？开启「投递前先问我」时，下次投递会重新询问。",
+  "ui.limits.title": "传输限速", "ui.limits.send": "发送上限（MiB/s）：", "ui.limits.receive": "接收上限（MiB/s）：",
+  "ui.limits.save": "保存限速", "ui.limits.saved": "限速已保存，运行中的任务立即生效",
+  "ui.limits.hint": "0 = 不限速；范围 0–10240 MiB/s，支持小数（1 MiB = 1048576 字节，正值最低 1 B/s）。保存后立即作用于运行中的任务，仅限本进程 WebUI 直传文件、文本和历史转寄。",
+  "ui.limits.invalid": "请输入 0–10240 之间的有限小数（MiB/s）；0 表示不限速。",
   "ui.settings.identity": "身份",
   "ui.settings.fpLabel": "身份码（sha256 指纹，发送时用于校验防冒充）：",
   "ui.settings.about": "说明",
@@ -690,15 +723,16 @@ en: {
   "ui.incoming.title": "Someone wants to send you files",
   "ui.incoming.accept": "Accept", "ui.incoming.decline": "Decline",
   "ui.incoming.remember": "Remember this device (skip the dialog next time)",
+  "ui.incoming.noFingerprint": "The sender did not provide an identity code; this device cannot be remembered.",
   "ui.incoming.countdown": "Auto-reject in {n}s",
   "ui.incoming.withNote": "Note: {note}", "ui.incoming.withText": "Includes clipboard text",
   "ui.incoming.pickHint": "Untick files you don't want to accept only the selection",
   "ui.err.peer": "From {peer} ({code})",
   "ui.devices.title": "LAN devices",
   "ui.devices.empty": "No devices yet. The peer must enable receiving; search below for devices on another subnet.",
-  "ui.discovery.label": "Search subnet:", "ui.discovery.targetPh": "Private IP or CIDR, e.g. 192.168.4.0/23",
+  "ui.discovery.label": "Search subnet:", "ui.discovery.targetPh": "LAN IP or CIDR, e.g. 83.20.4.0/23",
   "ui.discovery.start": "Search", "ui.discovery.starting": "Starting…", "ui.discovery.cancelling": "Cancelling…",
-  "ui.discovery.hint": "Enter a private IPv4 address or CIDR (up to 1024 addresses). Both devices need a version supporting this feature, with routing and firewalls allowing UDP 53318 and transfer ports. Results expire after 90 seconds; search again to refresh them.",
+  "ui.discovery.hint": "Enter a private IPv4 address (e.g. 10.x.x.x), an 83.x.x.x or 100.x.x.x address, or a CIDR within these ranges (up to 1024 addresses per search). Both devices need a version supporting this feature, with routing and firewalls allowing UDP 53318 and transfer ports. Results expire after 90 seconds; search again to refresh them.",
   "ui.discovery.idle": "Find devices in a specific subnet",
   "ui.discovery.progress": "Checked {checked}/{total}, found {found}",
   "ui.discovery.done": "Search complete: found {found} devices",
@@ -707,7 +741,7 @@ en: {
   "ui.discovery.invisible": "Invisible: this device does not answer discovery requests. You can still search.",
   "ui.discovery.stopped": "Receiving is off: this device does not answer discovery requests. You can still search.",
   "ui.discovery.unavailable": "Could not listen on UDP 53318 (possibly in use). Receiving and outbound search still work, but other devices cannot find this device through unicast search yet.",
-  "err.discovery-target-invalid": "Enter a private IPv4 address or CIDR with up to 1024 addresses (e.g. 192.168.4.0/23).",
+  "err.discovery-target-invalid": "Enter a private, 83.x.x.x or 100.x.x.x IPv4 address or CIDR with up to 1024 addresses (e.g. 100.1.4.0/23).",
   "err.discovery-running": "A search is already running. Cancel it or wait for it to finish.",
   "err.discovery-save-failed": "Could not save the search target. Check config folder permissions.",
   "err.discovery-failed": "Search did not finish. Please try again.",
@@ -721,6 +755,7 @@ en: {
   "ui.tasks.title": "Transfers", "ui.tasks.empty": "No transfers yet.",
   "ui.tasks.send": "Send", "ui.tasks.recv": "Recv", "ui.tasks.done": "Done", "ui.tasks.doneUnverified": "Done (unverified)",
   "ui.tasks.canceled": "Canceled", "ui.tasks.failed": "Failed",
+  "ui.tasks.pause": "Pause", "ui.tasks.resume": "Resume", "ui.tasks.paused": "Paused",
   "ui.texts.title": "Received text",
   "ui.texts.empty": "No text yet. Text sent by the other side shows up here and lands in your clipboard.",
   "ui.texts.copy": "Copy", "ui.texts.copiedToast": "Text received — copied to clipboard",
@@ -836,6 +871,19 @@ en: {
   "ui.settings.portLabel": "Fixed listen port:", "ui.settings.portAuto": "0 = auto",
   "ui.settings.langLabel": "Language:", "ui.settings.save": "Save settings",
   "ui.settings.savedToast": "Saved (receiver restarted with the new settings)",
+  "ui.trusted.title": "Trusted devices",
+  "ui.trusted.hint": "Remembered devices skip drop confirmation. Notes stay on this device (60 Unicode characters max); save an empty note to clear it.",
+  "ui.trusted.confirmOff": "Ask before accepting is off. Revoking trust leaves global confirmation off; enable it to be asked again on the next drop.",
+  "ui.trusted.loading": "Loading trusted devices…", "ui.trusted.empty": "No trusted devices. Select Remember this device when accepting a drop.",
+  "ui.trusted.loadFailed": "Could not load trusted devices. Reopen Settings to retry.",
+  "ui.trusted.unnamed": "Unnamed device", "ui.trusted.note": "Local note", "ui.trusted.noteTooLong": "Notes can contain up to 60 Unicode characters.",
+  "ui.trusted.copy": "Copy full fingerprint", "ui.trusted.save": "Save note", "ui.trusted.saved": "Note saved",
+  "ui.trusted.revoke": "Revoke trust", "ui.trusted.revoked": "Device trust revoked",
+  "ui.trusted.revokeAsk": "Revoke trust for “{name}”? With Ask before accepting enabled, the next drop will ask again.",
+  "ui.limits.title": "Transfer speed limits", "ui.limits.send": "Send limit (MiB/s):", "ui.limits.receive": "Receive limit (MiB/s):",
+  "ui.limits.save": "Save limits", "ui.limits.saved": "Limits saved and applied to running tasks",
+  "ui.limits.hint": "0 = unlimited; range 0–10240 MiB/s, decimals allowed (1 MiB = 1048576 bytes; positive values use at least 1 B/s). Applies immediately to running tasks, only for this process's WebUI direct file/text transfers and history forwarding.",
+  "ui.limits.invalid": "Enter a finite decimal from 0 to 10240 (MiB/s); 0 means unlimited.",
   "ui.settings.identity": "Identity",
   "ui.settings.fpLabel": "Identity code (sha256 fingerprint, verifies the sender):",
   "ui.settings.about": "About",
@@ -965,6 +1013,15 @@ var discoveryScan = {};
 var discoverySubmitting = false;
 var discoveryCancelling = false;
 var discoveryTargetEdited = false;
+var trustedDevices = [];
+var trustedLoaded = false;
+var trustedLoadFailed = false;
+var trustedLoadVersion = 0;
+var trustedRows = Object.create(null);  // 按指纹复用行，SSE / 切语言不替换正在编辑的 input。
+var trustedDrafts = Object.create(null);
+var trustedRowNextId = 0;
+var limitDirty = {sendLimitBytes:false, receiveLimitBytes:false};
+var limitsSaving = false;
 
 function isRoomConv(key){
   for(var i=0;i<rooms.length;i++) if(rooms[i].id===key) return rooms[i];
@@ -974,7 +1031,9 @@ function isRoomConv(key){
 /* ───────────────── SSE ───────────────── */
 var es = new EventSource("/api/events");
 es.addEventListener("state", function(e){ state=JSON.parse(e.data); renderState(); });
-es.addEventListener("peers", function(e){ peers=JSON.parse(e.data).peers||[]; renderPeers(); renderChatAddSelect(); });
+es.addEventListener("peers", function(e){ peers=JSON.parse(e.data).peers||[]; renderPeers(); renderChatAddSelect(); renderTrusted(); });
+es.addEventListener("open", function(){ refreshTrusted(); refreshState(); });
+es.addEventListener("trusted-changed", function(){ refreshTrusted(); });
 es.addEventListener("discovery-scan", function(e){ acceptDiscoveryScan(JSON.parse(e.data)); });
 es.addEventListener("tasks", function(e){ tasks=JSON.parse(e.data).tasks||[]; renderTasks(); });
 es.addEventListener("history", function(e){ histItems=JSON.parse(e.data).items||[]; renderHistory(histItems); });
@@ -1053,6 +1112,7 @@ document.querySelectorAll("nav button").forEach(function(b){
     ["transfer","chat","drive","relay","settings"].forEach(function(t){
       $("#tab-"+t).classList.toggle("hidden", t!==b.dataset.tab);
     });
+    if(b.dataset.tab==="settings"){ refreshTrusted(); refreshState(); }
   });
 });
 
@@ -1117,6 +1177,8 @@ function renderState(){
   $("#set-fp").textContent = state.fingerprint;
   $("#drive-dir").value = state.driveDir||"";
   $("#set-lang").value = state.language || "zh";
+  renderTrusted();
+  renderLimits();
   var target=$("#discovery-target");
   if(!discoveryTargetEdited && document.activeElement!==target){
     target.value=state.discoveryTarget||"";
@@ -1175,6 +1237,7 @@ es.addEventListener("transfer:incoming-canceled", function(e){
 // showIncoming 确认弹层：文件清单（pickCapable 时可勾选）、留言、
 // 倒计时。弹层不许点背景关掉——「关掉」等于拒收，必须显式选择。
 function showIncoming(d){
+  var canRemember=!!d.peerFingerprint;
   var list="";
   d.entries.forEach(function(en){
     list+='<div class="pickrow">'+
@@ -1192,7 +1255,8 @@ function showIncoming(d){
     note+
     '<div style="max-height:180px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px 8px;margin-bottom:6px">'+list+'</div>'+
     (d.pickCapable? '<div class="muted small" style="margin-bottom:6px">'+esc(t("ui.incoming.pickHint"))+'</div>' : "")+
-    '<label class="row small" style="cursor:pointer"><input type="checkbox" id="ic-remember">'+esc(t("ui.incoming.remember"))+'</label>'+
+    '<label class="row small" style="cursor:pointer"><input type="checkbox" id="ic-remember"'+(canRemember?"":' disabled aria-describedby="ic-remember-hint"')+'>'+esc(t("ui.incoming.remember"))+'</label>'+
+    (canRemember?"":'<div class="muted small" id="ic-remember-hint">'+esc(t("ui.incoming.noFingerprint"))+'</div>')+
     '<div class="muted small" id="ic-countdown" style="margin-top:8px"></div>'+
     '<div class="foot"><button class="btn danger" id="ic-no">'+esc(t("ui.incoming.decline"))+'</button>'+
     '<button class="btn" id="ic-yes">'+esc(t("ui.incoming.accept"))+" · "+humanBytes(d.totalBytes)+'</button></div>'+
@@ -1221,7 +1285,7 @@ function showIncoming(d){
       if(!picked.length) return; // 全不选 = 不收任何东西，按住不放行
       if(picked.length===d.entries.length) picked=null; // 全选 = 整批
     }
-    respondIncoming(d.id,true,!!(m.querySelector("#ic-remember")||{}).checked,picked);
+    respondIncoming(d.id,true,canRemember && !!(m.querySelector("#ic-remember")||{}).checked,picked);
   };
 }
 function respondIncoming(id,accept,remember,picked){
@@ -1278,25 +1342,45 @@ function addContact(fp, name, addr){
 }
 
 function renderTasks(){
-  var box=$("#tasks"); box.innerHTML="";
+  var box=$("#tasks");
+  // 相同快照不替换按钮，保留焦点并让暂停中的点击不被轮询重绘打断。
+  var renderKey=t("ui.tasks.pause")+JSON.stringify(tasks.map(function(task){
+    return [task.id,task.dir,task.state,task.peer,task.fileName,task.bytesDone,task.bytesTotal,task.verified,task.paused,task.canPause,task.err];
+  }));
+  if(box.taskRenderKey===renderKey) return;
+  box.taskRenderKey=renderKey;
+  box.innerHTML="";
   $("#no-tasks").style.display = tasks.length? "none":"block";
   tasks.forEach(function(task){
-    var pct = task.bytesTotal>0 ? Math.round(100*task.bytesDone/task.bytesTotal) : 0;
+    var pct = task.bytesTotal>0 ? Math.max(0,Math.min(100,Math.round(100*(task.bytesDone||0)/task.bytesTotal))) : 0;
     var d=document.createElement("div");
     d.className="task "+(task.state==="done"?"done":(task.state==="running"?"":"failed"));
-    var st = task.state==="running" ? pct+"%" :
+    var canPause = task.state==="running" && task.dir==="send" && task.canPause;
+    var st = task.state==="running" ? (task.paused?t("ui.tasks.paused"):pct+"%") :
              task.state==="done" ? (task.verified?t("ui.tasks.done"):t("ui.tasks.doneUnverified")) :
              task.state==="canceled" ? t("ui.tasks.canceled") : t("ui.tasks.failed");
     d.innerHTML =
       '<span class="tag">'+(task.dir==="send"?esc(t("ui.tasks.send")):esc(t("ui.tasks.recv")))+'</span>'+
       '<span class="meta">'+esc(task.fileName||task.peer||"")+'</span>'+
       '<div class="pbar'+(task.state!=="running"?" hidden":"")+'"><i style="width:'+pct+'%"></i></div>'+
-      '<span class="st muted">'+st+'</span>'+
+      '<span class="st muted">'+esc(st)+'</span>'+
       '<span class="muted small">'+esc(task.peer||"")+'</span>'+
+      (canPause ? '<button class="btn ghost small task-pause">'+esc(t(task.paused?"ui.tasks.resume":"ui.tasks.pause"))+'</button>' : "")+
       (task.state==="running" ? '<button class="x" title="'+esc(t("ui.common.cancel"))+'">✕</button>' : "")+
       (task.err ? '<span class="small" style="color:var(--err)" title="'+esc(task.err)+'">!</span>' : "");
     if(task.state==="running"){
       d.querySelector(".x").onclick = function(){ api("/api/cancel",{taskId:task.id}).catch(function(e){ toast(e.message,"err"); }); };
+    }
+    if(canPause){
+      var pause=d.querySelector(".task-pause");
+      pause.onclick=function(){
+        var paused=!task.paused;
+        pause.disabled=true;
+        return api("/api/pause",{taskId:task.id,paused:paused}).then(function(){
+          // 有更新的 SSE 快照时以快照为准，避免把已结束任务改回旧状态。
+          if(tasks.indexOf(task)!==-1){ task.paused=paused; renderTasks(); }
+        }).catch(function(e){ pause.disabled=false; toast(e.message,"err"); });
+      };
     }
     box.appendChild(d);
   });
@@ -2558,6 +2642,150 @@ $("#drive-rotate").onclick=function(){
     .catch(function(err){ toast(err.message,"err"); });
 };
 
+/* ───────────────── 受信设备 ───────────────── */
+function refreshTrusted(){
+  var version=++trustedLoadVersion;
+  return api("/api/trusted/devices",{}).then(function(d){
+    if(version!==trustedLoadVersion) return;
+    trustedDevices=d.devices||[];
+    trustedLoaded=true; trustedLoadFailed=false;
+    renderTrusted();
+  }).catch(function(err){
+    if(version!==trustedLoadVersion) return;
+    trustedLoadFailed=true;
+    renderTrusted();
+    toast(err.message,"err");
+  });
+}
+function trustedName(device){
+  for(var i=0;i<peers.length;i++){
+    if(fpEq(peers[i].fingerprint,device.fp) && peers[i].name) return peers[i].name;
+  }
+  return device.name||t("ui.trusted.unnamed");
+}
+function renderTrusted(){
+  var box=$("#trusted-devices"), keep=Object.create(null);
+  $("#trusted-confirm-off").classList.toggle("hidden", !(state && state.requireConfirm===false));
+  trustedDevices.forEach(function(device){
+    var fp=device.fp, key=fp.toLowerCase();
+    keep[key]=true;
+    var row=trustedRows[key];
+    if(!row){
+      var el=document.createElement("div"); el.className="dev"; el.style.marginBottom="8px";
+      // 模板不包含设备数据；名称、备注始终通过 textContent / value 写入。
+      el.innerHTML='<div class="name"></div><div class="muted small mono" data-trusted="fp"></div>'+
+        '<div class="row" style="margin-top:8px"><label class="muted small" data-trusted="label"></label>'+
+        '<input class="grow" style="min-width:120px" data-trusted="note">'+
+        '<button class="btn ghost small" data-trusted="save"></button></div>'+
+        '<div class="row" style="margin-top:8px"><button class="btn ghost small" data-trusted="copy"></button>'+
+        '<button class="btn danger small" data-trusted="revoke"></button></div>';
+      row={el:el, name:el.querySelector(".name"), fp:el.querySelector('[data-trusted="fp"]'),
+        label:el.querySelector('[data-trusted="label"]'), note:el.querySelector('[data-trusted="note"]'),
+        save:el.querySelector('[data-trusted="save"]'), copy:el.querySelector('[data-trusted="copy"]'),
+        revoke:el.querySelector('[data-trusted="revoke"]')};
+      row.note.id="trusted-note-"+(++trustedRowNextId);
+      row.label.htmlFor=row.note.id;
+      trustedRows[key]=row;
+      trustedDrafts[key]={value:device.note||"",dirty:false,saving:false};
+      row.note.oninput=function(){ var draft=trustedDrafts[key]; draft.value=row.note.value; draft.dirty=true; };
+      row.copy.onclick=function(){ copyText(fp); toast(t("ui.common.fpCopiedFull"),"ok"); };
+      row.save.onclick=function(){ return saveTrustedNote(fp); };
+      row.revoke.onclick=function(){
+        var current=trustedDevices.filter(function(d){ return fpEq(d.fp,fp); })[0];
+        if(current) openTrustedRevoke(current);
+      };
+      box.appendChild(el);
+    }
+    var draft=trustedDrafts[key];
+    row.name.textContent=trustedName(device);
+    row.fp.textContent=shortFp(fp);
+    row.label.textContent=t("ui.trusted.note");
+    row.note.placeholder=t("ui.trusted.note");
+    if(!draft.dirty && document.activeElement!==row.note){ row.note.value=device.note||""; draft.value=row.note.value; }
+    row.save.textContent=t("ui.trusted.save"); row.save.disabled=draft.saving;
+    row.copy.textContent=t("ui.trusted.copy");
+    row.revoke.textContent=t("ui.trusted.revoke"); row.revoke.disabled=draft.saving;
+  });
+  Object.keys(trustedRows).forEach(function(key){
+    if(!keep[key]){ trustedRows[key].el.remove(); delete trustedRows[key]; delete trustedDrafts[key]; }
+  });
+  var empty=$("#no-trusted-devices");
+  empty.style.display=trustedLoadFailed || !trustedDevices.length ? "block":"none";
+  empty.textContent=t(trustedLoadFailed?"ui.trusted.loadFailed":(trustedLoaded?"ui.trusted.empty":"ui.trusted.loading"));
+}
+function saveTrustedNote(fp){
+  var key=fp.toLowerCase(), row=trustedRows[key], draft=trustedDrafts[key];
+  if(!row || !draft || draft.saving) return;
+  var note=row.note.value;
+  if(Array.from(note).length>60){ toast(t("ui.trusted.noteTooLong"),"err"); row.note.focus(); return; }
+  draft.value=note; draft.saving=true;
+  renderTrusted();
+  return api("/api/trusted/device",{action:"note",fp:fp,note:note}).then(function(){
+    if(draft.value===note) draft.dirty=false;
+    trustedDevices.forEach(function(d){ if(fpEq(d.fp,fp)) d.note=note; });
+    toast(t("ui.trusted.saved"),"ok");
+    return refreshTrusted();
+  }).catch(function(err){ toast(err.message,"err"); }).then(function(){
+    draft.saving=false; renderTrusted();
+  });
+}
+function openTrustedRevoke(device){
+  var m=modal('<h3>'+esc(t("ui.trusted.revoke"))+'</h3>'+
+    '<div class="muted small">'+esc(t("ui.trusted.revokeAsk",{name:trustedName(device)}))+'</div>'+
+    (state && state.requireConfirm===false ? '<p class="muted small">'+esc(t("ui.trusted.confirmOff"))+'</p>':"")+
+    '<div class="foot"><button class="btn ghost" id="trusted-revoke-cancel">'+esc(t("ui.common.cancel"))+'</button>'+
+    '<button class="btn danger" id="trusted-revoke-go">'+esc(t("ui.trusted.revoke"))+'</button></div>');
+  m.querySelector("#trusted-revoke-cancel").onclick=closeModal;
+  var go=m.querySelector("#trusted-revoke-go");
+  go.onclick=function(){
+    go.disabled=true;
+    return api("/api/trusted/device",{action:"revoke",fp:device.fp}).then(function(){
+      trustedDevices=trustedDevices.filter(function(d){ return !fpEq(d.fp,device.fp); });
+      renderTrusted(); closeModal(); toast(t("ui.trusted.revoked"),"ok");
+      return refreshTrusted();
+    }).catch(function(err){ go.disabled=false; toast(err.message,"err"); });
+  };
+}
+
+/* ───────────────── 独立限速设置（B/s ↔ MiB/s）───────────────── */
+function limitBytes(value){
+  var raw=value.trim();
+  if(!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw)) return null;
+  var mib=Number(raw);
+  if(!isFinite(mib) || mib>10240) return null;
+  // 极小的正小数即使浮点下溢，也不能意外保存成“不限速”。
+  return /[1-9]/.test(raw) ? Math.max(1,Math.round(mib*1048576)) : 0;
+}
+function renderLimits(){
+  [["set-send-limit","sendLimitBytes"],["set-receive-limit","receiveLimitBytes"]].forEach(function(pair){
+    var input=$("#"+pair[0]);
+    if(state && !limitDirty[pair[1]] && document.activeElement!==input){
+      // 避免 1 B/s 被显示成解析器不接受的科学计数法，并保留字节精度。
+      input.value=((state[pair[1]]||0)/1048576).toFixed(20).replace(/\.?0+$/,"");
+    }
+  });
+  $("#limits-save").disabled=limitsSaving || !state;
+}
+$("#set-send-limit").oninput=function(){ limitDirty.sendLimitBytes=true; };
+$("#set-receive-limit").oninput=function(){ limitDirty.receiveLimitBytes=true; };
+$("#limits-save").onclick=function(){
+  if(limitsSaving || !state) return;
+  var send=$("#set-send-limit").value, receive=$("#set-receive-limit").value;
+  var sendBytes=limitBytes(send), receiveBytes=limitBytes(receive);
+  if(sendBytes===null || receiveBytes===null){ toast(t("ui.limits.invalid"),"err"); return; }
+  limitsSaving=true; renderLimits();
+  // 此 payload 必须独立：携带设备名 / 目录 / 端口会触发接收端重启。
+  return api("/api/settings",{sendLimitBytes:sendBytes,receiveLimitBytes:receiveBytes}).then(function(){
+    if($("#set-send-limit").value===send) limitDirty.sendLimitBytes=false;
+    if($("#set-receive-limit").value===receive) limitDirty.receiveLimitBytes=false;
+    state.sendLimitBytes=sendBytes; state.receiveLimitBytes=receiveBytes;
+    toast(t("ui.limits.saved"),"ok");
+    refreshState();
+  }).catch(function(err){ toast(err.message,"err"); }).then(function(){
+    limitsSaving=false; renderLimits();
+  });
+};
+
 /* ───────────────── 设置 ───────────────── */
 $("#set-save").onclick=function(){
   var port=parseInt($("#set-port").value,10); if(isNaN(port)) port=0;
@@ -2577,7 +2805,9 @@ function refreshState(){
     .then(function(st){ state=st; renderState(); });
 }
 refreshState();
-fetch("/api/peers").then(function(r){ return r.json(); }).then(function(d){ peers=d.peers||[]; renderPeers(); renderChatAddSelect(); });
+refreshTrusted();
+renderLimits();
+fetch("/api/peers").then(function(r){ return r.json(); }).then(function(d){ peers=d.peers||[]; renderPeers(); renderChatAddSelect(); renderTrusted(); });
 fetch("/api/history").then(function(r){ return r.json(); }).then(function(d){ histItems=d.items||[]; renderHistory(histItems); });
 api("/api/chat/contacts").then(function(d){ contacts=d.contacts||[]; renderContacts(); }).catch(function(){});
 api("/api/chat/rooms").then(function(d){ rooms=d.rooms||[]; renderContacts(); }).catch(function(){});

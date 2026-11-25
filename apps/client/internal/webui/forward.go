@@ -72,7 +72,7 @@ func (s *Service) handleForward(w http.ResponseWriter, r *http.Request) {
 	if p, ok := s.peerByFingerprint(fp); ok && fp != "" {
 		peerLabel = p.Name
 	}
-	t := s.newTask("send", peerLabel)
+	t, tctx, tcancel := s.newSendTask(peerLabel)
 	s.mu.Lock()
 	t.dto.BytesTotal = total
 	if len(entries) == 1 {
@@ -81,17 +81,15 @@ func (s *Service) handleForward(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	s.emitTasks()
 
-	tctx, tcancel := context.WithCancel(s.ctx)
-	s.mu.Lock()
-	t.cancel = tcancel
-	s.mu.Unlock()
-
 	crash.Guard("webui-forward", func() {
 		defer s.endSend()
+		defer tcancel()
 		res, err := transfer.SendWithOptions(tctx, addr, entries, transfer.SendOptions{
 			ExpectedFingerprint: fp,
 			FromName:            s.Cfg().DeviceName,
 			Note:                strings.TrimSpace(in.Note),
+			Gate:                t.gate,
+			Limiter:             s.sendLimiter,
 		}, func(p transfer.Progress) {
 			s.mu.Lock()
 			t.dto.BytesDone = p.BytesDone

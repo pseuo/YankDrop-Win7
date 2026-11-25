@@ -184,9 +184,9 @@ func (s *Service) beginDiscoveryScan(target string, probe discoveryProbe) (ScanD
 	s.scan = ScanDTO{ID: strconv.FormatUint(s.scanNext, 10), Target: canonical, Running: true, Total: len(hosts)}
 	s.scanCancel, s.scanDone = cancel, done
 	s.cfg.DiscoveryTarget = canonical
-	st, cfg := s.scan, s.cfg
+	st := s.scan
 	s.mu.Unlock()
-	if err := SaveConfig(cfg); err != nil {
+	if err := s.saveConfig(); err != nil {
 		cancel()
 		s.mu.Lock()
 		s.scan.Running, s.scan.Error = false, "discovery-save-failed"

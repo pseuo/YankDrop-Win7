@@ -66,6 +66,9 @@ func Listen(addr string) (*Server, error) {
 		Certificates: []tls.Certificate{selfSignedCert()},
 		NextProtos:   []string{ALPN},
 		MinVersion:   tls.VersionTLS13,
+		// 请求发送端证书以提供可记住的身份，但允许不出示证书的旧客户端。
+		// 有证书时由 TLS 握手证明私钥持有；无证书时指纹保持为空，不信 manifest 自称。
+		ClientAuth: tls.RequestClientCert,
 	}
 
 	ln, err := quic.ListenAddr(addr, tlsConf, &quic.Config{
@@ -181,6 +184,7 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 	 */
 	closeCode, closeReason := quic.ApplicationErrorCode(0), ""
 	defer func() { _ = conn.CloseWithError(closeCode, closeReason) }()
+	defer watchTransferContext(ctx, conn)()
 
 	started := time.Now()
 	policy := normalizeConflictPolicy(opts.ConflictPolicy)
@@ -322,9 +326,11 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 	savedPaths := make([]string, 0, len(names))
 	// savedDigests 与 savedPaths 一一对应（见 Result.Digests）。
 	savedDigests := make([]string, 0, len(names))
-	// 接收限速：整个连接共享一个 schedule 型限速器（跨文件累计平均，
-	// 与发送侧 SendOptions.BytesPerSecond 同一套实现）。
-	lim := newRateLimiter(opts.RateLimitBytes)
+	// 同方向的多个连接可由调用方传入同一个实例；数字参数仍按连接限速。
+	lim := opts.Limiter
+	if lim == nil {
+		lim = newRateLimiter(opts.RateLimitBytes)
+	}
 	var texts []string
 	dedupHits := 0 // 内容去重命中的文件数（内容已存在，本次不重复落盘）
 
@@ -622,10 +628,12 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 				names[i], wantOffset, begin.Offset)
 		}
 
+		// 在公共读取入口节流，文本与 skip/discard 也不能绕过接收上限。
+		data := &bandwidthReader{ctx: ctx, reader: stream, limiter: lim}
 		switch {
 		case plan.skip[i]:
 			// skip：照收并校验，但不落盘、不覆盖已有文件。
-			written, sum, err := receiveToDiscard(stream, meta.Size, lim, func(done int64) {
+			written, sum, err := receiveToDiscard(data, meta.Size, nil, func(done int64) {
 				if onProgress != nil {
 					onProgress(Progress{
 						BytesDone:  total + done,
@@ -642,7 +650,7 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 			diskTotal += written
 
 		case meta.Text:
-			content, sum, err := receiveText(stream, meta.Size)
+			content, sum, err := receiveText(data, meta.Size)
 			if err != nil {
 				return failWith("接收文本条目失败：%v", err)
 			}
@@ -660,7 +668,7 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 				return failWith("创建目录失败：%v", err)
 			}
 
-			written, sum, err := receiveIntoFile(stream, pp, meta.Size, wantOffset, lim, func(done int64) {
+			written, sum, err := receiveIntoFile(data, pp, meta.Size, wantOffset, nil, func(done int64) {
 				if onProgress != nil {
 					onProgress(Progress{
 						BytesDone:  total + done,
@@ -865,41 +873,10 @@ func (s *Server) Receive(ctx context.Context, destDir string, onProgress func(Pr
 	return s.ReceiveWithOptions(ctx, destDir, ReceiveOptions{ConflictPolicy: ConflictRename}, onProgress)
 }
 
-type rateLimiter struct {
-	bps     int64
-	start   time.Time
-	written int64
-}
-
-// skipWaitUnder 是「不值得睡一次定时器」的等待时长下限。
-// Windows 上 time.Sleep 的实际粒度约 15.6ms，睡 2ms 实际睡 15ms+，
-// 反而把速率压低一个数量级；跳过它，差额由下一次一起还。
-const skipWaitUnder = 2 * time.Millisecond
-
-func newRateLimiter(bps int64) *rateLimiter {
-	if bps <= 0 {
-		return nil
-	}
-	return &rateLimiter{bps: bps, start: time.Now()}
-}
-
-func (r *rateLimiter) wait(n int64) {
-	if r == nil || r.bps <= 0 || n <= 0 {
-		return
-	}
-	r.written += n
-	want := time.Duration(float64(r.written) / float64(r.bps) * float64(time.Second))
-	if ahead := want - time.Since(r.start); ahead >= skipWaitUnder {
-		time.Sleep(ahead)
-	}
-}
-
 // limiterBufSize 按限速档位选择数据分片大小。
 //
-// 低速档：每片 ~330ms 的数据量，单次睡眠长，定时器粒度误差 ≤ ~3%
-// （旧版 100ms 一片时误差 ~15%）；下限 32 KiB 保证极低速（<96 KB/s）不至于
-// 一片塞太久。高速档：8 MiB 一片，减少睡眠次数，配合容忍带让
-// 10240 MB/s 的档位真正跑得起来。
+// 低速档每片约 330ms 的数据量，最少 1 字节，避免极低速时一片等待几小时。
+// 高速档最大 8 MiB 一片，减少定时器开销；每轮读取前重新选择以响应热更新。
 func limiterBufSize(bps int64) int {
 	if bps <= 0 {
 		return ChunkSize
@@ -911,8 +888,8 @@ func limiterBufSize(bps int64) int {
 		return ChunkSize
 	default:
 		n := int(bps / 3)
-		if n < 32<<10 {
-			n = 32 << 10
+		if n < 1 {
+			n = 1
 		}
 		if n > ChunkSize {
 			n = ChunkSize

@@ -204,12 +204,14 @@ func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn,
 	quietOn := mode == receiveModeOnline && quietActive(cfg.QuietHours, time.Now())
 
 	opts := transfer.ReceiveOptions{
+		Limiter:        s.receiveLimiter,
 		ConflictPolicy: transfer.ConflictRename,
 		FreeSpace:      func() int64 { return diskfree.Free(dest) },
 		OnStart: func(fileCount int, totalBytes int64) {
 			started = true
 			watchdog.Stop()
 			s.mu.Lock()
+			t.hidden = false
 			t.dto.FileCount = fileCount
 			t.dto.BytesTotal = totalBytes
 			s.mu.Unlock()
@@ -307,22 +309,42 @@ func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn,
 // newTask 登记一笔任务并广播。返回指针直接被收发路径持有：
 // 字段更新必须在持 s.mu 时进行。
 func (s *Service) newTask(dir, peer string) *task {
+	return s.newControlledTask(dir, peer, nil, nil)
+}
+
+func (s *Service) newSendTask(peer string) (*task, context.Context, context.CancelFunc) {
+	s.mu.Lock()
+	parent := s.ctx
+	s.mu.Unlock()
+	ctx, cancel := context.WithCancel(parent)
+	t := s.newControlledTask("send", peer, cancel, transfer.NewGate())
+	return t, ctx, cancel
+}
+
+func (s *Service) newControlledTask(dir, peer string, cancel context.CancelFunc, gate *transfer.Gate) *task {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id := fmt.Sprintf("t%d", s.nextTask)
 	s.nextTask++
-	t := &task{dto: TaskDTO{
+	t := &task{cancel: cancel, gate: gate, hidden: dir == "recv", dto: TaskDTO{
 		ID: id, Dir: dir, State: "running", Peer: peer,
-		StartedAt: time.Now().UnixMilli(),
+		StartedAt: time.Now().UnixMilli(), CanPause: gate != nil,
 	}}
 	s.tasks[id] = t
 	s.taskIDs = append(s.taskIDs, id)
-	// 只保留最近 50 条（页面滚动够看，内存也有限）。
+	// 只淘汰终态记录；暂停中的任务仍需保留取消和继续入口。
 	if len(s.taskIDs) > 50 {
-		for _, old := range s.taskIDs[:len(s.taskIDs)-50] {
-			delete(s.tasks, old)
+		ids := make([]string, 0, len(s.taskIDs))
+		remove := len(s.taskIDs) - 50
+		for _, old := range s.taskIDs {
+			if previous := s.tasks[old]; remove > 0 && previous.dto.State != "running" {
+				delete(s.tasks, old)
+				remove--
+				continue
+			}
+			ids = append(ids, old)
 		}
-		s.taskIDs = append([]string(nil), s.taskIDs[len(s.taskIDs)-50:]...)
+		s.taskIDs = ids
 	}
 	return t
 }
@@ -332,7 +354,7 @@ func (s *Service) emitTasks() {
 	s.mu.Lock()
 	dtos := make([]TaskDTO, 0, len(s.taskIDs))
 	for _, id := range s.taskIDs {
-		if t, ok := s.tasks[id]; ok {
+		if t, ok := s.tasks[id]; ok && !t.hidden {
 			dtos = append(dtos, t.dto)
 		}
 	}
@@ -351,6 +373,10 @@ func (s *Service) endTask(id, state, errMsg string, broadcast bool) {
 	t.dto.State = state
 	t.dto.Err = errMsg
 	t.dto.Verifying = false
+	t.dto.Paused = false
+	t.dto.CanPause = false
+	t.gate = nil
+	t.cancel = nil
 	t.dto.EndedAt = time.Now().UnixMilli()
 	s.mu.Unlock()
 	if broadcast {
@@ -499,7 +525,7 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 	if p, ok := s.peerByFingerprint(fp); ok && fp != "" {
 		peerLabel = p.Name
 	}
-	t := s.newTask("send", peerLabel)
+	t, tctx, tcancel := s.newSendTask(peerLabel)
 	s.mu.Lock()
 	t.dto.BytesTotal = total
 	if len(files) == 1 {
@@ -508,19 +534,16 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	s.emitTasks()
 
-	tctx, tcancel := context.WithCancel(s.ctx)
-	s.mu.Lock()
-	t.cancel = tcancel
-	s.mu.Unlock()
-	s.emitTasks()
-
 	crash.Guard("webui-send", func() {
 		defer s.endSend()
+		defer tcancel()
 		// 临时目录的清理挂在发送结束之后（成功失败都要清）。
 		defer s.cleanupTemp(tmpDir)
 		res, err := transfer.SendWithOptions(tctx, addr, entries, transfer.SendOptions{
 			ExpectedFingerprint: fp,
 			FromName:            s.Cfg().DeviceName,
+			Gate:                t.gate,
+			Limiter:             s.sendLimiter,
 		}, func(p transfer.Progress) {
 			s.mu.Lock()
 			t.dto.BytesDone = p.BytesDone
@@ -608,26 +631,21 @@ func (s *Service) handleSendText(w http.ResponseWriter, r *http.Request) {
 	if p, ok := s.peerByFingerprint(strings.ToLower(in.Fp)); ok && in.Fp != "" {
 		peerLabel = p.Name
 	}
-	t := s.newTask("send", peerLabel)
+	t, tctx, tcancel := s.newSendTask(peerLabel)
 	s.mu.Lock()
 	t.dto.FileName = name
 	t.dto.BytesTotal = info.Size()
 	s.mu.Unlock()
 	s.emitTasks()
 
-	tctx, tcancel := context.WithCancel(s.ctx)
-	s.mu.Lock()
-	t.cancel = tcancel
-	s.mu.Unlock()
-	s.emitTasks()
-
 	crash.Guard("webui-send-text", func() {
 		defer s.endSend()
+		defer tcancel()
 		// 临时文件的清理挂在发送结束之后。
 		defer func() { _ = os.Remove(tmp) }()
 		_, err := transfer.SendWithOptions(tctx, addr,
 			[]transfer.FileEntry{{Name: name, Path: tmp, Size: info.Size(), Text: true}},
-			transfer.SendOptions{ExpectedFingerprint: strings.ToLower(in.Fp), FromName: s.Cfg().DeviceName},
+			transfer.SendOptions{ExpectedFingerprint: strings.ToLower(in.Fp), FromName: s.Cfg().DeviceName, Gate: t.gate, Limiter: s.sendLimiter},
 			nil)
 		if err != nil {
 			state := "failed"
@@ -663,14 +681,48 @@ func (s *Service) handleCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	t, ok := s.tasks[in.TaskID]
-	cancel := t.cancel
-	s.mu.Unlock()
-	if !ok || t.dto.State != "running" || cancel == nil {
+	if !ok || t.dto.State != "running" || t.cancel == nil {
+		s.mu.Unlock()
 		fail(w, http.StatusNotFound, "任务不存在或已结束")
 		return
 	}
+	cancel := t.cancel
+	s.mu.Unlock()
 	cancel()
 	okJSON(w, nil)
+}
+
+// handlePause 显式设置目标状态，重复暂停／继续请求不会反转状态。
+func (s *Service) handlePause(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		TaskID string `json:"taskId"`
+		Paused *bool  `json:"paused"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil || in.Paused == nil {
+		failCode(w, http.StatusBadRequest, errcodeBadReq, "请求格式无效")
+		return
+	}
+	s.mu.Lock()
+	t, ok := s.tasks[in.TaskID]
+	if !ok || t.dto.State != "running" {
+		s.mu.Unlock()
+		fail(w, http.StatusNotFound, "任务不存在或已结束")
+		return
+	}
+	if t.gate == nil || !t.dto.CanPause {
+		s.mu.Unlock()
+		fail(w, http.StatusConflict, "该任务不支持暂停")
+		return
+	}
+	if *in.Paused {
+		t.gate.Pause()
+	} else {
+		t.gate.Resume()
+	}
+	t.dto.Paused = *in.Paused
+	s.mu.Unlock()
+	s.emitTasks()
+	okJSON(w, map[string]any{"ok": true})
 }
 
 // handleReceiveToggle 开关接收端。Stop 等监听真正关闭再返回，

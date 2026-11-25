@@ -55,15 +55,12 @@ const quietCheckInterval = time.Minute
 // DndSnoozeDuration 勿扰小睡时长（与 GUI 托盘同款：1 小时，到点自动恢复）。
 const DndSnoozeDuration = time.Hour
 
-// trustedMax 是「记住的设备」表的容量上限：指纹表落在 ui-settings.json，
-// 512 台设备远超任何一台 Win7 机器会见到的邻居数，防的是恶意灌表。
-const trustedMax = 512
-
 // incomingAsk 是一笔等待人工决策的投递（GUI 的 pendingIncoming 同构）。
 type incomingAsk struct {
-	id     string
-	peerFP string
-	ch     chan transfer.Decision
+	id       string
+	peerFP   string
+	peerName string
+	ch       chan transfer.Decision
 }
 
 // IncomingEntryDTO 是投递清单里一个条目的页面视图。
@@ -122,7 +119,7 @@ func (s *Service) askIncoming(ctx context.Context, offer transfer.Offer) transfe
 		return transfer.Decision{Accept: false}
 	}
 	id := fmt.Sprintf("in%d", time.Now().UnixNano())
-	ask := &incomingAsk{id: id, peerFP: fp, ch: make(chan transfer.Decision, 1)}
+	ask := &incomingAsk{id: id, peerFP: fp, peerName: offer.PeerName, ch: make(chan transfer.Decision, 1)}
 	s.pending = ask
 	s.mu.Unlock()
 
@@ -193,8 +190,11 @@ func (s *Service) respondIncoming(id string, accept, remember bool, picked []int
 		return fmt.Errorf("投递已过期或已处理")
 	}
 	if remember && accept && ask.peerFP != "" {
-		s.rememberTrusted(ask.peerFP)
-		s.hub.broadcast("toast", map[string]string{"text": "已记住这台设备，下次不再询问"})
+		text := "已记住这台设备，下次不再询问"
+		if err := s.rememberTrusted(ask.peerFP, ask.peerName); err != nil {
+			text = "当前进程已记住这台设备，但未能保存；重启后可能仍需确认"
+		}
+		s.hub.broadcast("toast", map[string]string{"text": text})
 	}
 	d := transfer.Decision{Accept: accept}
 	if accept && len(picked) > 0 {
@@ -206,66 +206,6 @@ func (s *Service) respondIncoming(id string, accept, remember bool, picked []int
 	default:
 		return fmt.Errorf("投递已处理")
 	}
-}
-
-// rememberTrusted 把指纹记进 Trusted 表（去重 + 有界），落盘。
-func (s *Service) rememberTrusted(fp string) {
-	fp = strings.ToLower(strings.TrimSpace(fp))
-	if fp == "" {
-		return
-	}
-	s.mu.Lock()
-	for _, x := range s.cfg.Trusted {
-		if x == fp {
-			s.mu.Unlock()
-			return
-		}
-	}
-	if len(s.cfg.Trusted) >= trustedMax {
-		// 挤掉最旧的一条（表头），而不是拒绝记忆——记住设备是用户显式
-		// 动作，静默失败比挤掉一条旧记录更糟。
-		s.cfg.Trusted = append(s.cfg.Trusted[1:], fp)
-	} else {
-		s.cfg.Trusted = append(s.cfg.Trusted, fp)
-	}
-	cfg := s.cfg
-	s.mu.Unlock()
-	if err := SaveConfig(cfg); err != nil {
-		logf("信任表落盘失败：%v", err)
-	}
-}
-
-// forgetTrusted 把指纹移出 Trusted 表。
-func (s *Service) forgetTrusted(fp string) {
-	fp = strings.ToLower(strings.TrimSpace(fp))
-	s.mu.Lock()
-	out := make([]string, 0, len(s.cfg.Trusted))
-	for _, x := range s.cfg.Trusted {
-		if x != fp {
-			out = append(out, x)
-		}
-	}
-	s.cfg.Trusted = out
-	cfg := s.cfg
-	s.mu.Unlock()
-	if err := SaveConfig(cfg); err != nil {
-		logf("信任表落盘失败：%v", err)
-	}
-}
-
-func (s *Service) isTrusted(fp string) bool {
-	fp = strings.ToLower(strings.TrimSpace(fp))
-	if fp == "" {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, x := range s.cfg.Trusted {
-		if x == fp {
-			return true
-		}
-	}
-	return false
 }
 
 /* ── 接收状态（三态）与勿扰小睡 ── */
@@ -298,7 +238,7 @@ func (s *Service) SetReceiveMode(mode string) error {
 		s.cancelDndSnoozeLocked()
 	}
 	s.mu.Unlock()
-	_ = SaveConfig(s.Cfg())
+	_ = s.saveConfig()
 
 	// 广播形态变了（隐身 / 恢复广播）才重启监听；Stop 等真正关闭，
 	// 紧接着的 Start 不会撞端口。
@@ -328,7 +268,7 @@ func (s *Service) ArmDndSnooze() {
 	s.dndTimer = time.AfterFunc(DndSnoozeDuration, func() { s.dndSnoozeFire(gen) })
 	s.cfg.ReceiveMode = receiveModeDND
 	s.mu.Unlock()
-	_ = SaveConfig(s.Cfg())
+	_ = s.saveConfig()
 	s.emitState()
 }
 
@@ -347,7 +287,7 @@ func (s *Service) dndSnoozeFire(gen uint64) {
 	s.cfg.ReceiveMode = restore
 	s.cancelDndSnoozeLocked()
 	s.mu.Unlock()
-	_ = SaveConfig(s.Cfg())
+	_ = s.saveConfig()
 	s.emitState()
 	s.hub.broadcast("toast", map[string]string{"text": "勿扰结束：已恢复在线"})
 }
@@ -372,8 +312,8 @@ func (s *Service) dndSnoozeState() (bool, time.Time) {
 }
 
 // dndSnoozeStateLocked 是 dndSnoozeState 的持锁版本：stateLocked
-//（调用方已持锁）要用它——sync.Mutex 不可重入，嵌套拿锁直接死锁
-//（§16.2 的 peerByFingerprintLocked 是同一个坑）。
+// （调用方已持锁）要用它——sync.Mutex 不可重入，嵌套拿锁直接死锁
+// （§16.2 的 peerByFingerprintLocked 是同一个坑）。
 func (s *Service) dndSnoozeStateLocked() (bool, time.Time) {
 	if s.dndTimer == nil || s.dndRestoreAt.IsZero() {
 		return false, time.Time{}
@@ -450,7 +390,7 @@ func (s *Service) startQuietHoursLoop(ctx context.Context) {
 /* ── HTTP 端点 ── */
 
 // handleIncomingRespond 页面对一笔待确认投递的答复
-//（accept / decline / remember / picked 子集）。
+// （accept / decline / remember / picked 子集）。
 func (s *Service) handleIncomingRespond(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ID       string `json:"id"`

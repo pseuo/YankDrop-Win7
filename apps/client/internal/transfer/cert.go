@@ -82,8 +82,8 @@ func FingerprintOfDER(der []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// PeerFingerprint 从 TLS 连接状态里取对端证书指纹。
-// 对端没出示证书（理论上 QUIC 不会）时返回空串。
+// PeerFingerprint 从已完成握手的 TLS 连接状态里取对端证书指纹。
+// 旧客户端可能不出示证书，此时返回空串，不能用 manifest 自称的身份替代。
 func PeerFingerprint(state tls.ConnectionState) string {
 	if len(state.PeerCertificates) == 0 {
 		return ""

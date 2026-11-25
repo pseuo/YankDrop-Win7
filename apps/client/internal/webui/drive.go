@@ -212,10 +212,9 @@ func (s *Service) handleDrivePass(w http.ResponseWriter, r *http.Request) {
 		token = s.drive.token
 	}
 	s.cfg.DriveUploadPass = strings.TrimSpace(in.Pass)
-	cfg := s.cfg
 	s.mu.Unlock()
 
-	if err := SaveConfig(cfg); err != nil {
+	if err := s.saveConfig(); err != nil {
 		logf("配置落盘失败：%v", err)
 	}
 	if wasActive {

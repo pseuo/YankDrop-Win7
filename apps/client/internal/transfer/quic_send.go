@@ -38,8 +38,10 @@ func dialPeer(ctx context.Context, addr, expectedFingerprint string) (*quic.Conn
 		// 自签证书，无法用 PKI 验证；见 Listen 里的说明。
 		// 这里必须显式跳过系统校验，改为下面的指纹校验。
 		InsecureSkipVerify: true,
-		NextProtos:         []string{ALPN},
-		MinVersion:         tls.VersionTLS13,
+		// 接收端请求客户端证书时出示本机长期身份；旧接收端不请求则不发送。
+		Certificates: []tls.Certificate{selfSignedCert()},
+		NextProtos:   []string{ALPN},
+		MinVersion:   tls.VersionTLS13,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			want := strings.TrimSpace(expectedFingerprint)
 			if want == "" {
@@ -161,11 +163,20 @@ func PullClipboard(ctx context.Context, addr, expectedFingerprint string) (strin
 }
 
 func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts SendOptions, onProgress func(Progress)) (Result, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	conn, err := dialPeer(ctx, addr, opts.ExpectedFingerprint)
 	if err != nil {
 		return Result{}, err
 	}
 	defer func() { _ = conn.CloseWithError(0, "") }()
+	defer watchTransferContext(ctx, conn)()
+
+	// 兼容数字参数，但一笔传输的多个文件不再各自新建限速器。
+	lim := opts.Limiter
+	if lim == nil {
+		lim = newRateLimiter(opts.BytesPerSecond)
+	}
 
 	started := time.Now()
 	// 对端身份同样取自 TLS 层：手动直连第一次没有可信来源，
@@ -193,7 +204,14 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 		err error
 	}
 	ctrlCh := make(chan ctrlMsg, 8)
+	ctrlDone := make(chan struct{})
+	defer func() {
+		cancel()
+		_ = conn.CloseWithError(0, "")
+		<-ctrlDone
+	}()
 	go func() {
+		defer close(ctrlDone)
 		for {
 			msg, err := readControl(ctrlReader)
 			if err != nil {
@@ -446,7 +464,7 @@ func SendWithOptions(ctx context.Context, addr string, files []FileEntry, opts S
 		 * 进度的基数是此前已发送文件的完整大小，不含本文件续传偏移。
 		 * done 已经包含本文件偏移，未选文件的偏移也不应进入基数。
 		 */
-		sum, written, err := sendFileFrom(ctx, stream, f.Path, startAt, opts.BytesPerSecond, opts.Gate, func(done int64, verifying bool) {
+		sum, written, err := sendFileFromWithLimiter(ctx, stream, f.Path, startAt, lim, opts.Gate, func(done int64, verifying bool) {
 			if onProgress != nil {
 				onProgress(Progress{
 					BytesDone:  priorBytes + done,
@@ -550,6 +568,10 @@ waitDigest:
  * 这段读取是纯磁盘 IO，不占网络，通常远快于重新传输。
  */
 func sendFileFrom(ctx context.Context, w io.Writer, path string, startAt int64, bps int64, gate *Gate, onChunk func(done int64, verifying bool)) (string, int64, error) {
+	return sendFileFromWithLimiter(ctx, w, path, startAt, newRateLimiter(bps), gate, onChunk)
+}
+
+func sendFileFromWithLimiter(ctx context.Context, w io.Writer, path string, startAt int64, lim *BandwidthLimiter, gate *Gate, onChunk func(done int64, verifying bool)) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, fmt.Errorf("打开文件失败：%w", err)
@@ -614,22 +636,13 @@ func sendFileFrom(ctx context.Context, w io.Writer, path string, startAt int64, 
 	}
 
 	var sent = startAt
-	/*
-	 * 分片大小按限速档位选，而不是一律 bps/10。
-	 *
-	 * 旧版把每片缩到「约 100ms 的数据量」来保证取消响应，但撞上了两个真实约束：
-	 *  - Windows 定时器粒度 ~15.6ms：低速时每片睡 100ms，误差最高 15%；
-	 *  - 高速时 100ms 的数据量远超 1MiB 分片上限，每次睡 <0.1ms，
-	 *    实际睡的是一整个定时器周期——10240 MB/s 实际只能跑到 ~70 MB/s。
-	 *
-	 * 现在按档位放大分片（低速 ~330ms 一片、高速最大 8MiB 一片），
-	 * 配合 rateLimiter 里「小于 2ms 的等待直接跳过」，误差压到 ~3% 以内，
-	 * 高速档不再被定时器钳死；取消响应仍在亚秒级（见 Gate.Wait）。
-	 */
-	bufSize := limiterBufSize(bps)
+	// 预留常规分片空间，避免从极低速调到不限速后仍然逐字节读写。
+	// 每轮按当前速率缩小实际分片；续传前缀不消费网络额度。
+	bufSize := limiterBufSize(lim.Rate())
+	if bufSize < ChunkSize {
+		bufSize = ChunkSize
+	}
 	buf := make([]byte, bufSize)
-	// 限速器只统计「真正上网的字节」，续传前缀不算进来，否则一上来就要睡很久。
-	lim := newRateLimiter(bps)
 
 	for {
 		// 暂停点放在「读盘之前」：已经读进内存的那一片会照常发完，
@@ -637,14 +650,22 @@ func sendFileFrom(ctx context.Context, w io.Writer, path string, startAt int64, 
 		if err := gate.Wait(ctx); err != nil {
 			return "", sent, err
 		}
-		n, readErr := f.Read(buf)
+		want := limiterBufSize(lim.Rate())
+		if want > len(buf) {
+			want = len(buf)
+		}
+		n, readErr := f.Read(buf[:want])
 		if n > 0 {
 			chunk := buf[:n]
 			if _, err := hasher.Write(chunk); err != nil {
 				return "", sent, fmt.Errorf("计算摘要失败：%w", err)
 			}
-			if lim != nil {
-				lim.wait(int64(n))
+			if err := lim.Wait(ctx, int64(n)); err != nil {
+				return "", sent, err
+			}
+			// 限速期间也可能被暂停；写网络之前再检查一次闸门。
+			if err := gate.Wait(ctx); err != nil {
+				return "", sent, err
 			}
 			if _, err := w.Write(chunk); err != nil {
 				return "", sent, fmt.Errorf("写入流失败：%w", err)
@@ -664,15 +685,3 @@ func sendFileFrom(ctx context.Context, w io.Writer, path string, startAt int64, 
 
 	return hex.EncodeToString(hasher.Sum(nil)), sent, nil
 }
-
-/**
- * rateLimiter 是「按累计字节数反推应耗时」的节流器。
- *
- * 不引 golang.org/x/time/rate：这里只需要一个单调的平均速率，不需要突发桶；
- * 多一个依赖换来的只是更漂亮的 API。
- *
- * 等待策略是「调度表 + 容忍带」：每次按累计字节数算出理想耗时，
- * 落后调度不足 2ms 时直接跳过等待（微睡一次的成本是一整个定时器周期，
- * 不睡反而更准），落后多了再睡满差额。长期平均速率由调度表保证，
- * 短时突发被 QUIC 流控窗口吸收。
- */
