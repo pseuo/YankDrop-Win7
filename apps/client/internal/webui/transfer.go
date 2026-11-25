@@ -50,6 +50,7 @@ func (s *Service) StartReceive() error {
 
 	crash.Guard("webui-receive-loop", func() {
 		defer close(done)
+		defer cancel()
 
 		addr := ":0"
 		if port > 0 {
@@ -75,11 +76,7 @@ func (s *Service) StartReceive() error {
 			// 广播带上聊天端口：对端据此知道「这台设备支持聊天」以及往哪发消息。
 			a, err := discovery.AdvertiseChat(instance, name, actualPort, chatPort, transfer.CertificateFingerprint())
 			if err != nil {
-				_ = server.Close()
-				logf("mDNS 广播失败（端口 %d）：%v", actualPort, err)
-				s.setReceiving(false)
-				s.emitState()
-				return
+				logf("mDNS 广播失败（端口 %d）：%v；保留单播发现与直连", actualPort, err)
 			}
 			adv = a
 		}
@@ -96,13 +93,22 @@ func (s *Service) StartReceive() error {
 		}
 
 		s.mu.Lock()
-		s.recvPort = actualPort
-		s.mu.Unlock()
-		if adv != nil {
-			logf("接收端就绪 port=%d dest=%s chat=%d", actualPort, dest, s.chatPort)
-		} else {
-			logf("接收端就绪（隐身，不广播） port=%d dest=%s", actualPort, dest)
+		if ctx.Err() != nil {
+			s.mu.Unlock()
+			if adv != nil {
+				adv.Stop()
+			}
+			_ = server.Close()
+			return
 		}
+		s.recvPort = actualPort
+		chatPort := s.chatPort
+		s.mu.Unlock()
+		responder := s.startUnicastResponder(ctx, unicastListenAddr())
+		if responder != nil {
+			defer responder.Close()
+		}
+		logf("接收端就绪 port=%d dest=%s chat=%d", actualPort, dest, chatPort)
 		s.emitState()
 
 		// 清掉上次中断遗留、超过 7 天没续传的 .ydpart（后台，不挡启动）。
@@ -395,12 +401,6 @@ func (s *Service) startTasksSweeper(ctx context.Context) {
 // （续传、逐文件 sha256 都依赖可重读的落盘文件）。浏览器先传给本机、
 // 再从本机发给对端，两段都走流式，内存占用恒定。
 func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
-	addr := strings.TrimSpace(r.FormValue("addr"))
-	fp := strings.ToLower(strings.TrimSpace(r.FormValue("fp")))
-	if addr == "" {
-		fail(w, http.StatusBadRequest, "缺少目标地址")
-		return
-	}
 	mr, err := r.MultipartReader()
 	if err != nil {
 		fail(w, http.StatusBadRequest, "请求不是 multipart："+err.Error())
@@ -419,6 +419,7 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 	}
 	files := make([]staged, 0, 4)
 	total := int64(0)
+	var addr, fp string
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -430,7 +431,28 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if part.FileName() == "" {
-			continue // 普通字段（addr/fp 已由 FormValue 缓存，跳过）
+			// 普通字段和文件共用流式解析，不能先调用 FormValue 消耗请求体。
+			field := part.FormName()
+			if field == "addr" || field == "fp" {
+				const maxFieldSize = 64 << 10
+				value, err := io.ReadAll(io.LimitReader(part, maxFieldSize+1))
+				if err != nil {
+					s.cleanupTemp(tmpDir)
+					fail(w, http.StatusBadRequest, "读取上传字段失败："+err.Error())
+					return
+				}
+				if len(value) > maxFieldSize {
+					s.cleanupTemp(tmpDir)
+					fail(w, http.StatusBadRequest, "上传字段过长")
+					return
+				}
+				if field == "addr" {
+					addr = strings.TrimSpace(string(value))
+				} else {
+					fp = strings.ToLower(strings.TrimSpace(string(value)))
+				}
+			}
+			continue
 		}
 		name := sanitizeUploadName(part.FileName())
 		if name == "" {
@@ -451,6 +473,11 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 		}
 		files = append(files, staged{name: name, path: filepath.Join(tmpDir, name), size: n})
 		total += n
+	}
+	if addr == "" {
+		s.cleanupTemp(tmpDir)
+		fail(w, http.StatusBadRequest, "缺少目标地址")
+		return
 	}
 	if len(files) == 0 {
 		s.cleanupTemp(tmpDir)
@@ -677,6 +704,8 @@ func (s *Service) StopReceive() {
 	s.recvDone = nil
 	s.receiving = false
 	s.recvPort = 0
+	s.discoveryReady = false
+	s.discoveryError = ""
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -696,6 +725,7 @@ func (s *Service) setReceiving(v bool) {
 	s.receiving = v
 	if !v {
 		s.recvPort = 0
+		s.discoveryReady = false
 	}
 	s.mu.Unlock()
 }

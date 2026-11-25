@@ -62,10 +62,12 @@ type Config struct {
 	DestDir         string
 	DriveDir        string
 	DriveUploadPass string
-		// Language 是页面界面语言（"zh" / "en"）；空串按 zh 处理。
-		// 落 ui-settings.json；空值按中文显示。
+	// Language 是页面界面语言（"zh" / "en"）；空串按 zh 处理。
+	// 落 ui-settings.json；空值按中文显示。
 
 	Language string
+	// DiscoveryTarget 记住最后一次有效的跨网段搜索目标，不自动扫描。
+	DiscoveryTarget string
 	// ListenPort 是 QUIC 传输监听端口（0 = 系统分配），与 GUI 同义。
 	ListenPort int
 	// UIPort 是本地界面端口（0 = 默认 8588）。
@@ -172,6 +174,7 @@ func LoadConfig() Config {
 			ReceiveMode     string         `json:"receiveMode"`
 			QuietHours      *QuietHoursCfg `json:"quietHours"`
 			Trusted         []string       `json:"trusted"`
+			DiscoveryTarget string         `json:"discoveryTarget"`
 		}
 		if json.Unmarshal(b, &disk) == nil {
 			if strings.TrimSpace(disk.DeviceName) != "" {
@@ -206,6 +209,9 @@ func LoadConfig() Config {
 			}
 			if disk.Trusted != nil {
 				cfg.Trusted = disk.Trusted
+			}
+			if target, _, err := discovery.ParseScanTarget(disk.DiscoveryTarget); err == nil {
+				cfg.DiscoveryTarget = target
 			}
 		}
 	}
@@ -318,8 +324,14 @@ type StateDTO struct {
 	Receiving        bool          `json:"receiving"`
 	ReceivePort      int           `json:"receivePort"`
 	ChatReady        bool          `json:"chatReady"`
+	ChatPort         int           `json:"chatPort"`
+	ChatAddresses    []string      `json:"chatAddresses"`
 	UploadPassSet    bool          `json:"uploadPassSet"`
 	Drive            DriveStateDTO `json:"drive"`
+	DiscoveryTarget  string        `json:"discoveryTarget"`
+	DiscoveryReady   bool          `json:"discoveryReady"`
+	DiscoveryError   string        `json:"discoveryError"`
+	DiscoveryScan    ScanDTO       `json:"discoveryScan"`
 	// 接收状态与确认制（receive.go）：页面画三态开关、勿扰时段
 	// 输入框与状态徽标全靠这几个字段。
 	ReceiveMode    string        `json:"receiveMode"`
@@ -340,6 +352,7 @@ type ChatContactDTO struct {
 	Addr       string `json:"addr,omitempty"`
 	ChatPort   int    `json:"chatPort,omitempty"`
 	ManualAddr string `json:"manualAddr,omitempty"`
+	ChatAddr   string `json:"chatAddr,omitempty"`
 	Compatible bool   `json:"compatible"`
 	Pinned     bool   `json:"pinned"`
 	// Unread 是这个会话的未读条数（ui 页面角标用）。
@@ -399,9 +412,17 @@ type Service struct {
 	// SSE 广播。
 	hub *hub
 
-	// 设备发现。
-	browseCancel context.CancelFunc
-	peers        map[string]PeerInfo // key = addr
+	// 设备发现：各来源独立保存，再合并成页面与聊天共用的设备表。
+	browseCancel   context.CancelFunc
+	peers          map[string]PeerInfo // key = addr
+	mdnsPeers      map[string]discovery.Peer
+	unicastPeers   map[string]discovery.Peer
+	discoveryReady bool
+	discoveryError string
+	scan           ScanDTO
+	scanNext       uint64
+	scanCancel     context.CancelFunc
+	scanDone       chan struct{}
 
 	// 接收端。
 	recvSrv    *transfer.Server
@@ -411,9 +432,10 @@ type Service struct {
 	recvPort   int
 
 	// 聊天。
-	chatSrv  *chat.Server
-	chatPort int
-	chatMu   sync.Mutex // 串行化发送（与 desktop.ChatSend 同一语义）
+	chatSrv       *chat.Server
+	chatPort      int
+	chatAddresses []string
+	chatMu        sync.Mutex // 串行化发送（与 desktop.ChatSend 同一语义）
 
 	// rooms 是群聊编排层（chatroom.Hub，与 GUI 共用同一份实现）。
 	// 本 Service 以 chatroom.Env 身份接入（见 room.go 的粘合点）。
@@ -470,13 +492,15 @@ type driveState struct {
 // 与传输、聊天共用同一张证书——对方看到的「身份码」在任何入口都一致。
 func New(cfg Config) *Service {
 	s := &Service{
-		cfg:      cfg,
-		hub:      newHub(),
-		peers:    make(map[string]PeerInfo),
-		tasks:    make(map[string]*task),
-		unread:   make(map[string]int),
-		fp:       transfer.CertificateFingerprint(),
-		nextTask: 1,
+		cfg:          cfg,
+		hub:          newHub(),
+		peers:        make(map[string]PeerInfo),
+		mdnsPeers:    make(map[string]discovery.Peer),
+		unicastPeers: make(map[string]discovery.Peer),
+		tasks:        make(map[string]*task),
+		unread:       make(map[string]int),
+		fp:           transfer.CertificateFingerprint(),
+		nextTask:     1,
 		// Start 之前（单测直连 handler）也要有可用的 ctx：聊天发送、
 		// 控制帧都从它派生超时。Start 会换成真正的可取消 ctx。
 		ctx:    context.Background(),
@@ -548,6 +572,7 @@ func (s *Service) Stop() {
 	s.mu.Lock()
 	cancel := s.cancel
 	s.mu.Unlock()
+	s.stopDiscoveryScan()
 	s.StopReceive()
 	s.stopChat()
 	s.stopDrive()
@@ -582,68 +607,63 @@ func (s *Service) startDiscovery() {
 
 	crash.Guard("webui-discovery", func() {
 		browser, err := discovery.Browse(ctx)
+		var events <-chan discovery.Peer
+		var errs <-chan error
 		if err != nil {
 			logf("mDNS 搜索失败：%v", err)
-			return
+		} else {
+			defer browser.Close()
+			events, errs = browser.Events(), browser.Errors()
 		}
-		defer browser.Close()
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case p := <-browser.Events():
+			case p, ok := <-events:
+				if !ok {
+					events = nil
+					continue
+				}
 				s.upsertPeer(p)
-			case err := <-browser.Errors():
+			case err, ok := <-errs:
+				if !ok {
+					errs = nil
+					continue
+				}
 				logf("mDNS 出错：%v", err)
-			case <-time.After(200 * time.Millisecond):
-				s.syncPeers(browser.Set())
+			case <-ticker.C:
+				if browser != nil {
+					s.syncPeers(browser.Set())
+				} else {
+					s.syncPeers(nil)
+				}
 			}
 		}
 	})
 }
 
 func (s *Service) upsertPeer(p discovery.Peer) {
-	info := peerInfoOf(p)
 	s.mu.Lock()
-	old, had := s.peers[info.Addr]
-	s.peers[info.Addr] = info
+	s.mdnsPeers[p.Addr()] = p
+	changed := s.mergePeersLocked(time.Now())
 	snapshot := s.snapshotPeersLocked()
 	s.mu.Unlock()
-	if !had || old != info {
-		s.hub.broadcast("peers", map[string]any{"peers": snapshot})
-		// 设备表变了：主机给「建群 / 加人时离线」的成员补发 invite。
-		s.retryPendingInvites()
-	}
+	s.emitPeerChanges(changed, snapshot)
 }
 
-// syncPeers 以 mDNS 的当前全集为准双向同步：多出来的删掉（对方关机
-// 不能留一张永远点不动的卡片）。
+// syncPeers 只替换 mDNS 来源；单播搜索结果单独按 TTL 淘汰。
 func (s *Service) syncPeers(list []discovery.Peer) {
-	next := make(map[string]PeerInfo, len(list))
-	for _, p := range list {
-		next[p.Addr()] = peerInfoOf(p)
-	}
 	s.mu.Lock()
-	changed := len(next) != len(s.peers)
-	if !changed {
-		for k, v := range next {
-			old, ok := s.peers[k]
-			if !ok || old != v {
-				changed = true
-				break
-			}
-		}
+	s.mdnsPeers = make(map[string]discovery.Peer, len(list))
+	for _, p := range list {
+		s.mdnsPeers[p.Addr()] = p
 	}
-	if changed {
-		s.peers = next
-	}
+	changed := s.mergePeersLocked(time.Now())
 	snapshot := s.snapshotPeersLocked()
 	s.mu.Unlock()
-	if changed {
-		s.hub.broadcast("peers", map[string]any{"peers": snapshot})
-		// 设备表变了：主机给「建群 / 加人时离线」的成员补发 invite。
-		s.retryPendingInvites()
-	}
+	s.emitPeerChanges(changed, snapshot)
 }
 
 func (s *Service) snapshotPeersLocked() []PeerInfo {
@@ -710,11 +730,17 @@ func (s *Service) stateLocked() StateDTO {
 		ListenPort:       s.cfg.ListenPort,
 		UIPort:           s.cfg.UIPort,
 		// 空串按 zh 下发（页面端 t() 也兜底，但 state 里给规范值省得各处判断）。
-		Language:      normalizeUILanguage(s.cfg.Language),
-		Receiving:     s.receiving,
-		ReceivePort:   s.recvPort,
-		ChatReady:     s.chatSrv != nil && s.chatPort > 0,
-		UploadPassSet: s.cfg.DriveUploadPass != "",
+		Language:        normalizeUILanguage(s.cfg.Language),
+		Receiving:       s.receiving,
+		ReceivePort:     s.recvPort,
+		ChatReady:       s.chatSrv != nil && s.chatPort > 0,
+		ChatPort:        s.chatPort,
+		ChatAddresses:   append([]string{}, s.chatAddresses...),
+		UploadPassSet:   s.cfg.DriveUploadPass != "",
+		DiscoveryTarget: s.cfg.DiscoveryTarget,
+		DiscoveryReady:  s.discoveryReady && s.receiving && normalizeReceiveMode(s.cfg.ReceiveMode) != receiveModeInvisible,
+		DiscoveryError:  s.discoveryError,
+		DiscoveryScan:   s.scan,
 	}
 	if s.drive != nil {
 		st.Drive = DriveStateDTO{
@@ -770,6 +796,9 @@ func (s *Service) routes(mux *http.ServeMux) {
 		writeJSON(w, map[string]any{"items": items})
 	})
 
+	mux.HandleFunc("/api/discovery/state", s.handleDiscoveryState)
+	mux.Handle("/api/discovery/scan", s.guard(http.HandlerFunc(s.handleDiscoveryScan)))
+	mux.Handle("/api/discovery/cancel", s.guard(http.HandlerFunc(s.handleDiscoveryCancel)))
 	mux.Handle("/api/settings", s.guard(http.HandlerFunc(s.handleSettings)))
 	mux.Handle("/api/receive", s.guard(http.HandlerFunc(s.handleReceiveToggle)))
 	// 接收确认制与三态接收（receive.go）。

@@ -258,10 +258,17 @@ func TestManualChatContactHTTPValidationAndOfflineSend(t *testing.T) {
 
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(s.chatPort))
 	fp := strings.ToLower(s.fp)
-	if rec := postJSON(t, h, "/api/chat/contact", map[string]any{
-		"action": "add", "fp": fp, "name": "手动好友", "addr": addr,
-	}); rec.Code != http.StatusOK {
-		t.Fatalf("正确地址和指纹应可添加：%d %s", rec.Code, rec.Body.String())
+	rec := postJSON(t, h, "/api/chat/contact", map[string]any{
+		"action": "add", "name": "手动好友", "addr": addr,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("只填地址应自动探测并添加：%d %s", rec.Code, rec.Body.String())
+	}
+	var added struct {
+		FP string `json:"fp"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &added); err != nil || added.FP != fp {
+		t.Fatalf("添加结果应返回真实证书指纹：%s", rec.Body.String())
 	}
 	c, ok := chat.FindContact(fp)
 	if !ok || c.ChatAddr != addr {
@@ -276,11 +283,19 @@ func TestManualChatContactHTTPValidationAndOfflineSend(t *testing.T) {
 	found := false
 	for _, contact := range dto.Contacts {
 		if contact.FP == fp {
-			found = contact.ManualAddr == addr
+			found = contact.ManualAddr == addr && contact.ChatAddr == addr
 		}
 	}
 	if !found {
 		t.Fatalf("联系人 DTO 未带手动地址：%+v", dto.Contacts)
+	}
+	if rec := postJSON(t, h, "/api/chat/contact", map[string]any{
+		"action": "add", "addr": addr,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("已保存地址应继续校验并可再次添加：%d %s", rec.Code, rec.Body.String())
+	}
+	if saved, _ := chat.FindContact(fp); saved.Name != "手动好友" {
+		t.Fatalf("再次添加不应覆盖已有备注：%+v", saved)
 	}
 
 	wrongFP := strings.Repeat("0", 64)
@@ -298,6 +313,12 @@ func TestManualChatContactHTTPValidationAndOfflineSend(t *testing.T) {
 	for _, bad := range []map[string]any{
 		{"action": "add", "fp": fp, "addr": "127.0.0.1"},
 		{"action": "add", "fp": "1234", "addr": addr},
+		{"action": "add", "addr": "127.0.0.1"},
+		{"action": "add", "addr": "127.0.0.1:0"},
+		{"action": "add", "addr": "127.0.0.1:65536"},
+		{"action": "add"},
+		{"action": "rename", "name": "缺少身份"},
+		{"action": "remove"},
 	} {
 		if rec := postJSON(t, h, "/api/chat/contact", bad); rec.Code != http.StatusBadRequest {
 			t.Errorf("无效手动联系人请求应拒绝：%d %s", rec.Code, rec.Body.String())

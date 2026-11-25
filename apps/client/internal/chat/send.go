@@ -137,14 +137,25 @@ func dialChat(ctx context.Context, addr, expectedFingerprint string) (*quic.Conn
 	})
 }
 
-// VerifyAddress performs only the chat QUIC/TLS handshake. The expected
-// fingerprint is checked by the same pinned TLS config used for messages.
-func VerifyAddress(ctx context.Context, addr, expectedFingerprint string) error {
+// ProbeAddress 从聊天 QUIC/TLS 握手取得对端实际指纹。首次连接可不传
+// expectedFingerprint；已有身份时沿用消息发送的指纹校验，不另开探测连接。
+func ProbeAddress(ctx context.Context, addr, expectedFingerprint string) (string, error) {
 	conn, err := dialChat(ctx, addr, expectedFingerprint)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return conn.CloseWithError(0, "")
+	defer func() { _ = conn.CloseWithError(0, "") }()
+	fp := transfer.PeerFingerprint(conn.ConnectionState().TLS)
+	if fp == "" {
+		return "", errors.New("对端没有出示设备证书")
+	}
+	return fp, nil
+}
+
+// VerifyAddress 保留原有只校验地址的接口。
+func VerifyAddress(ctx context.Context, addr, expectedFingerprint string) error {
+	_, err := ProbeAddress(ctx, addr, expectedFingerprint)
+	return err
 }
 
 // runExchange 完成一次「hello → frame → (payload) → 读响应」的小会话，

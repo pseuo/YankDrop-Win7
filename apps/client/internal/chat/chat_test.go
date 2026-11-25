@@ -146,6 +146,31 @@ func TestFingerprintMismatch(t *testing.T) {
 	}
 }
 
+func TestProbeAddressReturnsCertificateFingerprint(t *testing.T) {
+	srv, err := Listen("127.0.0.1:0", func(string, string, Frame, []byte, Reply) (int64, error) {
+		t.Error("地址探测不应投递聊天消息")
+		return 0, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	want := transfer.CertificateFingerprint()
+	for _, pin := range []string{"", want} {
+		fp, err := ProbeAddress(context.Background(), srv.Addr(), pin)
+		if err != nil || fp != want {
+			t.Fatalf("探测应返回实际指纹：%q %v", fp, err)
+		}
+	}
+	wrong := strings.Repeat("0", 64)
+	if wrong == want {
+		wrong = strings.Repeat("1", 64)
+	}
+	if fp, err := ProbeAddress(context.Background(), srv.Addr(), wrong); err == nil || fp != "" {
+		t.Fatalf("错误的已知指纹应拒绝：%q %v", fp, err)
+	}
+}
+
 func writeFile(path string, data []byte) error {
 	return os.WriteFile(path, data, 0o600)
 }

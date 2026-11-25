@@ -235,7 +235,16 @@ td.wrap{white-space:normal;word-break:break-all}
   <div class="card">
     <h3 data-i18n="ui.devices.title">局域网设备</h3>
     <div id="devices"></div>
-    <div id="no-devices" class="muted small" style="margin-top:8px" data-i18n="ui.devices.empty">还没发现其他设备——对方也需要开着拽一下（同一片局域网）。</div>
+    <div id="no-devices" class="muted small" style="margin-top:8px" data-i18n="ui.devices.empty">还没发现其他设备。对方需要开启接收；跨子网可在下方搜索。</div>
+    <div class="row" style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+      <label for="discovery-target" class="muted small" data-i18n="ui.discovery.label">跨网段搜索：</label>
+      <input id="discovery-target" placeholder="192.168.4.0/23" maxlength="48" spellcheck="false" style="width:200px" data-i18n-ph="ui.discovery.targetPh">
+      <button class="btn ghost" id="discovery-start" data-i18n="ui.discovery.start">搜索</button>
+      <button class="btn ghost" id="discovery-cancel" disabled data-i18n="ui.common.cancel">取消</button>
+      <span id="discovery-status" class="muted small" role="status" aria-live="polite"></span>
+    </div>
+    <div class="muted small" style="margin-top:6px" data-i18n="ui.discovery.hint">填写私有 IPv4 或网段（最多 1024 个地址）。双方需使用支持此功能的版本，且网络路由和防火墙允许 UDP 53318 及传输端口；搜索结果 90 秒后过期，可重新搜索。</div>
+    <div id="discovery-warning" class="muted small" role="status" style="margin-top:4px"></div>
     <div class="row" style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
       <span class="muted small" data-i18n="ui.devices.manual">手动直连：</span>
       <input id="manual-addr" placeholder="IP:端口" data-i18n-ph="ui.devices.addrPh" style="width:170px">
@@ -269,6 +278,11 @@ td.wrap{white-space:normal;word-break:break-all}
 
 <!-- ═══════════ 聊天 ═══════════ -->
 <section id="tab-chat" class="hidden">
+  <div class="card">
+    <h3 data-i18n="ui.chat.localTitle">本机聊天地址</h3>
+    <div id="chat-local-addresses" class="row"></div>
+    <div class="muted small" style="margin-top:6px" data-i18n="ui.chat.localHint">把这里的 IP:聊天端口发给对方，在“手动添加”中填写即可。</div>
+  </div>
   <div id="chat">
     <div id="conv-list">
       <div class="head">
@@ -277,13 +291,12 @@ td.wrap{white-space:normal;word-break:break-all}
           <button class="btn ghost small" id="chat-add-btn" data-i18n="ui.chat.add">加好友</button>
         </div>
         <div class="row" style="margin-top:6px">
-          <input id="chat-manual-addr" class="grow small" placeholder="IP:聊天端口" data-i18n-ph="ui.chat.manualAddrPh">
+          <input id="chat-manual-addr" class="grow small mono" style="min-width:0;width:120px" placeholder="IP:聊天端口" data-i18n-ph="ui.chat.manualAddrPh">
           <button class="btn ghost small" id="chat-manual-add-btn" data-i18n="ui.chat.manualAdd">手动添加</button>
         </div>
-        <div class="muted small" style="margin-top:4px" data-i18n="ui.chat.manualHint">填写聊天端口和完整 64 位指纹；验证对端证书后才会添加。</div>
+        <div class="muted small" style="margin-top:4px" data-i18n="ui.chat.manualHint">只需填写 IP:聊天端口，连接成功后自动获取并保存指纹。</div>
         <div class="row" style="margin-top:6px">
-          <input id="chat-manual-fp" class="grow small mono" maxlength="64" spellcheck="false" placeholder="完整 SHA-256 指纹" data-i18n-ph="ui.chat.manualFpPh">
-          <input id="chat-manual-name" class="small" maxlength="60" placeholder="备注名（可选）" data-i18n-ph="ui.chat.manualNamePh">
+          <input id="chat-manual-name" class="grow small" style="min-width:0;width:100%" maxlength="60" placeholder="备注名（可选）" data-i18n-ph="ui.chat.manualNamePh">
         </div>
         <div class="row" style="margin-top:6px">
           <button class="btn ghost small" id="btn-new-room" data-i18n="ui.chat.newRoom">👥 发起群聊</button>
@@ -314,6 +327,11 @@ td.wrap{white-space:normal;word-break:break-all}
           <button class="btn ghost small" id="conv-rename" data-i18n="ui.chat.rename">备注</button>
           <button class="btn danger small hidden" id="conv-leave" data-i18n="ui.chat.leave">退群</button>
           <button class="btn danger small" id="conv-remove" data-i18n="ui.chat.remove">删除</button>
+        </div>
+        <div id="conv-address" class="convbar hidden" style="flex-wrap:wrap">
+          <span class="muted" data-i18n="ui.chat.peerAddress">好友聊天地址：</span>
+          <span id="conv-address-text" class="mono" style="overflow-wrap:anywhere"></span>
+          <button id="conv-address-copy" class="btn ghost small" data-i18n="ui.common.copy">复制</button>
         </div>
         <div id="conv-notice" class="convbar hidden"></div>
         <div id="conv-gap" class="convbar hidden">
@@ -495,7 +513,22 @@ zh: {
   "ui.incoming.pickHint": "勾掉不要的文件可以只收选中的部分",
   "ui.err.peer": "来自 {peer}（{code}）",
   "ui.devices.title": "局域网设备",
-  "ui.devices.empty": "还没发现其他设备——对方也需要开着拽一下（同一片局域网）。",
+  "ui.devices.empty": "还没发现其他设备。对方需要开启接收；跨子网可在下方搜索。",
+  "ui.discovery.label": "跨网段搜索：", "ui.discovery.targetPh": "私有 IP 或网段，如 192.168.4.0/23",
+  "ui.discovery.start": "搜索", "ui.discovery.starting": "正在开始…", "ui.discovery.cancelling": "正在取消…",
+  "ui.discovery.hint": "填写私有 IPv4 或网段（最多 1024 个地址）。双方需使用支持此功能的版本，且网络路由和防火墙允许 UDP 53318 及传输端口；搜索结果 90 秒后过期，可重新搜索。",
+  "ui.discovery.idle": "按目标网段查找设备",
+  "ui.discovery.progress": "已检查 {checked}/{total}，发现 {found} 台",
+  "ui.discovery.done": "搜索完成：发现 {found} 台设备",
+  "ui.discovery.cancelled": "已取消：检查 {checked}/{total}，发现 {found} 台",
+  "ui.discovery.none": "未找到设备。请确认对方版本、接收状态、目标地址、路由和防火墙。",
+  "ui.discovery.invisible": "当前隐身：本机不回应发现请求，仍可主动搜索。",
+  "ui.discovery.stopped": "本机接收已关闭，不回应发现请求，仍可主动搜索。",
+  "ui.discovery.unavailable": "本机发现端口 UDP 53318 未能监听（可能被占用）。接收和主动搜索仍可用，其他设备暂时无法通过单播搜索找到本机。",
+  "err.discovery-target-invalid": "请输入私有 IPv4 或 CIDR 网段，每次最多 1024 个地址（如 192.168.4.0/23）。",
+  "err.discovery-running": "已有搜索正在进行，请先取消或等待完成。",
+  "err.discovery-save-failed": "无法保存搜索目标，请检查配置目录权限。",
+  "err.discovery-failed": "搜索未完成，请重试。" ,
   "ui.devices.manual": "手动直连：", "ui.devices.addrPh": "IP:端口",
   "ui.devices.fpPh": "身份码（可选，防冒充）",
   "ui.devices.sendFile": "发文件", "ui.devices.sendText": "发文本", "ui.devices.chat": "聊天", "ui.devices.add": "加好友",
@@ -524,9 +557,15 @@ zh: {
   "ui.text.title": "发文本给 {name}", "ui.text.ph": "对方收到后直接进剪贴板",
   "ui.text.startedToast": "已开始发送",
   "ui.chat.add": "加好友", "ui.chat.noCandidates1v1": "（附近没有可聊天的设备）", "ui.chat.newRoom": "👥 发起群聊",
-  "ui.chat.manualAdd": "手动添加", "ui.chat.manualAddrPh": "IP:聊天端口", "ui.chat.manualFpPh": "完整 SHA-256 指纹", "ui.chat.manualNamePh": "备注名（可选）",
-  "ui.chat.manualHint": "填写聊天端口和完整 64 位指纹；验证对端证书后才会添加。", "ui.chat.manualOffline": "已配置手动地址 · 可尝试连接",
-  "ui.chat.manualInvalid": "请填写 IP:聊天端口和完整 64 位指纹", "ui.chat.manualAdded": "已验证并添加好友", "ui.chat.manualAddFailed": "手动添加失败：",
+  "ui.chat.manualAdd": "手动添加", "ui.chat.manualAddrPh": "IP:聊天端口", "ui.chat.manualNamePh": "备注名（可选）",
+  "ui.chat.manualHint": "只需填写 IP:聊天端口，连接成功后自动获取并保存指纹。", "ui.chat.manualOffline": "手动直连 · 未发现在线状态",
+  "ui.chat.manualInvalid": "请填写对方的 IP:聊天端口", "ui.chat.manualAdded": "已连接并添加好友", "ui.chat.manualAddFailed": "手动添加失败：",
+  "ui.chat.manualConnecting": "正在连接…", "ui.chat.localTitle": "本机聊天地址",
+  "ui.chat.localHint": "把这里的 IP:聊天端口发给对方，在“手动添加”中填写即可。多网卡时选择双方可达的地址。",
+  "ui.chat.localNotReady": "聊天服务尚未就绪", "ui.chat.localNoIP": "聊天端口 {port}；未找到可分享的本机 IPv4 地址，请检查网络连接。",
+  "ui.chat.copyAddress": "复制地址", "ui.chat.addressCopied": "已复制聊天地址",
+  "ui.chat.peerAddress": "好友聊天地址：", "ui.chat.addressUnknown": "暂未记录地址；对方在线时可自动获取。",
+  "ui.chat.manualStatus": "手动地址可直连，发送时检查连接状态。" ,
   "ui.chat.search": "🔍 搜索消息", "ui.chat.searchTitle": "搜索聊天记录",
   "ui.chat.searchPh": "关键词（Enter 搜索）", "ui.chat.searchEmpty": "没有匹配的消息",
   "ui.chat.searchAll": "全部会话", "ui.chat.pin": "置顶 / 取消置顶", "ui.chat.pinnedTag": "置顶",
@@ -656,7 +695,22 @@ en: {
   "ui.incoming.pickHint": "Untick files you don't want to accept only the selection",
   "ui.err.peer": "From {peer} ({code})",
   "ui.devices.title": "LAN devices",
-  "ui.devices.empty": "No devices yet — the other side needs YankDrop running on the same LAN.",
+  "ui.devices.empty": "No devices yet. The peer must enable receiving; search below for devices on another subnet.",
+  "ui.discovery.label": "Search subnet:", "ui.discovery.targetPh": "Private IP or CIDR, e.g. 192.168.4.0/23",
+  "ui.discovery.start": "Search", "ui.discovery.starting": "Starting…", "ui.discovery.cancelling": "Cancelling…",
+  "ui.discovery.hint": "Enter a private IPv4 address or CIDR (up to 1024 addresses). Both devices need a version supporting this feature, with routing and firewalls allowing UDP 53318 and transfer ports. Results expire after 90 seconds; search again to refresh them.",
+  "ui.discovery.idle": "Find devices in a specific subnet",
+  "ui.discovery.progress": "Checked {checked}/{total}, found {found}",
+  "ui.discovery.done": "Search complete: found {found} devices",
+  "ui.discovery.cancelled": "Cancelled: checked {checked}/{total}, found {found}",
+  "ui.discovery.none": "No devices found. Check the peer version, receiving mode, target address, routing and firewall.",
+  "ui.discovery.invisible": "Invisible: this device does not answer discovery requests. You can still search.",
+  "ui.discovery.stopped": "Receiving is off: this device does not answer discovery requests. You can still search.",
+  "ui.discovery.unavailable": "Could not listen on UDP 53318 (possibly in use). Receiving and outbound search still work, but other devices cannot find this device through unicast search yet.",
+  "err.discovery-target-invalid": "Enter a private IPv4 address or CIDR with up to 1024 addresses (e.g. 192.168.4.0/23).",
+  "err.discovery-running": "A search is already running. Cancel it or wait for it to finish.",
+  "err.discovery-save-failed": "Could not save the search target. Check config folder permissions.",
+  "err.discovery-failed": "Search did not finish. Please try again.",
   "ui.devices.manual": "Manual connect:", "ui.devices.addrPh": "IP:port",
   "ui.devices.fpPh": "Identity code (optional, anti-spoof)",
   "ui.devices.sendFile": "Send files", "ui.devices.sendText": "Send text", "ui.devices.chat": "Chat", "ui.devices.add": "Add friend",
@@ -686,9 +740,15 @@ en: {
   "ui.text.title": "Send text to {name}", "ui.text.ph": "Lands straight in their clipboard",
   "ui.text.startedToast": "Started",
   "ui.chat.add": "Add friend", "ui.chat.noCandidates1v1": "(no chat-capable devices nearby)", "ui.chat.newRoom": "👥 New group",
-  "ui.chat.manualAdd": "Add manually", "ui.chat.manualAddrPh": "IP:chat port", "ui.chat.manualFpPh": "Full SHA-256 fingerprint", "ui.chat.manualNamePh": "Display name (optional)",
-  "ui.chat.manualHint": "Enter the chat port and full 64-character fingerprint. The peer certificate is verified before adding.", "ui.chat.manualOffline": "Manual address configured · connection can be tried",
-  "ui.chat.manualInvalid": "Enter an IP:chat-port address and full 64-character fingerprint", "ui.chat.manualAdded": "Friend verified and added", "ui.chat.manualAddFailed": "Manual add failed: ",
+  "ui.chat.manualAdd": "Add manually", "ui.chat.manualAddrPh": "IP:chat port", "ui.chat.manualNamePh": "Display name (optional)",
+  "ui.chat.manualHint": "Enter only IP:chat-port. The fingerprint is retrieved and saved when the connection succeeds.", "ui.chat.manualOffline": "Manual connection · presence unknown",
+  "ui.chat.manualInvalid": "Enter the peer's IP:chat-port address", "ui.chat.manualAdded": "Connected and friend added", "ui.chat.manualAddFailed": "Manual add failed: ",
+  "ui.chat.manualConnecting": "Connecting…", "ui.chat.localTitle": "My chat address",
+  "ui.chat.localHint": "Share this IP:chat-port address so the other person can add you manually. With multiple adapters, choose an address reachable from both devices.",
+  "ui.chat.localNotReady": "Chat service is not ready yet", "ui.chat.localNoIP": "Chat port {port}; no shareable local IPv4 address found. Check your network connection.",
+  "ui.chat.copyAddress": "Copy address", "ui.chat.addressCopied": "Chat address copied",
+  "ui.chat.peerAddress": "Friend's chat address:", "ui.chat.addressUnknown": "No address saved yet; it can be found when the peer is online.",
+  "ui.chat.manualStatus": "A manual address is available; the connection is checked when sending.",
   "ui.chat.search": "🔍 Search", "ui.chat.searchTitle": "Search messages",
   "ui.chat.searchPh": "Keyword (Enter to search)", "ui.chat.searchEmpty": "No matching messages",
   "ui.chat.searchAll": "All conversations", "ui.chat.pin": "Pin / unpin", "ui.chat.pinnedTag": "Pinned",
@@ -901,6 +961,10 @@ var receivedTexts = [];
 var histItems = [];   // 最近一次 /api/history 快照（语言切换重刷用）
 var unreadTotal = 0;
 var flashTimer = null;
+var discoveryScan = {};
+var discoverySubmitting = false;
+var discoveryCancelling = false;
+var discoveryTargetEdited = false;
 
 function isRoomConv(key){
   for(var i=0;i<rooms.length;i++) if(rooms[i].id===key) return rooms[i];
@@ -911,6 +975,7 @@ function isRoomConv(key){
 var es = new EventSource("/api/events");
 es.addEventListener("state", function(e){ state=JSON.parse(e.data); renderState(); });
 es.addEventListener("peers", function(e){ peers=JSON.parse(e.data).peers||[]; renderPeers(); renderChatAddSelect(); });
+es.addEventListener("discovery-scan", function(e){ acceptDiscoveryScan(JSON.parse(e.data)); });
 es.addEventListener("tasks", function(e){ tasks=JSON.parse(e.data).tasks||[]; renderTasks(); });
 es.addEventListener("history", function(e){ histItems=JSON.parse(e.data).items||[]; renderHistory(histItems); });
 es.addEventListener("chat-contacts", function(e){ contacts=JSON.parse(e.data).contacts||[]; renderContacts(); });
@@ -930,15 +995,15 @@ es.addEventListener("chat-typing", function(e){
   var d=JSON.parse(e.data);
   if(currentConv && d.room && d.room===currentConv){
     // 群：提示真正在输入的人（帧 Actor 经主机转交保留）。
-    var t=$("#typing-line"); t.textContent=t2safe(d.room, d.actor);
-    t.classList.remove("hidden");
+    var typingLine=$("#typing-line"); typingLine.textContent=t2safe(d.room, d.actor);
+    typingLine.classList.remove("hidden");
     clearTimeout(typingTimer);
-    typingTimer=setTimeout(function(){ t.classList.add("hidden"); },4000);
+    typingTimer=setTimeout(function(){ typingLine.classList.add("hidden"); },4000);
   }else if(currentConv && !currentRoom && d.peerFp===currentConv){
-    var t=$("#typing-line"); t.textContent=t("chat.typingHint");
-    t.classList.remove("hidden");
+    var typingLine=$("#typing-line"); typingLine.textContent=t("chat.typingHint");
+    typingLine.classList.remove("hidden");
     clearTimeout(typingTimer);
-    typingTimer=setTimeout(function(){ t.classList.add("hidden"); },4000);
+    typingTimer=setTimeout(function(){ typingLine.classList.add("hidden"); },4000);
   }
 });
 es.addEventListener("chat-react", function(e){
@@ -1052,6 +1117,13 @@ function renderState(){
   $("#set-fp").textContent = state.fingerprint;
   $("#drive-dir").value = state.driveDir||"";
   $("#set-lang").value = state.language || "zh";
+  var target=$("#discovery-target");
+  if(!discoveryTargetEdited && document.activeElement!==target){
+    target.value=state.discoveryTarget||"";
+  }
+  acceptDiscoveryScan(state.discoveryScan||{});
+  renderDiscovery();
+  renderLocalChatAddresses();
 }
 // quietUIInit：定时勿扰的输入框只在首屏填一次——state 快照随任何
 // 广播都会来一遍，不能每次都覆盖用户正在编辑的时段。
@@ -1208,23 +1280,23 @@ function addContact(fp, name, addr){
 function renderTasks(){
   var box=$("#tasks"); box.innerHTML="";
   $("#no-tasks").style.display = tasks.length? "none":"block";
-  tasks.forEach(function(t){
-    var pct = t.bytesTotal>0 ? Math.round(100*t.bytesDone/t.bytesTotal) : 0;
+  tasks.forEach(function(task){
+    var pct = task.bytesTotal>0 ? Math.round(100*task.bytesDone/task.bytesTotal) : 0;
     var d=document.createElement("div");
-    d.className="task "+(t.state==="done"?"done":(t.state==="running"?"":"failed"));
-    var st = t.state==="running" ? pct+"%" :
-             t.state==="done" ? (t.verified?t("ui.tasks.done"):t("ui.tasks.doneUnverified")) :
-             t.state==="canceled" ? t("ui.tasks.canceled") : t("ui.tasks.failed");
+    d.className="task "+(task.state==="done"?"done":(task.state==="running"?"":"failed"));
+    var st = task.state==="running" ? pct+"%" :
+             task.state==="done" ? (task.verified?t("ui.tasks.done"):t("ui.tasks.doneUnverified")) :
+             task.state==="canceled" ? t("ui.tasks.canceled") : t("ui.tasks.failed");
     d.innerHTML =
-      '<span class="tag">'+(t.dir==="send"?esc(t("ui.tasks.send")):esc(t("ui.tasks.recv")))+'</span>'+
-      '<span class="meta">'+esc(t.fileName||t.peer||"")+'</span>'+
-      '<div class="pbar'+(t.state!=="running"?" hidden":"")+'"><i style="width:'+pct+'%"></i></div>'+
+      '<span class="tag">'+(task.dir==="send"?esc(t("ui.tasks.send")):esc(t("ui.tasks.recv")))+'</span>'+
+      '<span class="meta">'+esc(task.fileName||task.peer||"")+'</span>'+
+      '<div class="pbar'+(task.state!=="running"?" hidden":"")+'"><i style="width:'+pct+'%"></i></div>'+
       '<span class="st muted">'+st+'</span>'+
-      '<span class="muted small">'+esc(t.peer||"")+'</span>'+
-      (t.state==="running" ? '<button class="x" title="'+esc(t("ui.common.cancel"))+'">✕</button>' : "")+
-      (t.err ? '<span class="small" style="color:var(--err)" title="'+esc(t.err)+'">!</span>' : "");
-    if(t.state==="running"){
-      d.querySelector(".x").onclick = function(){ api("/api/cancel",{taskId:t.id}).catch(function(e){ toast(e.message,"err"); }); };
+      '<span class="muted small">'+esc(task.peer||"")+'</span>'+
+      (task.state==="running" ? '<button class="x" title="'+esc(t("ui.common.cancel"))+'">✕</button>' : "")+
+      (task.err ? '<span class="small" style="color:var(--err)" title="'+esc(task.err)+'">!</span>' : "");
+    if(task.state==="running"){
+      d.querySelector(".x").onclick = function(){ api("/api/cancel",{taskId:task.id}).catch(function(e){ toast(e.message,"err"); }); };
     }
     box.appendChild(d);
   });
@@ -1301,6 +1373,60 @@ function renderTexts(){
   }
 }
 
+/* ───────────────── 跨网段搜索 ───────────────── */
+function acceptDiscoveryScan(next){
+  if(discoveryScan.id){
+    if(!next.id || Number(next.id)<Number(discoveryScan.id)) return;
+    if(next.id===discoveryScan.id){
+      if((next.checked||0)<(discoveryScan.checked||0)) return;
+      if(!discoveryScan.running && next.running) return;
+      if(discoveryScan.cancelled) next.cancelled=true;
+    }
+  }
+  discoveryScan=next;
+  renderDiscovery();
+}
+function renderDiscovery(){
+  var d=discoveryScan, busy=!!d.running;
+  $("#discovery-target").disabled=busy||discoverySubmitting;
+  $("#discovery-start").disabled=busy||discoverySubmitting;
+  $("#discovery-cancel").disabled=!busy||discoveryCancelling||!!d.cancelled;
+  var text=t("ui.discovery.idle");
+  if(discoverySubmitting) text=t("ui.discovery.starting");
+  else if(busy && (discoveryCancelling||d.cancelled)) text=t("ui.discovery.cancelling");
+  else if(busy) text=t("ui.discovery.progress",d);
+  else if(d.error) text=t("err."+d.error);
+  else if(d.cancelled) text=t("ui.discovery.cancelled",d);
+  else if(d.id) text=d.found ? t("ui.discovery.done",d) : t("ui.discovery.none");
+  $("#discovery-status").textContent=text;
+  var warning="";
+  if(state){
+    if(!state.receiving) warning=t("ui.discovery.stopped");
+    else if(state.receiveMode==="invisible") warning=t("ui.discovery.invisible");
+    else if(state.discoveryError) warning=t("ui.discovery.unavailable");
+  }
+  $("#discovery-warning").textContent=warning;
+}
+$("#discovery-target").oninput=function(){ discoveryTargetEdited=true; };
+$("#discovery-target").onkeydown=function(e){
+  if(e.key==="Enter" && !$("#discovery-start").disabled) $("#discovery-start").click();
+};
+$("#discovery-start").onclick=function(){
+  discoverySubmitting=true; renderDiscovery();
+  api("/api/discovery/scan",{target:$("#discovery-target").value.trim()}).then(function(d){
+    discoveryTargetEdited=false;
+    $("#discovery-target").value=d.target;
+    acceptDiscoveryScan(d);
+  }).catch(function(err){ toast(err.message,"err"); })
+    .then(function(){ discoverySubmitting=false; renderDiscovery(); });
+};
+$("#discovery-cancel").onclick=function(){
+  discoveryCancelling=true; renderDiscovery();
+  api("/api/discovery/cancel",{}).then(acceptDiscoveryScan)
+    .catch(function(err){ toast(err.message,"err"); })
+    .then(function(){ discoveryCancelling=false; renderDiscovery(); });
+};
+
 /* ───────────────── 手动直连 ───────────────── */
   $("#manual-send-file").onclick = function(){
   var addr=$("#manual-addr").value.trim();
@@ -1365,6 +1491,35 @@ function openTextModal(addr, fp, label){
 }
 
 /* ───────────────── 聊天 ───────────────── */
+function renderLocalChatAddresses(){
+  var box=$("#chat-local-addresses"); box.innerHTML="";
+  var addrs=(state&&state.chatAddresses)||[];
+  if(!state || !state.chatReady){ box.textContent=t("ui.chat.localNotReady"); return; }
+  if(!addrs.length){ box.textContent=t("ui.chat.localNoIP",{port:state.chatPort}); return; }
+  addrs.forEach(function(addr){
+    var row=document.createElement("div"); row.className="row";
+    var text=document.createElement("span"); text.className="mono"; text.textContent=addr;
+    var copy=document.createElement("button"); copy.className="btn ghost small";
+    copy.textContent=t("ui.chat.copyAddress");
+    copy.onclick=function(){ copyText(addr); toast(t("ui.chat.addressCopied"),"ok"); };
+    row.appendChild(text); row.appendChild(copy); box.appendChild(row);
+  });
+}
+function renderContactMeta(){
+  if(!currentConv || currentRoom) return;
+  var c=null;
+  contacts.forEach(function(x){ if(x.fp===currentConv) c=x; });
+  if(c) $("#conv-name").textContent=c.name||shortFp(c.fp);
+  $("#conv-online").textContent=c&&c.online ? "" :
+    (c&&c.manualAddr ? t("ui.chat.manualStatus") : t("ui.chat.convOffline"));
+  var addr=c&&(c.chatAddr||c.manualAddr)||"";
+  $("#conv-address").classList.remove("hidden");
+  $("#conv-address-text").textContent=addr||t("ui.chat.addressUnknown");
+  $("#conv-address-copy").disabled=!addr;
+  $("#conv-address-copy").onclick=function(){
+    if(addr){ copyText(addr); toast(t("ui.chat.addressCopied"),"ok"); }
+  };
+}
 function renderChatAddSelect(){
   var sel=$("#chat-add-src");
   // 排除自己：mDNS 回环会把自己的广播也收进设备表（真机 + 双实例都能看到），
@@ -1384,22 +1539,30 @@ $("#chat-add-btn").onclick=function(){
 };
 $("#chat-manual-add-btn").onclick=function(){
   var addr=$("#chat-manual-addr").value.trim();
-  var fp=$("#chat-manual-fp").value.trim();
   var name=$("#chat-manual-name").value.trim();
-  if(!addr || !fp){ toast(t("ui.chat.manualInvalid"),"err"); return; }
-  var button=$("#chat-manual-add-btn");
-  button.disabled=true;
-  api("/api/chat/contact",{action:"add",fp:fp,name:name,addr:addr})
-    .then(function(){
+  if(!addr){ toast(t("ui.chat.manualInvalid"),"err"); return; }
+  var button=$("#chat-manual-add-btn"), fp="";
+  button.disabled=true; button.textContent=t("ui.chat.manualConnecting");
+  $("#chat-manual-addr").disabled=true;
+  $("#chat-manual-name").disabled=true;
+  api("/api/chat/contact",{action:"add",name:name,addr:addr})
+    .then(function(result){
+      fp=result.fp;
       toast(t("ui.chat.manualAdded"),"ok");
       $("#chat-manual-addr").value="";
-      $("#chat-manual-fp").value="";
       $("#chat-manual-name").value="";
       return api("/api/chat/contacts");
     })
-    .then(function(result){ contacts=result.contacts||[]; renderContacts(); openConversation(fp.toLowerCase()); })
+    .then(function(result){ contacts=result.contacts||[]; renderContacts(); openConversation(fp); })
     .catch(function(err){ toast(t("ui.chat.manualAddFailed")+err.message,"err"); })
-    .then(function(){ button.disabled=false; });
+    .then(function(){
+      button.disabled=false; button.textContent=t("ui.chat.manualAdd");
+      $("#chat-manual-addr").disabled=false;
+      $("#chat-manual-name").disabled=false;
+    });
+};
+$("#chat-manual-addr").onkeydown=function(e){
+  if(e.key==="Enter" && !$("#chat-manual-add-btn").disabled) $("#chat-manual-add-btn").click();
 };
 
 function renderContacts(){
@@ -1442,14 +1605,17 @@ function renderContacts(){
     }
     var ava=isRoom? t("ui.chat.groupAvatar") : (it.name ? it.name.trim().charAt(0).toUpperCase() : "?");
     var pinned=((it.r&&it.r.pinned)||(it.c&&it.c.pinned))? ' <span class="tag">'+esc(t("ui.chat.pinnedTag"))+'</span>' : "";
+    var chatAddr=!isRoom&&(it.c.chatAddr||it.c.manualAddr)||"";
+    var addrLine=chatAddr ? '<div class="muted small mono" style="overflow:hidden;text-overflow:ellipsis" title="'+esc(chatAddr)+'">'+esc(chatAddr)+'</div>' : "";
     d.innerHTML=
       '<div class="ava'+(isRoom?" group":"")+'">'+esc(ava)+'</div>'+
       '<div class="nm'+offlineCls+'">'+esc(it.name||shortFp(it.id))+pinned+
-        '<div class="muted small">'+esc(sub)+'</div></div>'+
+        '<div class="muted small">'+esc(sub)+'</div>'+addrLine+'</div>'+
       (it.unread? '<span class="ub">'+it.unread+'</span>' : "");
     d.onclick=function(){ openConversation(it.id); };
     box.appendChild(d);
   });
+  renderContactMeta();
 }
 
 function openConversation(key){
@@ -1467,7 +1633,7 @@ function openConversation(key){
   $("#conv-fp").textContent=shortFp(key);
   $("#conv-fp").title=key;
   $("#conv-fp").onclick=function(){ copyText(key); toast(t("ui.chat.fpCopiedToast"),"ok"); };
-  $("#conv-online").textContent=c&&c.online?"":t("ui.chat.convOffline");
+  renderContactMeta();
   $("#conv-members").classList.add("hidden");
   $("#conv-rename").classList.remove("hidden");
   $("#conv-leave").classList.add("hidden");
@@ -1492,6 +1658,7 @@ function openRoom(r){
   $("#conv-empty").classList.add("hidden");
   $("#conv-active").classList.remove("hidden");
   $("#conv-name").textContent=r.name;
+  $("#conv-address").classList.add("hidden");
   $("#conv-fp").classList.add("hidden");
   $("#conv-members").classList.remove("hidden");
   $("#conv-rename").classList.add("hidden");

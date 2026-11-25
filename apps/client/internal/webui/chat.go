@@ -49,11 +49,14 @@ func (s *Service) startChat() error {
 	if err != nil {
 		return fmt.Errorf("聊天服务启动失败：%w", err)
 	}
+	port := srv.Port()
+	addresses := localChatAddresses(port)
 	s.mu.Lock()
 	s.chatSrv = srv
-	s.chatPort = srv.Port()
+	s.chatPort = port
+	s.chatAddresses = addresses
 	s.mu.Unlock()
-	logf("聊天服务就绪 port=%d", s.chatPort)
+	logf("聊天服务就绪 port=%d", port)
 	return nil
 }
 
@@ -63,6 +66,7 @@ func (s *Service) stopChat() {
 	srv := s.chatSrv
 	s.chatSrv = nil
 	s.chatPort = 0
+	s.chatAddresses = nil
 	s.mu.Unlock()
 	if srv != nil {
 		_ = srv.Close()
@@ -105,12 +109,16 @@ func (s *Service) chatContactsLocked() []ChatContactDTO {
 			Pinned:     c.Pinned,
 			Online:     false,
 			ManualAddr: c.ChatAddr,
+			ChatAddr:   c.ChatAddr,
 		}
 		if peer, ok := s.peerByFingerprintLocked(c.FP); ok {
 			dto.Online = true
 			dto.Addr = peer.Addr
 			dto.ChatPort = peer.ChatPort
 			dto.Compatible = peer.Compatible
+			if host, _, err := net.SplitHostPort(peer.Addr); err == nil && peer.ChatPort > 0 {
+				dto.ChatAddr = net.JoinHostPort(host, strconv.Itoa(peer.ChatPort))
+			}
 		}
 		dto.Unread = s.unread[fpKeyOf(c.FP)]
 		out = append(out, dto)
@@ -133,15 +141,8 @@ func validChatFingerprint(fp string) bool {
 }
 
 func validateChatAddr(addr string) error {
-	host, portText, err := net.SplitHostPort(addr)
-	if err != nil || net.ParseIP(strings.Trim(host, "[]")) == nil {
-		return fmt.Errorf("聊天地址必须是 IP:端口（IPv6 请使用 [地址]:端口）")
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil || port < 1 || port > 65535 {
-		return fmt.Errorf("聊天端口必须在 1 到 65535 之间")
-	}
-	return nil
+	_, err := canonicalChatAddr(addr)
+	return err
 }
 
 func (s *Service) emitChatContacts() {
@@ -159,8 +160,8 @@ func (s *Service) handleChatContacts(w http.ResponseWriter, r *http.Request) {
 	okJSON(w, map[string]any{"contacts": list})
 }
 
-// handleChatContact 增 / 改 / 删一位好友。指纹必填：没有指纹的「好友」
-// 既无法验证也无法回信，等于一个错误。
+// handleChatContact 增 / 改 / 删一位好友。手动添加只需地址，指纹从
+// 同一次 TLS 握手取得并保存；显式指纹和已保存地址继续执行身份校验。
 func (s *Service) handleChatContact(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Action string `json:"action"` // add / rename / remove
@@ -173,8 +174,8 @@ func (s *Service) handleChatContact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fp := strings.ToLower(strings.TrimSpace(in.FP))
-	if fp == "" {
-		fail(w, http.StatusBadRequest, "缺少设备指纹")
+	if fp == "" && !(in.Action == "add" && strings.TrimSpace(in.Addr) != "") {
+		fail(w, http.StatusBadRequest, "缺少设备指纹或聊天地址")
 		return
 	}
 	switch in.Action {
@@ -182,22 +183,39 @@ func (s *Service) handleChatContact(w http.ResponseWriter, r *http.Request) {
 		display := strings.TrimSpace(in.Name)
 		addr := strings.TrimSpace(in.Addr)
 		if addr != "" {
-			if !validChatFingerprint(fp) {
+			if fp != "" && !validChatFingerprint(fp) {
 				fail(w, http.StatusBadRequest, "设备指纹必须是完整的 64 位十六进制字符串")
 				return
 			}
-			if err := validateChatAddr(addr); err != nil {
+			canonical, err := canonicalChatAddr(addr)
+			if err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			if err := chat.VerifyAddress(s.ctx, addr, fp); err != nil {
+			addr = canonical
+			if fp == "" {
+				for _, saved := range chat.ListContacts() {
+					known, err := canonicalChatAddr(saved.ChatAddr)
+					if err == nil && known == addr {
+						fp = saved.FP
+						break
+					}
+				}
+			}
+			fp, err = chat.ProbeAddress(s.ctx, addr, fp)
+			if err != nil {
 				fail(w, http.StatusBadRequest, "聊天地址验证失败："+err.Error())
 				return
 			}
 		}
 		if display == "" {
-			if peer, ok := s.peerByFingerprint(fp); ok {
-				display = peer.Name
+			if saved, ok := chat.FindContact(fp); ok {
+				display = saved.Name
+			}
+			if display == "" {
+				if peer, ok := s.peerByFingerprint(fp); ok {
+					display = peer.Name
+				}
 			}
 		}
 		c := chat.UpsertContact(fp, display, false)
@@ -227,7 +245,7 @@ func (s *Service) handleChatContact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.emitChatContacts()
-	okJSON(w, nil)
+	okJSON(w, map[string]any{"ok": true, "fp": fp})
 }
 
 /* ── 历史 ── */
