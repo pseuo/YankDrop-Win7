@@ -131,5 +131,3 @@ powershell -ExecutionPolicy Bypass -File scripts\install-context-menu.ps1 -Unins
 
 - [客户端构建与使用说明](apps/client/README.md)
 - [Windows 右键菜单说明](apps/client/windows/README.md)
-- [人工验收清单](docs/manual-acceptance.md)
-- [客户端实现说明](apps/client/design/README-实现说明.md)
