@@ -54,6 +54,15 @@ func safeNames(files []FileEntry) []string {
 	return out
 }
 
+// SanitizeRelPath 是 sanitizeRelPath 的导出版本，供 webui 的 multipart
+// 上传路径复用同一套规则。
+//
+// 为什么要共用：接收端靠 safeNames 防「../ 写出接收目录」；发送端把
+// 浏览器给的目录相对路径落进本地临时目录时，面对的是同一类恶意输入
+// （multipart 的 filename 完全由客户端说了算）。清洗规则只留一份，
+// 两端才不会慢慢漂移出「一边挡得住、另一边挡不住」的缝。
+func SanitizeRelPath(raw string) string { return sanitizeRelPath(raw) }
+
 // sanitizeRelPath 把对端给的名字清理成安全的**相对**路径。
 // 返回空字符串表示整个路径都不可用（全是 .. 之类）。
 func sanitizeRelPath(raw string) string {
@@ -105,7 +114,7 @@ func sanitizeFilename(s string) string {
 		s = replaceAll(s, b, "_")
 	}
 	if len(s) > 200 {
-		// 截断按字节预算、逐 rune 累加（与 lanshare.sanitizeName 同一套口径）：
+		// 截断按字节预算、逐 rune 累加（与 netguard.SanitizeName 同一套口径）：
 		// 按字节直接切会把一个汉字劈成两半，落盘后就是一个非法 UTF-8 的名字，
 		// Windows 与手机上都显示成方框。
 		s = truncateUTF8Budget(s, 200)

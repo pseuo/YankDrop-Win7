@@ -106,7 +106,7 @@ func (s *Service) startDriveWithToken(token string) (DriveStateDTO, error) {
 	s.mu.Unlock()
 
 	s.emitState()
-	logf("网盘已开启 port=%d root=%s upload=%v", actual, root, pass != "")
+	logf("网盘已开启 port=%d upload=%v", actual, pass != "")
 	return s.driveStateLocked(), nil
 }
 

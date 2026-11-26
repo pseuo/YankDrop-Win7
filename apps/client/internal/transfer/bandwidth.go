@@ -149,15 +149,26 @@ func (l *BandwidthLimiter) wait(n int64) {
 
 // bandwidthReader 让文件、discard 和文本共用接收方向的限速及取消路径。
 // 分片大小随当前速率调整，极低速时不再一次读入几 MiB 后才开始等待。
+//
+// gate 非空时每次读之前先等闸门放行——这就是接收侧暂停的全部实现：
+// 不再读意味着 QUIC 流控窗口很快被填满，发送端随之停在自己的写循环里。
+// 暂停期间连接靠 keepalive 保活，不会触发对端的空闲超时；
+// 对端若是旧版本，它只是看不到暂停按钮，协议层完全不受影响。
 type bandwidthReader struct {
 	ctx     context.Context
 	reader  io.Reader
 	limiter *BandwidthLimiter
+	gate    *Gate
 }
 
 func (r *bandwidthReader) Read(p []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
+	}
+	if r.gate != nil {
+		if err := r.gate.Wait(r.ctx); err != nil {
+			return 0, err
+		}
 	}
 	if size := limiterBufSize(r.limiter.Rate()); len(p) > size {
 		p = p[:size]

@@ -132,8 +132,10 @@ func TestProbeStates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("探测应成功：%v", err)
 		}
-		if ms <= 0 {
-			t.Fatalf("耗时应为正数，实际 %v", ms)
+		// 只断言「不是负数」。回环握手快的时候 time.Since 可能落在同一个
+		// 计时 tick 里返回 0——Windows 的时钟粒度约 0.5~15ms，这不是缺陷。
+		if ms < 0 {
+			t.Fatalf("耗时不可能是负数，实际 %v", ms)
 		}
 	})
 

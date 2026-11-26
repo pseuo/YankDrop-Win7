@@ -9,13 +9,14 @@
 //     （SSE）、把页面的动作翻译成协议调用。
 //
 // 管理页只绑定 127.0.0.1，局域网开放的网盘页另由来源检查、令牌和口令保护。
-// Go 1.20 兼容性红线：本包不许 import log/slog、slices、maps、cmp；构建脚本会
-// 预检这些依赖闭包，避免 Go 1.20 编译失败。
+// Go 1.20 兼容性红线：本包不许 import log/slog、slices、maps、cmp；
+// 日志统一走 internal/logging。构建脚本会预检依赖闭包，避免 Go 1.20 编译失败。
 package webui
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -30,12 +31,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yankdrop/client/internal/autostart"
 	"github.com/yankdrop/client/internal/chat"
 	"github.com/yankdrop/client/internal/chatroom"
 	"github.com/yankdrop/client/internal/config"
 	"github.com/yankdrop/client/internal/crash"
 	"github.com/yankdrop/client/internal/discovery"
 	"github.com/yankdrop/client/internal/drive"
+	"github.com/yankdrop/client/internal/logging"
 	"github.com/yankdrop/client/internal/transfer"
 	"github.com/yankdrop/client/internal/version"
 )
@@ -45,6 +48,15 @@ import (
 const DefaultUIPort = 8588
 
 const maxTransferLimit int64 = 10240 << 20
+
+// maxReceiveBatchMB 是「单批接收上限」的上限值（1 TiB）。与 CLI 的
+// --max-mb 同量纲（MiB）；0 = 不限。这个天花板只是防止把「字节」
+// 误当「MiB」填进来（1 << 40 这类值显然是手滑）。
+const maxReceiveBatchMB int64 = 1 << 20
+
+// maxChatRetentionDays 是聊天保留期的上限（10 年）。再长就没有意义了，
+// 而「把字节数误填进天数」这类手滑必须有个天花板接着。
+const maxChatRetentionDays = 3650
 
 // uiHeader 是全部 POST 端点的门槛（见包注释「安全边界」）。
 const uiHeader = "X-Yankdrop-UI"
@@ -92,6 +104,31 @@ type Config struct {
 	// 直传的方向总上限，单位 B/s；0 表示不限速。
 	SendLimitBytes    int64
 	ReceiveLimitBytes int64
+	// ConflictPolicy 是接收同名文件的策略：rename（默认）/ overwrite / skip。
+	//
+	// overwrite 是**破坏性**语义（会替换接收目录里已有的同名文件），
+	// 所以页面上必须显式确认，且服务端要求请求里带 confirmOverwrite=true
+	// ——只靠前端弹层不够，一次手滑的 fetch 就能清掉别人的文件。
+	ConflictPolicy string
+	// MaxReceiveMB 是单批（一次连接）接收上限，单位 MiB；0 = 不限。
+	// 与 CLI 的 --max-mb 同义：超限的清单在规划阶段就被拒收，
+	// 不会先写半个盘再报错。
+	MaxReceiveMB int64
+	// ShareRoot 是本机允许别人「取件」（transfer.Pull）的目录。
+	// 空 = 关闭（只发不收，也拒绝别人来取）。
+	ShareRoot string
+	// ChatRetentionDays 是聊天消息（含附件存档）的保留天数；0 = 永久保留。
+	//
+	// 清理只在「启动时 + 每 6 小时」跑（见 startChatPrune）：聊天不是
+	// 审计日志，但也不该在用户正聊着的时候突然少掉几屏历史——把删除
+	// 放到空闲节拍上，用户能预期。附件只删 chat/files/ 子树里、且不再
+	// 被任何保留消息引用的文件（chat.PruneBefore 的红线）。
+	ChatRetentionDays int
+	// AutostartMode 记住「开机自启」用什么形态启动：normal / minimized /
+	// silent（见 internal/autostart）。这里只存形态，**不存开关状态**——
+	// 开没开是操作系统的事实，每次 /api/state 现问一次（见 autostart.go），
+	// 用户在「任务管理器 → 启动」里手动禁用后页面才能如实显示。
+	AutostartMode string
 }
 
 // uiSettingsFileName 是本包自己的配置文件。
@@ -185,6 +222,11 @@ func LoadConfig() Config {
 			SendLimitBytes    int64                        `json:"sendLimitBytes"`
 			ReceiveLimitBytes int64                        `json:"receiveLimitBytes"`
 			DiscoveryTarget   string                       `json:"discoveryTarget"`
+			ConflictPolicy    string                       `json:"conflictPolicy"`
+			MaxReceiveMB      int64                        `json:"maxReceiveMB"`
+			ShareRoot         string                       `json:"shareRoot"`
+			ChatRetentionDays int                          `json:"chatRetentionDays"`
+			AutostartMode     string                       `json:"autostartMode"`
 		}
 		if json.Unmarshal(b, &disk) == nil {
 			if strings.TrimSpace(disk.DeviceName) != "" {
@@ -229,6 +271,28 @@ func LoadConfig() Config {
 			}
 			if target, _, err := discovery.ParseScanTarget(disk.DiscoveryTarget); err == nil {
 				cfg.DiscoveryTarget = target
+			}
+			// 冲突策略：空 = 用默认 rename；未知值也收敛到 rename（不继承
+			// GUI 的旧键，策略从来只有 ui 这一处写）。
+			cfg.ConflictPolicy = normalizeConflictPolicy(disk.ConflictPolicy)
+			if disk.MaxReceiveMB >= 0 && disk.MaxReceiveMB <= maxReceiveBatchMB {
+				cfg.MaxReceiveMB = disk.MaxReceiveMB
+			}
+			// 保留天数：负数当手滑（回落 0 = 永久保留），超上限同样收敛，
+			// 免得一个「999999 天」把界面显示成天文数字。
+			if disk.ChatRetentionDays >= 0 && disk.ChatRetentionDays <= maxChatRetentionDays {
+				cfg.ChatRetentionDays = disk.ChatRetentionDays
+			}
+			// 自启形态：未知值由 autostart.Normalize 收敛到 minimized。
+			if autostart.Valid(disk.AutostartMode) {
+				cfg.AutostartMode = string(autostart.Normalize(disk.AutostartMode))
+			}
+			// 共享目录只在还存在的时侯生效：目录被删了就别再对外宣称可拉取
+			// （Pull 用的是启动时钉进服务的值，这里读不到也只是回落「关闭」）。
+			if v := strings.TrimSpace(disk.ShareRoot); v != "" {
+				if info, err := os.Stat(v); err == nil && info.IsDir() {
+					cfg.ShareRoot = v
+				}
 			}
 		}
 	}
@@ -359,6 +423,21 @@ type StateDTO struct {
 	DndUntil          int64 `json:"dndUntil,omitempty"`
 	SendLimitBytes    int64 `json:"sendLimitBytes"`
 	ReceiveLimitBytes int64 `json:"receiveLimitBytes"`
+	// 接收策略（第 7 项）与共享目录（第 8 项）。
+	ConflictPolicy string `json:"conflictPolicy"`
+	MaxReceiveMB   int64  `json:"maxReceiveMB"`
+	ShareRoot      string `json:"shareRoot"`
+	// 聊天保留期（第 10 项）：0 = 永久保留。
+	ChatRetentionDays int `json:"chatRetentionDays"`
+	// 开机自启（第 13 项）：开关状态现问系统，形态来自配置。
+	Autostart AutostartDTO `json:"autostart"`
+}
+
+// AutostartDTO 是设置页「开机自启」区块的视图。
+type AutostartDTO struct {
+	Enabled   bool   `json:"enabled"`
+	Supported bool   `json:"supported"`
+	Mode      string `json:"mode"`
 }
 
 // ChatContactDTO 是联系人列表的一行（与 GUI 的同名字段同口径）。
@@ -394,18 +473,25 @@ type HistoryItem struct {
 
 // TaskDTO 是一笔传输任务（发送或接收）的页面视图。
 type TaskDTO struct {
-	ID         string   `json:"id"`
-	Dir        string   `json:"dir"`   // send / recv
-	State      string   `json:"state"` // running / done / failed / canceled
-	Peer       string   `json:"peer,omitempty"`
-	FileName   string   `json:"fileName,omitempty"`
-	FileCount  int      `json:"fileCount,omitempty"`
-	BytesDone  int64    `json:"bytesDone,omitempty"`
-	BytesTotal int64    `json:"bytesTotal,omitempty"`
-	Verifying  bool     `json:"verifying,omitempty"`
-	Verified   bool     `json:"verified,omitempty"`
-	Paused     bool     `json:"paused,omitempty"`
-	CanPause   bool     `json:"canPause,omitempty"`
+	ID         string `json:"id"`
+	Dir        string `json:"dir"`   // send / recv
+	State      string `json:"state"` // running / done / failed / canceled
+	Peer       string `json:"peer,omitempty"`
+	FileName   string `json:"fileName,omitempty"`
+	FileCount  int    `json:"fileCount,omitempty"`
+	BytesDone  int64  `json:"bytesDone,omitempty"`
+	BytesTotal int64  `json:"bytesTotal,omitempty"`
+	// BytesPerSec / EtaMs 由 startTasksSweeper 采样填入：只在 running 时
+	// 有意义，进入终态时清零（「已完成，还剩 3 秒」是荒谬的）。
+	BytesPerSec int64 `json:"bytesPerSec,omitempty"`
+	EtaMs       int64 `json:"etaMs,omitempty"`
+	Verifying   bool  `json:"verifying,omitempty"`
+	Verified    bool  `json:"verified,omitempty"`
+	Paused      bool  `json:"paused,omitempty"`
+	CanPause    bool  `json:"canPause,omitempty"`
+	// SavedPaths 是接收任务的落盘路径（「打开所在文件夹」按钮用）。
+	// 只存在于任务快照里，不落盘——历史有自己的 Paths 字段。
+	SavedPaths []string `json:"savedPaths,omitempty"`
 	Texts      []string `json:"texts,omitempty"`
 	Err        string   `json:"err,omitempty"`
 	StartedAt  int64    `json:"startedAt"`
@@ -418,6 +504,12 @@ type task struct {
 	cancel context.CancelFunc
 	gate   *transfer.Gate
 	hidden bool // 接收清单到达前，探测／哑连接不展示为任务。
+
+	// 速度采样（只在 s.mu 下读写）：lastBytes/lastAt 是上一个采样点，
+	// rate 是 EWMA 平滑后的字节/秒——直接用「两次之差」会让数字乱跳。
+	lastBytes int64
+	lastAt    time.Time
+	rate      float64
 }
 
 /* ── Service ── */
@@ -564,6 +656,8 @@ func (s *Service) Start(uiAddr string) (string, error) {
 	s.startDiscovery()
 	s.loadHistory()
 	s.startTasksSweeper(ctx)
+	// 聊天保留期清理（prune.go）：保留期为 0 时什么都不起。
+	s.startChatPrune(ctx)
 
 	mux := http.NewServeMux()
 	s.routes(mux)
@@ -807,10 +901,42 @@ func (s *Service) stateLocked() StateDTO {
 	st.QuietActive = quietActive(s.cfg.QuietHours, time.Now())
 	st.QuietHours = s.cfg.QuietHours
 	st.RequireConfirm = s.cfg.RequireConfirm
+	st.ConflictPolicy = normalizeConflictPolicy(s.cfg.ConflictPolicy)
+	st.MaxReceiveMB = s.cfg.MaxReceiveMB
+	st.ShareRoot = s.cfg.ShareRoot
+	st.ChatRetentionDays = s.cfg.ChatRetentionDays
+	// 开机自启：现问系统一次。查注册表 / stat 一个文件都是微秒级，
+	// 但「用户在任务管理器里禁用后页面必须立刻如实显示」值这个代价。
+	st.Autostart = currentAutostart(s.cfg.AutostartMode)
 	if ok, at := s.dndSnoozeStateLocked(); ok {
 		st.DndUntil = at.Unix()
 	}
 	return st
+}
+
+// normalizeConflictPolicy 把落盘值收敛成三选一（空 = rename，与 CLI
+// 的默认一致）。未知值一律回落 rename：宁可多留一个文件，不误删。
+func normalizeConflictPolicy(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "overwrite":
+		return "overwrite"
+	case "skip":
+		return "skip"
+	default:
+		return "rename"
+	}
+}
+
+// conflictPolicyOf 把配置值换成 transfer 包的策略常量。
+func conflictPolicyOf(v string) transfer.ConflictPolicy {
+	switch normalizeConflictPolicy(v) {
+	case "overwrite":
+		return transfer.ConflictOverwrite
+	case "skip":
+		return transfer.ConflictSkip
+	default:
+		return transfer.ConflictRename
+	}
 }
 
 func (s *Service) emitState() {
@@ -850,6 +976,8 @@ func (s *Service) routes(mux *http.ServeMux) {
 	mux.Handle("/api/discovery/scan", s.guard(http.HandlerFunc(s.handleDiscoveryScan)))
 	mux.Handle("/api/discovery/cancel", s.guard(http.HandlerFunc(s.handleDiscoveryCancel)))
 	mux.Handle("/api/settings", s.guard(http.HandlerFunc(s.handleSettings)))
+	// 开机自启（autostart.go）：直接作用于操作系统，开关状态现问现答。
+	mux.Handle("/api/autostart", s.guard(http.HandlerFunc(s.handleAutostart)))
 	mux.Handle("/api/receive", s.guard(http.HandlerFunc(s.handleReceiveToggle)))
 	// 接收确认制与三态接收（receive.go）。
 	mux.Handle("/api/incoming/respond", s.guard(http.HandlerFunc(s.handleIncomingRespond)))
@@ -871,6 +999,7 @@ func (s *Service) routes(mux *http.ServeMux) {
 	mux.Handle("/api/chat/send", s.guard(http.HandlerFunc(s.handleChatSend)))
 	mux.Handle("/api/chat/react", s.guard(http.HandlerFunc(s.handleChatReact)))
 	mux.Handle("/api/chat/recall", s.guard(http.HandlerFunc(s.handleChatRecall)))
+	mux.Handle("/api/chat/resend", s.guard(http.HandlerFunc(s.handleChatResend)))
 	mux.Handle("/api/chat/edit", s.guard(http.HandlerFunc(s.handleChatEdit)))
 	mux.Handle("/api/chat/read", s.guard(http.HandlerFunc(s.handleChatRead)))
 	mux.Handle("/api/chat/typing", s.guard(http.HandlerFunc(s.handleChatTyping)))
@@ -898,10 +1027,14 @@ func (s *Service) routes(mux *http.ServeMux) {
 	mux.Handle("/api/relay/login", s.guard(http.HandlerFunc(s.handleRelayLogin)))
 	mux.Handle("/api/relay/logout", s.guard(http.HandlerFunc(s.handleRelayLogout)))
 	mux.Handle("/api/relay/send", s.guard(http.HandlerFunc(s.handleRelaySend)))
+	mux.Handle("/api/relay/receive", s.guard(http.HandlerFunc(s.handleRelayReceive)))
 	mux.Handle("/api/relay/tasks", s.guard(http.HandlerFunc(s.relaySnapshot)))
 	mux.Handle("/api/relay/resume", s.guard(http.HandlerFunc(s.handleRelayResume)))
 	// 历史记录：清空是 POST（过 guard），CSV 导出是 GET 下载（只读）。
 	mux.Handle("/api/history/clear", s.guard(http.HandlerFunc(s.handleHistoryClear)))
+	mux.Handle("/api/history/open", s.guard(http.HandlerFunc(s.handleOpenInFolder)))
+	// 日志目录（logs.go）：固定路径，不收页面参数。
+	mux.Handle("/api/logs/open", s.guard(http.HandlerFunc(s.handleOpenLogDir)))
 	mux.HandleFunc("/api/history/export.csv", s.handleHistoryExport)
 	mux.Handle("/api/drive/on", s.guard(http.HandlerFunc(s.handleDriveOn)))
 	mux.Handle("/api/drive/off", s.guard(http.HandlerFunc(s.handleDriveOff)))
@@ -1045,22 +1178,44 @@ func okJSON(w http.ResponseWriter, v any) {
 
 /* ── 设置 ── */
 
+// settingsInput 是 /api/settings 的请求体。全部字段用指针：
+// 键存在才更新，缺省一律「不改」（部分更新语义）。
+type settingsInput struct {
+	DeviceName        *string        `json:"deviceName"`
+	DestDir           *string        `json:"destDir"`
+	DriveDir          *string        `json:"driveDir"`
+	DriveUploadPass   *string        `json:"driveUploadPass"`
+	ListenPort        *int           `json:"listenPort"`
+	Language          *string        `json:"language"`
+	RequireConfirm    *bool          `json:"requireConfirm"`
+	QuietHours        *QuietHoursCfg `json:"quietHours"`
+	SendLimitBytes    *int64         `json:"sendLimitBytes"`
+	ReceiveLimitBytes *int64         `json:"receiveLimitBytes"`
+	ConflictPolicy    *string        `json:"conflictPolicy"`
+	// ConfirmOverwrite 是「切换冲突策略为 overwrite」的显式确认。
+	// 只在前端弹层点过「我知道会覆盖已有文件」才会带 true；
+	// 服务端不接受「悄悄设成 overwrite」——这是破坏性语义。
+	ConfirmOverwrite bool    `json:"confirmOverwrite"`
+	MaxReceiveMB     *int64  `json:"maxReceiveMB"`
+	ShareRoot        *string `json:"shareRoot"`
+	// ChatRetentionDays：0 = 永久保留（默认）；改它不需要重启任何服务，
+	// 下一次清理节拍就会用新值（清理只在启动与周期任务里跑）。
+	ChatRetentionDays *int `json:"chatRetentionDays"`
+}
+
+// restartsReceive 判断这次更新是否动了「接收循环启动时读取一次并固定」
+// 的字段。设备名 / 接收目录 / 监听端口 / 共享目录都属于这一类：值在
+// StartReceive 里被拷进接收服务，改了不重启就会出现「页面写新值、
+// 连接还按旧值」——比报一次错糟得多。
+func (in settingsInput) restartsReceive() bool {
+	return in.DeviceName != nil || in.DestDir != nil || in.ListenPort != nil || in.ShareRoot != nil
+}
+
 // handleSettings 应用页面提交的设置。改了「影响接收端」的字段
-// （设备名 / 目录 / 端口）就重启接收循环——语义与 GUI 的 SetSettings 一致：
-// 「界面写着新值、行为还停在旧值」比报一次错糟得多。
+// （设备名 / 目录 / 端口 / 共享目录）就重启接收循环——语义与 GUI 的
+// SetSettings 一致：「界面写着新值、行为还停在旧值」比报一次错糟得多。
 func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		DeviceName        *string        `json:"deviceName"`
-		DestDir           *string        `json:"destDir"`
-		DriveDir          *string        `json:"driveDir"`
-		DriveUploadPass   *string        `json:"driveUploadPass"`
-		ListenPort        *int           `json:"listenPort"`
-		Language          *string        `json:"language"`
-		RequireConfirm    *bool          `json:"requireConfirm"`
-		QuietHours        *QuietHoursCfg `json:"quietHours"`
-		SendLimitBytes    *int64         `json:"sendLimitBytes"`
-		ReceiveLimitBytes *int64         `json:"receiveLimitBytes"`
-	}
+	var in settingsInput
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
 		failCode(w, http.StatusBadRequest, errcodeBadReq, "请求格式无效")
 		return
@@ -1071,6 +1226,29 @@ func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 			failCode(w, http.StatusBadRequest, errcodeBadReq, "限速应在 0 到 10240 MiB/s 之间")
 			return
 		}
+	}
+	// 冲突策略在这里先做一道语义校验，理由与限速相同：它决定「同名文件
+	// 怎么办」，overwrite 会替换接收目录里的既有文件——破坏性动作必须
+	// 有显式确认，否则一次误发的设置请求就够清空一个目录。
+	if in.ConflictPolicy != nil {
+		switch normalizeConflictPolicy(*in.ConflictPolicy) {
+		case "overwrite":
+			if !in.ConfirmOverwrite {
+				failCode(w, http.StatusBadRequest, errcodeBadReq,
+					"覆盖同名文件需要显式确认（confirmOverwrite）")
+				return
+			}
+		}
+	}
+	if in.MaxReceiveMB != nil && (*in.MaxReceiveMB < 0 || *in.MaxReceiveMB > maxReceiveBatchMB) {
+		failCode(w, http.StatusBadRequest, errcodeBadReq,
+			fmt.Sprintf("单批上限应在 0 到 %d MiB 之间", maxReceiveBatchMB))
+		return
+	}
+	if in.ChatRetentionDays != nil && (*in.ChatRetentionDays < 0 || *in.ChatRetentionDays > maxChatRetentionDays) {
+		failCode(w, http.StatusBadRequest, errcodeBadReq,
+			fmt.Sprintf("聊天保留期应在 0 到 %d 天之间（0 = 永久保留）", maxChatRetentionDays))
+		return
 	}
 	restartDrive := false
 	bad, badCode := "", errcodeBadReq
@@ -1151,6 +1329,26 @@ func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 			s.cfg.ReceiveLimitBytes = *in.ReceiveLimitBytes
 			s.receiveLimiter.SetRate(*in.ReceiveLimitBytes)
 		}
+		if in.ConflictPolicy != nil {
+			s.cfg.ConflictPolicy = normalizeConflictPolicy(*in.ConflictPolicy)
+		}
+		if in.MaxReceiveMB != nil {
+			s.cfg.MaxReceiveMB = *in.MaxReceiveMB
+		}
+		if in.ShareRoot != nil {
+			v := strings.TrimSpace(*in.ShareRoot)
+			if v != "" {
+				info, err := os.Stat(v)
+				if err != nil || !info.IsDir() {
+					bad, badCode = "共享目录不存在或不是目录", errcodePathInvalid
+					return
+				}
+			}
+			s.cfg.ShareRoot = v
+		}
+		if in.ChatRetentionDays != nil {
+			s.cfg.ChatRetentionDays = *in.ChatRetentionDays
+		}
 	}()
 	if bad != "" {
 		failCode(w, http.StatusBadRequest, badCode, bad)
@@ -1163,9 +1361,11 @@ func (s *Service) handleSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 接收端影响了（名字/目录/端口/开着中）：先停再起，绝不「改了设置、
-	// 监听还是旧的」。Stop 等监听真正关闭，紧接着 Start 不会撞端口。
-	if in.DeviceName != nil || in.DestDir != nil || in.ListenPort != nil {
+	// 接收端影响了（名字/目录/端口/共享目录/开着中）：先停再起，绝不
+	// 「改了设置、监听还是旧的」。Stop 等监听真正关闭，紧接着 Start 不会
+	// 撞端口。ShareRoot 在 StartReceive 时就钉进接收服务，所以改它也
+	// 必须重启——否则页面上显示「允许取件」，实际连接还是按旧值拒。
+	if in.restartsReceive() {
 		if s.Receiving() {
 			s.StopReceive()
 			if err := s.StartReceive(); err != nil {
@@ -1201,11 +1401,13 @@ func (s *Service) Receiving() bool {
 
 /* ── 日志与杂项 ── */
 
-// logf 把一行日志写到 stderr。本包刻意不用 log/slog：
-// Go 1.20（Win7 工具链）没有它，包内任何一处 import 都会让
-// build-win7.sh 的闭包预检失败。
+// logf 把一行事件写到日志（internal/logging：轮转文件 + stderr）。
+// 本包不直接 import log/slog——Go 1.20（Win7 工具链）没有它。
+//
+// 调用方只该传「事件 + 错误」，不传文件名 / 对端设备名 / 地址簿内容：
+// 日志会落盘 7 份、可能被用户打包发给支持者。
 func logf(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "[yankdrop-ui] "+format+"\n", args...)
+	logging.Info(fmt.Sprintf(format, args...))
 }
 
 // portFromAddr 从 "host:port" 里取端口（解析失败为 0）。与 CLI 的同名
@@ -1241,8 +1443,7 @@ func OpenInBrowser(url string) error {
 	}
 }
 
-// copyToClipboard 把一段文本放进系统剪贴板（收到「文本条目」时用）。
-// Windows 上借 clip.exe（Win7 自带），失败静默——剪贴板只是锦上添花，
+// copyToClipboard 把一段文本放进系统剪贴板（收到「文本条目」时用）。// Windows 上借 clip.exe（Win7 自带），失败静默——剪贴板只是锦上添花，
 // 页面上本来就显示着全文。
 func copyToClipboard(text string) {
 	if runtime.GOOS != "windows" {
@@ -1251,4 +1452,51 @@ func copyToClipboard(text string) {
 	cmd := exec.Command("cmd", "/d", "/c", "clip")
 	cmd.Stdin = strings.NewReader(text)
 	_ = cmd.Run()
+}
+
+// revealInFolder 在系统文件管理器里定位一个文件（Windows 用
+// `explorer /select,` 高亮它）。目录本身则直接打开。
+//
+// 参数只能来自服务端自己记下的落盘路径（历史 Paths / 任务 SavedPaths），
+// 绝不接受页面传来的任意路径——这里仍然做了一次「必须在 allowedRoot
+// 之内」的断言，因为文件管理器会把路径当成真实路径解析，`..` 会穿透。
+func revealInFolder(path, allowedRoot string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return errors.New("路径为空")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	root, err := filepath.Abs(allowedRoot)
+	if err != nil {
+		return err
+	}
+	if !pathInside(root, abs) {
+		return errors.New("路径不在允许的目录内")
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return err
+	}
+	switch runtime.GOOS {
+	case "windows":
+		arg := abs
+		if !info.IsDir() {
+			arg = "/select," + abs
+		}
+		return exec.Command("explorer", arg).Start()
+	case "darwin":
+		if info.IsDir() {
+			return exec.Command("open", abs).Start()
+		}
+		return exec.Command("open", "-R", abs).Start()
+	default:
+		dir := abs
+		if !info.IsDir() {
+			dir = filepath.Dir(abs)
+		}
+		return exec.Command("xdg-open", dir).Start()
+	}
 }

@@ -13,7 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
+	"github.com/yankdrop/client/internal/logging"
 	"net"
 	"os"
 	"time"
@@ -98,7 +98,7 @@ func (s *Server) acceptLoop(onMsg Handler) {
 				return
 			}
 			// 其余错误记日志后继续：一个坏连接不该拖垮整个聊天服务。
-			slog.Warn("聊天接受连接失败", "err", err)
+			logging.Warn("聊天接受连接失败", "err", err)
 			continue
 		}
 		go handleConn(conn, onMsg)
@@ -117,7 +117,7 @@ func handleConn(conn *quic.Conn, onMsg Handler) {
 	// 兜住它，聊天服务不能因为一条坏消息而漏回 ack。
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("聊天消息处理 panic", "recover", r)
+			logging.Error("聊天消息处理 panic", "recover", r)
 		}
 	}()
 
@@ -126,7 +126,7 @@ func handleConn(conn *quic.Conn, onMsg Handler) {
 
 	stream, err := conn.AcceptStream(ctx)
 	if err != nil {
-		slog.Debug("聊天打开流失败", "err", err)
+		logging.Debug("聊天打开流失败", "err", err)
 		return
 	}
 	defer func() { _ = stream.Close() }()

@@ -1,7 +1,7 @@
 package netguard
 
 // 局域网页面共用的工具箱：文件名清洗、独占落盘、图片类型、JSON 响应。
-// 原件长在 internal/lanshare，网盘（internal/drive）上线时上移到这里——
+// 这些语义原先长在手机互传页面里，网盘（internal/drive）上线时上移到这里——
 // 「上传半截文件绝不出现在最终名单里」这类语义必须只有一份。
 
 import (

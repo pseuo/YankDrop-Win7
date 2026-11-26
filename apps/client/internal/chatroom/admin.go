@@ -20,7 +20,7 @@ package chatroom
 import (
 	"context"
 	"fmt"
-	"log/slog"
+	"github.com/yankdrop/client/internal/logging"
 	"os"
 	"strings"
 	"time"
@@ -37,7 +37,7 @@ func (h *Hub) SyncRoster(r chat.Room) {
 			continue
 		}
 		if err := h.sendRoomControl(m.FP, inv); err != nil {
-			slog.Debug("名册同步失败", "room", shortKey(r.ID), "member", m.Name, "err", err)
+			logging.Debug("名册同步失败", "room", shortKey(r.ID), "err", err)
 		}
 	}
 }
@@ -117,7 +117,7 @@ func (h *Hub) KickMember(roomID, memberFP string) (*RoomDTO, error) {
 	}
 	if err := h.sendRoomControl(memberFP, kick); err != nil {
 		// 离线 / 投递失败都继续：踢人的事实靠名册生效，通知只是让对方立刻知道。
-		slog.Warn("移出通知失败（成员将从名册移除）", "room", shortKey(r.ID), "member", memberFP, "err", err)
+		logging.Warn("移出通知失败（成员将从名册移除）", "room", shortKey(r.ID), "member", shortKey(memberFP), "err", err)
 	}
 	r, changed := chat.RemoveRoomMember(r.ID, memberFP)
 	if !changed {
@@ -144,7 +144,7 @@ func (h *Hub) HandleKick(fp string, f chat.Frame) error {
 	chat.RemoveRoom(r.ID)
 	h.EmitRooms()
 	h.env.Toast("你已被移出群聊「"+r.Name+"」", "You were removed from \""+r.Name+"\"")
-	slog.Info("被移出群聊", "room", shortKey(r.ID), "by", shortKey(fp))
+	logging.Info("被移出群聊", "room", shortKey(r.ID), "by", shortKey(fp))
 	return nil
 }
 
@@ -202,7 +202,7 @@ func (h *Hub) HandleOwner(fp string, f chat.Frame) error {
 	if fpKey(f.Target) == h.env.SelfFP() {
 		h.env.Toast("你现在是群聊「"+r2.Name+"」的群主", "You are now the owner of \""+r2.Name+"\"")
 	}
-	slog.Info("群主已转让", "room", shortKey(r.ID), "to", shortKey(f.Target))
+	logging.Info("群主已转让", "room", shortKey(r.ID), "to", shortKey(f.Target))
 	return nil
 }
 
@@ -251,7 +251,7 @@ func (h *Hub) relayRoomControl(r chat.Room, frame chat.Frame, exceptFP string) {
 		err := chat.Forward(ctx, h.dialAddr(fp, peer), fp, h.env.SelfName(), frame, "")
 		cancel()
 		if err != nil {
-			slog.Debug("控制帧转发失败", "room", shortKey(r.ID), "to", mem.Name, "type", frame.Type, "err", err)
+			logging.Debug("控制帧转发失败", "room", shortKey(r.ID), "to", shortKey(mem.FP), "type", frame.Type, "err", err)
 		}
 	}
 }
@@ -307,10 +307,10 @@ func (h *Hub) RetryPendingInvites() {
 			cancel()
 			if err != nil {
 				still = append(still, m)
-				slog.Debug("待邀请补发失败", "room", shortKey(r.ID), "member", m.Name, "err", err)
+				logging.Debug("待邀请补发失败", "room", shortKey(r.ID), "err", err)
 				continue
 			}
-			slog.Info("待邀请补发成功", "room", shortKey(r.ID), "member", m.Name)
+			logging.Info("待邀请补发成功", "room", shortKey(r.ID), "member", shortKey(m.FP))
 		}
 		if len(still) != len(r.Pending) {
 			chat.SetRoomPending(r.ID, still)
@@ -338,7 +338,7 @@ func findThreadMsg(convKey, msgID string) (chat.Message, bool) {
 // 附件已经在历史里解除引用，文件残留顶多占点磁盘。
 func removeAttachmentQuiet(path string) {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		slog.Warn("撤回消息：附件删除失败", "path", path, "err", err)
+		logging.Warn("撤回消息：附件删除失败", "err", err)
 	}
 }
 

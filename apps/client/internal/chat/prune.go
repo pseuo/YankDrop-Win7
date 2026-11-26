@@ -16,7 +16,7 @@ package chat
 //     清理是锦上添花，误删是事故。
 
 import (
-	"log/slog"
+	"github.com/yankdrop/client/internal/logging"
 	"os"
 	"path/filepath"
 	"sort"
@@ -114,7 +114,7 @@ func PruneBefore(cutoff time.Time) (prunedMessages int, prunedFiles int, err err
 				continue
 			}
 			if rmErr := os.Remove(p); rmErr != nil {
-				slog.Debug("附件清理失败", "path", p, "err", rmErr)
+				logging.Debug("附件清理失败", "err", rmErr)
 				continue
 			}
 			prunedFiles++

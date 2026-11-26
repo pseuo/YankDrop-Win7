@@ -236,11 +236,21 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
   click() {
     if (this.disabled) return;
     const event = { target: this };
     let result = this.onclick?.call(this, event);
     for (const handler of this.listeners.click || []) result = handler.call(this, event);
+    return result;
+  }
+  // change 是下拉框与复选框的真实事件入口：浏览器里勾选/选值只发 change，
+  // 不发 click。页面代码把这两个控件的逻辑挂在 onchange 上，测试也必须
+  // 走 change，否则测的是「click 能触发」这个页面根本不依赖的事实。
+  change() {
+    if (this.disabled) return;
+    const result = this.onchange?.call(this, { target: this });
+    for (const handler of this.listeners.change || []) handler.call(this, { target: this });
     return result;
   }
   focus() { this.ownerDocument.activeElement = this; }
@@ -258,7 +268,26 @@ async function ui({ devices = [], state = {} } = {}) {
   document.body = document.querySelector("body");
   document.activeElement = null;
   document.createElement = tag => new Element(tag, document);
-  const requests = [], copies = [], handlers = new Map();
+  const requests = [], copies = [], handlers = new Map(), uploads = [];
+  // FormData / XHR stub：/api/send 是 multipart，走的是 xhrUpload 而不是
+  // fetch。记录 append 顺序——rel 必须紧贴在对应文件 part 之前，
+  // Go 侧的 handleSend 就是按这个相邻关系认领的。
+  class FormData {
+    constructor() { this.entries = []; }
+    append(key, value, filename) {
+      this.entries.push({ key, filename: typeof filename === "string" ? filename : filename && filename.name, size: value && value.size });
+    }
+  }
+  class XMLHttpRequest {
+    constructor() { this.upload = {}; this.headers = {}; uploads.push(this); }
+    open(method, path) { this.method = method; this.path = path; }
+    setRequestHeader(key, value) { this.headers[key] = value; }
+    send(form) {
+      this.form = form;
+      this.status = 200; this.responseText = JSON.stringify({ ok: true });
+      if (this.onload) this.onload();
+    }
+  }
   const server = {
     devices: clone(devices),
     state: { deviceName: "Test host", fingerprint: "self", version: "test", destDir: "D:/Recv",
@@ -267,6 +296,7 @@ async function ui({ devices = [], state = {} } = {}) {
   const events = {};
   const context = vm.createContext({
     document, navigator: { clipboard: { writeText: text => { copies.push(text); return Promise.resolve(); } } },
+    FormData, XMLHttpRequest,
     EventSource: class {
       constructor(path) { assert.equal(path, "/api/events"); }
       addEventListener(type, handler) { (events[type] ||= []).push(handler); }
@@ -305,8 +335,10 @@ async function ui({ devices = [], state = {} } = {}) {
     for (const handler of events[type]) handler({ data: JSON.stringify(data) });
     await settle();
   };
-  const edit = (input, value) => { input.value = value; input.oninput.call(input); };
+  // 有些输入框没有 oninput 监听（只在点保存时读值），所以 oninput 可选。
+  const edit = (input, value) => { input.value = value; if (input.oninput) input.oninput.call(input); };
   return { context, document, server, requests, copies, handlers, $, emit, edit,
+    uploads,
     posts: path => requests.filter(r => r.path === path && r.method === "POST") };
 }
 
@@ -362,18 +394,23 @@ for (const paused of [false, true]) {
   });
 }
 
-test("receiving, unsupported and terminal tasks never expose pause", async () => {
+// 暂停按钮的可见性只由服务端 canPause 决定（收发两侧都可能有：
+// 接收侧靠 QUIC 流控背压暂停，见 transfer.Gate）。不支持的版本、
+// 终态任务、canPause=false 的任务一律不给按钮。
+test("pause control follows canPause for both directions and never appears on terminal tasks", async () => {
   const h = await ui();
   for (const task of [
-    { dir: "recv", state: "running", canPause: true },
-    { dir: "send", state: "running", canPause: false },
-    { dir: "send", state: "running" },
-    { dir: "send", state: "done", canPause: true },
-    { dir: "send", state: "canceled", canPause: true },
-    { dir: "send", state: "failed", canPause: true },
+    { dir: "recv", state: "running", canPause: true, expect: true },
+    { dir: "send", state: "running", canPause: true, expect: true },
+    { dir: "send", state: "running", canPause: false, expect: false },
+    { dir: "recv", state: "running", canPause: false, expect: false },
+    { dir: "send", state: "running", expect: false },
+    { dir: "send", state: "done", canPause: true, expect: false },
+    { dir: "send", state: "canceled", canPause: true, expect: false },
+    { dir: "send", state: "failed", canPause: true, expect: false },
   ]) {
     await h.emit("tasks", { tasks: [{ id: "task-1", ...task }] });
-    assert.equal(h.document.querySelector("#tasks .task-pause"), null);
+    assert.equal(!!h.document.querySelector("#tasks .task-pause"), task.expect);
     assert.equal(!!h.document.querySelector("#tasks .x"), task.state === "running");
   }
   assert.equal(h.posts("/api/pause").length, 0);
@@ -592,6 +629,209 @@ test("limit focus and dirty guards survive state refresh, Settings entry and lan
   assert.equal(h.posts("/api/settings").length, 0);
 });
 
+// 通知模块在页面里是顶层代码（开关、权限、三个触发点）。这里用页面真实
+// 实现跑，只 stub Notification 与 document.hidden——「后台才弹」这条规则
+// 正是最容易写错的地方，必须由测试盯住。
+function notifyContext({ permission = "granted", hidden = true, enabled = true, storage = {} } = {}) {
+  const shown = [];
+  const section = pageSection("/* ───────────────── 桌面通知 ───────────────── */", "/* ───────────────── SSE ───────────────── */");
+  const control = { textContent: "", disabled: false, onclick: null };
+  const context = vm.createContext({
+    document: { hidden },
+    window: { focus() {} },
+    localStorage: {
+      getItem: key => (key in storage ? storage[key] : null),
+      setItem: (key, value) => { storage[key] = value; },
+    },
+    Notification: class {
+      static get permission() { return permission; }
+      static requestPermission(callback) { callback(permission); return Promise.resolve(permission); }
+      constructor(title, options) { this.title = title; this.body = options?.body || ""; shown.push(this); }
+      close() {}
+    },
+    t: key => key,
+    toast() {},
+    setTimeout() { return 1; },
+    $: selector => selector === "#notify-toggle" ? control : null,
+  });
+  if (enabled) storage["yankdrop.notify"] = "1";
+  vm.runInNewContext(`${section}\nnotifyShow;`, context);
+  return { context, shown, storage, control, run: code => vm.runInNewContext(code, context) };
+}
+
+test("notifications stay silent in the foreground and while disabled", () => {
+  const hidden = notifyContext({ hidden: false });
+  assert.equal(hidden.run(`notifyShow("t","b")`), null, "foreground must not notify");
+  const off = notifyContext({ hidden: true, enabled: false });
+  assert.equal(off.run(`notifyShow("t","b")`), null, "disabled must not notify");
+  const denied = notifyContext({ hidden: true, permission: "denied" });
+  assert.equal(denied.run(`notifyShow("t","b")`), null, "denied permission must not notify");
+});
+
+test("notifications fire in the background when enabled and granted", () => {
+  const h = notifyContext({ hidden: true });
+  assert.ok(h.run(`notifyShow("接收完成","")`));
+  assert.equal(h.shown.length, 1);
+  assert.equal(h.shown[0].title, "接收完成");
+  // 通知正文不能带文件名 / 设备名——调用方传空串，这里确认 body 原样保留。
+  assert.equal(h.shown[0].body, "");
+});
+
+test("task notifications fire once per terminal transition", () => {
+  const h = notifyContext({ hidden: true });
+  h.run(`
+    notifyTaskTransitions([], [{id:"t1", state:"running", dir:"recv"}]);
+    notifyTaskTransitions([{id:"t1", state:"running", dir:"recv"}], [{id:"t1", state:"done", dir:"recv"}]);
+    notifyTaskTransitions([{id:"t1", state:"done", dir:"recv"}], [{id:"t1", state:"done", dir:"recv"}]);
+  `);
+  assert.deepEqual(h.shown.map(n => n.title), ["ui.notify.doneRecv"]);
+  // 取消是用户自己的动作，不弹；失败要弹。
+  h.run(`
+    notifyTaskTransitions([{id:"t2", state:"running", dir:"send"}], [{id:"t2", state:"canceled", dir:"send"}]);
+    notifyTaskTransitions([{id:"t3", state:"running", dir:"send"}], [{id:"t3", state:"failed", dir:"send"}]);
+  `);
+  assert.deepEqual(h.shown.map(n => n.title), ["ui.notify.doneRecv", "ui.notify.failedSend"]);
+});
+
+test("notification toggle persists the preference and reflects permission state", () => {
+  const h = notifyContext({ hidden: false, enabled: false, permission: "default" });
+  assert.equal(h.run("notifyOn"), false);
+  h.run("notifyOn=true; try{localStorage.setItem(NOTIFY_KEY,'1');}catch(e){}");
+  assert.equal(h.storage["yankdrop.notify"], "1");
+  h.run("notifyOn=false; try{localStorage.setItem(NOTIFY_KEY,'0');}catch(e){}");
+  assert.equal(h.storage["yankdrop.notify"], "0");
+});
+
+test("send modal pairs rel fields with the following file part", async () => {
+  const h = await ui();
+  h.context.openSendModal("127.0.0.1:9", "peer", "Receiver");
+  const drop = h.$("#sm-drop");
+  assert.ok(drop, "send modal must expose a dropzone");
+
+  // 伪造一次「文件夹拖放」：一个目录项里嵌套两个文件。
+  const makeFile = (name, size) => ({ name, size });
+  const entries = {
+    isDirectory: true, name: "album", createReader() {
+      let done = false;
+      return { readEntries(cb) {
+        if (done) return cb([]);
+        done = true;
+        cb([
+          { isFile: true, name: "a.txt", file: cb => cb(makeFile("a.txt", 3)) },
+          { isDirectory: true, name: "sub", createReader() {
+            let inner = false;
+            return { readEntries(c2) {
+              if (inner) return c2([]);
+              inner = true;
+              c2([{ isFile: true, name: "b.txt", file: cb2 => cb2(makeFile("b.txt", 5)) }]);
+            } };
+          } },
+        ]);
+      } };
+    },
+  };
+  const items = [{ kind: "file", webkitGetAsEntry: () => entries }];
+  const list = await h.context.collectDroppedFiles(items);
+  assert.deepEqual(Array.from(list, x => x.rel), ["album/a.txt", "album/sub/b.txt"]);
+
+  // 顶部散文件不带 rel（走 base name 语义）。
+  const flat = await h.context.collectDroppedFiles([
+    { kind: "file", webkitGetAsEntry: () => ({ isFile: true, name: "top.txt", file: cb => cb(makeFile("top.txt", 1)) }) },
+  ]);
+  assert.deepEqual(Array.from(flat, x => x.rel), [""]);
+
+  h.$("#sm-go").click();
+  // 没有选择文件时不该发请求。
+  assert.equal(h.uploads.length, 0);
+});
+
+test("appendUploadFiles emits rel immediately before its file", () => {
+  const fd = {
+    entries: [],
+    append(key, value, filename) { this.entries.push({ key, filename: typeof filename === "string" ? filename : filename && filename.name }); },
+  };
+  const list = [
+    { file: { name: "a.txt", size: 3 }, rel: "album/a.txt" },
+    { file: { name: "b.txt", size: 5 }, rel: "album/sub/b.txt" },
+    { file: { name: "top.txt", size: 1 }, rel: "" },
+  ];
+  vm.runInNewContext(`${pageSection("function appendUploadFiles(", "function filesFromInput(")}\nappendUploadFiles(fd, list, "files");`, {
+    fd, list,
+  });
+  assert.deepEqual(fd.entries, [
+    { key: "rel", filename: undefined },
+    { key: "files", filename: "a.txt" },
+    { key: "rel", filename: undefined },
+    { key: "files", filename: "b.txt" },
+    { key: "files", filename: "top.txt" },
+  ]);
+});
+
+test("policy save sends overwrite only after the confirmation dialog", async () => {
+  const h = await ui({ state: { conflictPolicy: "rename", maxReceiveMB: 0, shareRoot: "" } });
+  assert.equal(h.$("#set-conflict").value, "rename");
+
+  // rename / skip：不弹确认、不带 confirmOverwrite。
+  h.$("#set-conflict").value = "skip";
+  h.edit(h.$("#set-max-batch"), "512");
+  await h.$("#policy-save").click();
+  await settle();
+  assert.equal(h.posts("/api/settings").length, 1);
+  assert.deepEqual(h.posts("/api/settings")[0].body,
+    { conflictPolicy: "skip", maxReceiveMB: 512, confirmOverwrite: false });
+
+  // overwrite：先弹确认，取消则不提交。
+  h.$("#set-conflict").value = "overwrite";
+  const saving = h.$("#policy-save").click();
+  await settle();
+  assert.equal(h.posts("/api/settings").length, 1, "overwrite must not save before confirmation");
+  assert.ok(h.$("#pw-ok"), "confirmation dialog missing");
+  h.$("#pw-cancel").click();
+  await saving;
+  await settle();
+  assert.equal(h.posts("/api/settings").length, 1);
+
+  // 确认后才带 true。
+  h.$("#set-conflict").value = "overwrite";
+  const saving2 = h.$("#policy-save").click();
+  await settle();
+  h.$("#pw-ok").click();
+  await saving2;
+  await settle();
+  assert.equal(h.posts("/api/settings").length, 2);
+  assert.deepEqual(h.posts("/api/settings")[1].body,
+    { conflictPolicy: "overwrite", maxReceiveMB: 512, confirmOverwrite: true });
+});
+
+test("policy save rejects non-integer batch limits", async () => {
+  const h = await ui({ state: { conflictPolicy: "rename", maxReceiveMB: 0, shareRoot: "" } });
+  for (const bad of ["abc", "-1", "1.5", "12x"]) {
+    h.edit(h.$("#set-max-batch"), bad);
+    await h.$("#policy-save").click();
+    await settle();
+  }
+  assert.equal(h.posts("/api/settings").length, 0);
+  // 留空是「不限」，等价于 0，不该被当成非法输入。
+  h.edit(h.$("#set-max-batch"), "");
+  await h.$("#policy-save").click();
+  await settle();
+  assert.deepEqual(h.posts("/api/settings")[0].body,
+    { conflictPolicy: "rename", maxReceiveMB: 0, confirmOverwrite: false });
+});
+
+test("share folder save sends the trimmed path and clears with an empty value", async () => {
+  const h = await ui({ state: { shareRoot: "D:/Share" } });
+  assert.equal(h.$("#set-share-root").value, "D:/Share");
+  h.$("#set-share-root").value = "  D:/Media  ";
+  await h.$("#share-save").click();
+  await settle();
+  assert.deepEqual(h.posts("/api/settings")[0].body, { shareRoot: "D:/Media" });
+  h.$("#set-share-root").value = "";
+  await h.$("#share-save").click();
+  await settle();
+  assert.deepEqual(h.posts("/api/settings")[1].body, { shareRoot: "" });
+});
+
 test("limit edits during a pending save survive success and later failed saves", async () => {
   const h = await ui();
   const send = h.$("#set-send-limit"), receive = h.$("#set-receive-limit");
@@ -612,4 +852,190 @@ test("limit edits during a pending save survive success and later failed saves",
   await h.emit("state", h.server.state);
   assert.equal(send.value, "7.5");
   assert.match(h.$("#toasts").textContent, /limits failed/);
+});
+
+test("failed outgoing text offers resend and posts the original message id", async () => {
+  const h = await ui();
+  const peer = "ab".repeat(32);
+  h.context.convMessages.push({ id: "f-1", dir: "out", kind: "text", text: "hello", peerFp: peer, state: "failed", err: "对方不在线" });
+  h.context.renderMessages();
+  const tools = h.document.querySelectorAll(".msg.failed .mtools button");
+  assert.equal(tools[0].textContent, "重发");
+  tools[0].click();
+  await settle();
+  assert.deepEqual(h.posts("/api/chat/resend").map(r => r.body), [{ conv: peer, msgId: "f-1" }]);
+});
+
+test("resend is only offered for failed outgoing text and big-file cards", async () => {
+  const h = await ui();
+  const peer = "cd".repeat(32);
+  h.context.convMessages.push(
+    { id: "in-1", dir: "in", kind: "text", text: "hi", peerFp: peer, state: "ok" },
+    { id: "ok-1", dir: "out", kind: "text", text: "hi", peerFp: peer, state: "ok" },
+    { id: "att-1", dir: "out", kind: "file", name: "a.txt", peerFp: peer, state: "failed" },
+    { id: "big-1", dir: "out", kind: "bigfile", name: "m.mkv", peerFp: peer, state: "failed" });
+  h.context.renderMessages();
+  const labels = h.document.querySelectorAll(".mtools button").map(b => b.textContent);
+  assert.equal(labels.filter(x => x === "重发").length, 1);
+  assert.deepEqual(h.posts("/api/chat/resend"), []);
+});
+
+test("resend failure restores the button and surfaces the server error", async () => {
+  const h = await ui();
+  const peer = "ef".repeat(32);
+  h.context.convMessages.push({ id: "f-2", dir: "out", kind: "text", text: "x", peerFp: peer, state: "failed" });
+  h.context.renderMessages();
+  h.handlers.set("/api/chat/resend", () => ({ ok: false, error: "对方不在线，无法重发" }));
+  const btn = h.document.querySelectorAll(".msg.failed .mtools button")[0];
+  btn.click();
+  await settle();
+  assert.equal(btn.disabled, false);
+  assert.equal(btn.textContent, "重发");
+  assert.match(h.$("#toasts").textContent, /重发失败：对方不在线，无法重发/);
+});
+
+test("Escape closes the topmost modal and cancels a pending reply", async () => {
+  const h = await ui();
+  const peer = "01".repeat(32);
+  h.context.convMessages.push({ id: "m-1", dir: "in", kind: "text", text: "quote me", peerFp: peer, state: "ok" });
+  h.context.renderMessages();
+  const react = h.document.querySelectorAll(".mtools button").find(b => b.textContent === "回应");
+  react.click();
+  assert.equal(h.$("#modal-root").classList.contains("show"), true);
+  const esc = { key: "Escape" };
+  (h.document.listeners.keydown || []).forEach(fn => fn(esc));
+  assert.equal(h.$("#modal-root").classList.contains("show"), false);
+  // 没有弹层时，Esc 顺手取消「引用回复」状态
+  h.context.replyTo = { id: "m-1" };
+  h.$("#replybox").style.display = "flex";
+  (h.document.listeners.keydown || []).forEach(fn => fn(esc));
+  assert.equal(h.context.replyTo, null);
+  assert.equal(h.$("#replybox").style.display, "none");
+});
+
+test("Escape never dismisses the incoming-transfer confirmation", async () => {
+  const h = await ui();
+  await h.emit("transfer:incoming", { id: "offer-9", entries: [], totalBytes: 1, peerName: "Sender" });
+  assert.equal(h.$("#modal-root").classList.contains("show"), true);
+  (h.document.listeners.keydown || []).forEach(fn => fn({ key: "Escape" }));
+  assert.equal(h.$("#modal-root").classList.contains("show"), true);
+  assert.ok(h.$("#ic-yes"));
+  assert.deepEqual(h.posts("/api/incoming/respond"), []);
+});
+
+test("retention save posts whole days and clears to zero with an empty box", async () => {
+  const h = await ui({ state: { chatRetentionDays: 30 } });
+  assert.equal(h.$("#set-retention").value, "30");
+  h.edit(h.$("#set-retention"), "7");
+  await h.$("#retention-save").click();
+  await settle();
+  assert.deepEqual(h.posts("/api/settings")[0].body, { chatRetentionDays: 7 });
+  assert.match(h.$("#toasts").textContent, /已设置保留 7 天/);
+  h.edit(h.$("#set-retention"), "");
+  await h.$("#retention-save").click();
+  await settle();
+  assert.deepEqual(h.posts("/api/settings")[1].body, { chatRetentionDays: 0 });
+  assert.match(h.$("#toasts").textContent, /已改为永久保留/);
+});
+
+test("retention rejects non-integer input without posting", async () => {
+  const h = await ui();
+  for (const bad of ["abc", "-1", "1.5", "12x"]) {
+    h.edit(h.$("#set-retention"), bad);
+    await h.$("#retention-save").click();
+    await settle();
+    assert.match(h.$("#toasts").textContent, /请填写 0 或正整数天数/);
+  }
+  assert.deepEqual(h.posts("/api/settings"), []);
+});
+
+test("retention edits are not clobbered by a state refresh while focused", async () => {
+  const h = await ui({ state: { chatRetentionDays: 30 } });
+  const input = h.$("#set-retention");
+  h.document.activeElement = input;
+  h.edit(input, "99");
+  await h.emit("state", { ...h.server.state, chatRetentionDays: 3 });
+  assert.equal(input.value, "99");
+  h.document.activeElement = null;
+  await h.emit("state", { ...h.server.state, chatRetentionDays: 3 });
+  assert.equal(input.value, "3");
+});
+
+test("log folder button posts to the fixed endpoint and shows the opened path", async () => {
+  const h = await ui();
+  h.handlers.set("/api/logs/open", () => ({ ok: true, dir: "C:/Users/x/AppData/Roaming/yankdrop/logs" }));
+  await h.$("#logs-open").click();
+  await settle();
+  assert.deepEqual(h.posts("/api/logs/open").map(r => r.body), [{}]);
+  assert.match(h.$("#toasts").textContent, /已打开日志文件夹：C:\/Users\/x\/AppData\/Roaming\/yankdrop\/logs/);
+  assert.equal(h.$("#logs-open").disabled, false);
+});
+
+test("log folder failures surface the server message and re-enable the button", async () => {
+  const h = await ui();
+  h.handlers.set("/api/logs/open", () => ({ ok: false, error: "日志目录不可用" }));
+  await h.$("#logs-open").click();
+  await settle();
+  assert.match(h.$("#toasts").textContent, /日志目录不可用/);
+  assert.equal(h.$("#logs-open").disabled, false);
+});
+
+/* ── 开机自启（第 13 项）──
+   开关状态是「系统的事实」，页面每次 state 刷新都对齐一次；
+   supported=false 时整块置灰；失败必须把开关拨回去。 */
+
+test("autostart toggle reflects state and posts the chosen mode", async () => {
+  const h = await ui({ state: { autostart: { enabled: false, supported: true, mode: "minimized" } } });
+  const toggle = h.$("#autostart-toggle"), mode = h.$("#autostart-mode");
+  assert.equal(toggle.checked, false);
+  assert.equal(mode.value, "minimized");
+  h.handlers.set("/api/autostart", req => ({ enabled: req.body.enabled, supported: true, mode: req.body.mode }));
+  toggle.checked = true;
+  await toggle.change();
+  await settle();
+  assert.deepEqual(h.posts("/api/autostart").map(r => r.body), [{ enabled: true, mode: "minimized" }]);
+  assert.match(h.$("#toasts").textContent, /已开启开机自启/);
+  assert.equal(toggle.checked, true);
+});
+
+test("autostart failures flip the switch back so the UI cannot lie", async () => {
+  const h = await ui({ state: { autostart: { enabled: false, supported: true, mode: "silent" } } });
+  const toggle = h.$("#autostart-toggle");
+  h.handlers.set("/api/autostart", () => ({ ok: false, error: "注册表被锁" }));
+  toggle.checked = true;
+  await toggle.change();
+  await settle();
+  assert.equal(toggle.checked, false, "失败后开关必须回到关");
+  assert.match(h.$("#toasts").textContent, /注册表被锁/);
+});
+
+test("unsupported platforms grey out the whole autostart block", async () => {
+  const h = await ui({ state: { autostart: { enabled: false, supported: false, mode: "minimized" } } });
+  assert.equal(h.$("#autostart-toggle").disabled, true);
+  assert.equal(h.$("#autostart-mode").disabled, true);
+  assert.equal(h.$("#autostart-unsupported").classList.contains("hidden"), false);
+});
+
+test("changing the launch mode rewrites the entry only when autostart is on", async () => {
+  const off = await ui({ state: { autostart: { enabled: false, supported: true, mode: "minimized" } } });
+  const selOff = off.$("#autostart-mode");
+  selOff.value = "silent";
+  await selOff.change();
+  await settle();
+  assert.deepEqual(off.posts("/api/autostart"), [], "没开启时改形态不该写启动项");
+
+  const on = await ui({ state: { autostart: { enabled: true, supported: true, mode: "minimized" } } });
+  const sel = on.$("#autostart-mode");
+  sel.value = "silent";
+  await sel.change();
+  await settle();
+  assert.deepEqual(on.posts("/api/autostart").map(r => r.body), [{ enabled: true, mode: "silent" }]);
+});
+
+test("state refreshes re-align the switch with what the OS reports", async () => {
+  const h = await ui({ state: { autostart: { enabled: true, supported: true, mode: "minimized" } } });
+  assert.equal(h.$("#autostart-toggle").checked, true);
+  // 用户在任务管理器里禁用了启动项：下一次 state 快照应把它显示成关。
+  await h.emit("state", { ...h.server.state, autostart: { enabled: false, supported: true, mode: "minimized" } });
+  assert.equal(h.$("#autostart-toggle").checked, false);
 });

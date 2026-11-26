@@ -21,13 +21,10 @@
 #   浏览器页面内嵌在 CLI 二进制中，无需 Wails 或 WebView2 运行时。
 #
 # ── 依赖闭包为什么能编过 ──
-#   internal/chat 与 internal/drive 使用 Go 1.21 才有的 log/slog；构建副本会
-#   用同签名的 internal/w7log shim 替换日志调用。除此之外，闭包里不许再
-#   全部是 Debug/Info/Warn/Error(msg, kv...)，替换是机械且可校验的
-#   （staging 末尾断言副本里不再出现 slog.）。除此之外，闭包里不许再
-#   出现 1.21+ 的东西（slices / maps / cmp），脚本开头会检查这一点，
-#   将来谁把新的 1.21 库拉进闭包，这里会明确报错，而不是丢一堆看不懂
-#   的编译错误。
+#   日志统一走 internal/logging：纯标准库（fmt/io/os/sync/time），Go 1.20
+#   直接可编。闭包里不许出现 1.21+ 的东西（log/slog / slices / maps / cmp），
+#   脚本开头会逐包检查，将来谁把新的 1.21 库拉进闭包，这里会明确报错并
+#   指出该换成什么，而不是丢一堆看不懂的编译错误。
 #
 # 用法：
 #   ./build-win7.sh              构建到 dist/yankdrop-win7-amd64.exe
@@ -62,36 +59,41 @@ VERSION="$(grep -oE 'var Version = "[0-9]+\.[0-9]+\.[0-9]+"' internal/version/ve
 log() { printf '  %s\n' "$*"; }
 
 # ── 1. 依赖闭包预检 ────────────────────────────────────────
-# log/slog（Go 1.21）允许出现——stage_source 会把它替换成 w7log shim。
-# 除此之外的 1.21+ 库（slices / maps / cmp）没有等价 shim，出现即报错：
-# Go 1.20 没有 log/slog；继续编只会得到「package xxx is not in GOROOT」。
+# 1.21+ 的标准库（log/slog、slices、maps、cmp）在 Go 1.20 里都不存在，
+# 一旦混进闭包，编译期只会给出「package xxx is not in GOROOT」这类
+# 指不清方向的错误——在这里逐包拦下来，并说清该换成什么。
 check_closure() {
   echo "== 1/5 检查依赖闭包（Go 1.20 兼容性） =="
-  local pkgs slogFiles other
+  local pkgs
   pkgs="$(go list -deps ./cmd/yankdrop | grep '^github.com/yankdrop/client/' || true)"
   if [ -z "$pkgs" ]; then
     echo "  无法解析依赖闭包，先在 apps/client 跑得通 go list 再试" >&2
     exit 1
   fi
-  slogFiles=0
   for pkg in $pkgs; do
     local dir="${pkg#github.com/yankdrop/client/}"
     if [ -d "$dir" ]; then
+      # 日志统一走 internal/logging（纯标准库实现）。log/slog 是 Go 1.21
+      # 才有的库，谁把 import 加回来都会让 Win7 线报「not in GOROOT」——
+      # 在这里拦下来，报错能直接指出是哪个包、该换成什么。
       if grep -rq '"log/slog"' --include='*.go' "$dir" 2>/dev/null; then
-        slogFiles=$((slogFiles + 1))
+        echo "" >&2
+        echo "  ✗ $dir 又用上了 log/slog（Go 1.21 才有的标准库），Win7 构建线编不过。" >&2
+        echo "    改用 github.com/yankdrop/client/internal/logging（同签名：Debug/Info/Warn/Error）。" >&2
+        exit 1
       fi
       for lib in '"slices"' '"maps"' '"cmp"'; do
         if grep -rqs "^[[:space:]]*$lib\$" --include='*.go' "$dir" 2>/dev/null; then
           echo "" >&2
           echo "  ✗ $dir 用了 $lib（Go 1.21 才有的标准库），Win7 构建线编不过。" >&2
-          echo "    要么把它移出 cmd/yankdrop 的依赖，要么给它写一个像 w7log 那样的 shim。" >&2
+          echo "    要么把它移出 cmd/yankdrop 的依赖，要么手写等价的小工具函数。" >&2
           exit 1
         fi
       done
     fi
     log "ok $dir"
   done
-  echo "  闭包共 $(echo "$pkgs" | wc -l | tr -d ' ') 个本地包；log/slog 出现在 $slogFiles 个包里（staging 时替换为 w7log shim）"
+  echo "  闭包共 $(echo "$pkgs" | wc -l | tr -d ' ') 个本地包，Go 1.20 兼容性检查通过"
 }
 
 # ── 2. 复制源码到构建副本 ──────────────────────────────────
@@ -121,59 +123,10 @@ EOF
   log "已复制：$(ls "$BUILD_DIR"/internal | tr '\n' ' ')"
 }
 
-# ── 2b. log/slog → w7log shim ──────────────────────────────
-# chat / drive 用了 log/slog（Go 1.21 的库），Go 1.20 没有。标准库无法
-# 用模块替换，所以在构建副本里放一个同签名的小包，把 import 与调用
-# 整体替换过去。替换后必须校验「副本里不再出现 slog.」——替换不彻底
-# 时，Go 1.20 会在编译期报「package log/slog is not in GOROOT」，
-# 与其让人对着那行错误猜，不如在这里就断言。
-stage_slog_shim() {
-  echo "== 2b. 替换 log/slog → internal/w7log shim =="
-  mkdir -p "$BUILD_DIR/internal/w7log"
-  cat > "$BUILD_DIR/internal/w7log/w7log.go" <<'EOF'
-// Package w7log 是 log/slog 在 Go 1.20 构建线（build-win7.sh）里的替身。
-//
-// 只在构建副本里存在（由脚本生成，不入库）：chat / drive 的日志调用
-// 全部是 slog.Debug/Info/Warn/Error(msg string, args ...any) 这一种
-// 形态，所以同签名替换即可编译。日志落 stderr，键值成对拼一行——
-// 它的职责是「让 Win7 构建线编过 + 排障有字可看」，不追求结构化。
-package w7log
-
-import (
-	"fmt"
-	"os"
-)
-
-func emit(level, msg string, args ...any) {
-	line := level + " " + msg
-	for i := 0; i+1 < len(args); i += 2 {
-		line += fmt.Sprintf(" %v=%v", args[i], args[i+1])
-	}
-	if len(args)%2 == 1 {
-		line += fmt.Sprintf(" %v", args[len(args)-1])
-	}
-	fmt.Fprintln(os.Stderr, line)
-}
-
-func Debug(msg string, args ...any) { emit("DEBUG", msg, args...) }
-func Info(msg string, args ...any)  { emit("INFO", msg, args...) }
-func Warn(msg string, args ...any)  { emit("WARN", msg, args...) }
-func Error(msg string, args ...any) { emit("ERROR", msg, args...) }
-EOF
-  # 先换 import 路径，再换调用前缀；顺序反了会把 import 字符串改坏。
-  # 注意 pipefail 陷阱：grep 无匹配时退出码 1，会直接杀掉整个脚本——
-  # 「这里本该有匹配」与「将来可能没有」要分开处理，管道里统一 || true。
-  { grep -rl '"log/slog"' --include='*.go' "$BUILD_DIR" || true; } | xargs -r sed -i 's|"log/slog"|"github.com/yankdrop/client/internal/w7log"|'
-  { grep -rl 'slog\.' --include='*.go' "$BUILD_DIR/internal" || true; } | xargs -r sed -i 's/\bslog\./w7log./g'
-  local left
-  left="$( { grep -rE '\bslog\.' --include='*.go' --exclude-dir=w7log "$BUILD_DIR" || true; } | wc -l | tr -d ' ')"
-  if [ "$left" != "0" ]; then
-    echo "  ✗ slog 替换不彻底：副本里仍有 $left 处 slog. 残留" >&2
-    grep -rEn '\bslog\.' --include='*.go' "$BUILD_DIR" | grep -v internal/w7log | head -10 >&2
-    exit 1
-  fi
-  log "已替换 $(grep -rl 'internal/w7log' --include='*.go' "$BUILD_DIR/internal" | wc -l | tr -d ' ') 个文件的日志调用"
-}
+# 注：这里曾经有一个 2b 阶段，在构建副本里生成 w7log shim 并把所有
+# log/slog 调用机械替换过去。internal/logging 改成纯标准库实现之后，
+# 那一段整段消失——Win7 线少了一个「替换不彻底就编不过」的隐患。
+# 闭包预检（check_closure）会拦住 slog 重新混进来。
 
 # ── 3. 钉依赖 + 类型名回退 ─────────────────────────────────
 # QR_* 是网盘二维码（internal/webui/drive.go 用 skip2/go-qrcode）：
@@ -187,7 +140,7 @@ pin_deps() {
   # v0.38 起 Connection 接口改名 Conn（并且从接口值变成指针）。
   # 先改 *Conn 再改 Conn，否则第一步会把 *quic.Connection 也算进第二步。
   # grep 管道统一 || true：将来依赖升级到不再需要改名时，「无匹配」
-  # 的退出码 1 不该把整个构建线炸掉（这个坑在 slog shim 上真踩过）。
+  # 的退出码 1 不该把整个构建线炸掉（pipefail 下这个坑真踩过）。
   local n
   n="$( { grep -rl 'quic\.Conn\b' --include='*.go' . || true; } | wc -l | tr -d ' ')"
   { grep -rl 'quic\.Conn\b' --include='*.go' . || true; } | xargs -r sed -i 's/quic\.Conn\b/quic.Connection/g'
@@ -208,9 +161,18 @@ build_bin() {
   echo "== 4/5 编译（GOOS=windows GOARCH=amd64，PE 子系统 6.1） =="
   mkdir -p "$DIST_DIR"
   cd "$BUILD_DIR"
+  # 更新检查的信任锚在构建时钉进来：YANKDROP_UPDATE_PUBKEY（逗号分隔的
+  # ed25519 公钥 hex）。没有注入时 update --check 仍能比版本号，但会明确
+  # 说明「未验签」——绝不假装验过。CI 从 secrets 注入。
+  local ldflags="-s -w -X github.com/yankdrop/client/internal/version.Version=${VERSION}"
+  if [ -n "${YANKDROP_UPDATE_PUBKEY:-}" ]; then
+    ldflags="$ldflags -X github.com/yankdrop/client/internal/update.PublicKeys=${YANKDROP_UPDATE_PUBKEY}"
+    log "已注入发布公钥（update --check 会验签）"
+  else
+    log "未注入 YANKDROP_UPDATE_PUBKEY：update --check 只比版本号，不验签"
+  fi
   GOTOOLCHAIN="$TOOLCHAIN" GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
-    go build -trimpath \
-      -ldflags "-s -w -X github.com/yankdrop/client/internal/version.Version=${VERSION}" \
+    go build -trimpath -ldflags "$ldflags" \
       -o "${DIST_DIR}/${OUT_NAME}" ./cmd/yankdrop
   cd "$CLIENT_DIR"
   log "→ dist/${OUT_NAME} $(du -h "${DIST_DIR}/${OUT_NAME}" | cut -f1)"
@@ -311,7 +273,6 @@ done
 echo "== Win7 构建线 · 工具链 ${TOOLCHAIN} · v${VERSION} =="
 check_closure
 stage_source
-stage_slog_shim
 pin_deps
 if [ "${TEST:-0}" = "1" ]; then run_tests; fi
 build_bin

@@ -563,7 +563,7 @@ func (s *Service) onChatFileGet(fp string, msg chat.Frame, reply chat.Reply) err
 	if info.Size() > chat.MaxBigFileBytes {
 		return fmt.Errorf("文件超过大小上限")
 	}
-	logf("响应大文件拉取 name=%s size=%d", m.Name, info.Size())
+	logf("响应大文件拉取 size=%d", info.Size())
 	// fdata 帧：元数据在前，文件字节紧随其后（Reply.SendFile 流式写出）。
 	return reply.SendFile(chat.Frame{
 		Type: "fdata", ID: msg.ID, Kind: m.Kind,
@@ -895,6 +895,144 @@ func (s *Service) handleChatEdit(w http.ResponseWriter, r *http.Request) {
 	s.sendConvControl(conv, chat.Frame{Type: "edit", ID: in.MsgID, Text: text})
 	s.hub.broadcast("chat-msg", updated)
 	okJSON(w, nil)
+}
+
+// handleChatResend 重发一条失败的自己发出的消息。
+//
+// 为什么不复用 handleChatSend：那条路吃 multipart 原始文件，而失败消息
+// 的附件原件早就不在了（发送失败不保留临时文件），历史里只有
+// Path（普通附件发送成功后才会归档，失败的没有）。所以重发只对
+// **文本**和大文件卡片（Path 指向聊天存档里的持久件）有意义；
+// 普通附件失败后原件已删，只能提示用户重新选文件。
+//
+// 语义上「重发」= 新建一条同内容的消息，不是改旧消息的状态：
+// 旧气泡保持红色（它确实没送到），新气泡独立经历 pending → ok/failed。
+// 这样时间线是诚实的，对方也不会因为两次投递收到两条一模一样的消息
+// 而困惑——旧的那条从未到达。
+func (s *Service) handleChatResend(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Conv  string `json:"conv"`
+		MsgID string `json:"msgId"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil {
+		fail(w, http.StatusBadRequest, "请求格式无效")
+		return
+	}
+	conv := strings.ToLower(strings.TrimSpace(in.Conv))
+	key := fpKeyOf(conv)
+	m, found := findThreadMsg(key, in.MsgID)
+	if !found {
+		fail(w, http.StatusNotFound, "消息不存在")
+		return
+	}
+	if m.Dir != "out" {
+		fail(w, http.StatusForbidden, "只能重发自己发出的消息")
+		return
+	}
+	if m.State != "failed" {
+		fail(w, http.StatusBadRequest, "只有未送达的消息才能重发")
+		return
+	}
+	if m.Kind != chat.KindText && m.Kind != chat.KindBigFile {
+		fail(w, http.StatusBadRequest, "附件原件已不在，请重新选择文件发送")
+		return
+	}
+	if m.Kind == chat.KindBigFile {
+		// 大文件卡片的 Path 指向聊天存档，重发时文件必须还在。
+		if m.Path == "" {
+			fail(w, http.StatusBadRequest, "大文件存档已丢失，请重新发送")
+			return
+		}
+		if _, err := os.Stat(m.Path); err != nil {
+			fail(w, http.StatusBadRequest, "大文件存档已丢失，请重新发送")
+			return
+		}
+	}
+
+	// 群消息的重发走编排层（编序 / 扇出 / 主机分支都在那里），
+	// 只有 1 对 1 才在这里直接拨号。
+	if room, isRoom := chat.FindRoom(conv); isRoom {
+		sent, err := s.rooms.SendRoom(room.ID, string(m.Kind), m.Text, m.Path, m.ReplyTo)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		okJSON(w, map[string]any{"ok": true, "message": *sent})
+		return
+	}
+
+	out := chat.Outgoing{
+		ID:           chat.NewMessageID(),
+		Kind:         m.Kind,
+		Text:         m.Text,
+		Name:         m.Name,
+		Mime:         m.Mime,
+		PayloadPath:  m.Path,
+		ReplyTo:      m.ReplyTo,
+		ReplyPreview: m.ReplyPreview,
+		ReplyActor:   m.ReplyActor,
+	}
+	if err := out.Validate(); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	peer, online := s.peerByFingerprint(conv)
+	contact, hasContact := chat.FindContact(conv)
+	if !online || peer.ChatPort <= 0 {
+		if !hasContact || contact.ChatAddr == "" {
+			fail(w, http.StatusBadRequest, "对方不在线，无法重发")
+			return
+		}
+	}
+	addr := s.chatDialAddr(conv, "")
+	if addr == "" {
+		fail(w, http.StatusBadRequest, "对方没有可用的聊天地址")
+		return
+	}
+	peerName := conv
+	if online && peer.Name != "" {
+		peerName = peer.Name
+	}
+	if hasContact {
+		peerName = contact.Name
+	}
+
+	if out.Kind != chat.KindText {
+		out.Progress = func(sent, total int64) {
+			s.hub.broadcast("chat-progress", map[string]any{
+				"id": out.ID, "conv": key, "sent": sent, "total": total,
+			})
+		}
+	}
+	pending := chat.Message{
+		ID: out.ID, Dir: "out", Kind: out.Kind, Name: out.Name, Mime: out.Mime,
+		Text: out.Text, Path: out.PayloadPath, PeerFP: conv, PeerName: peerName,
+		TS: time.Now().UnixMilli(),
+	}
+	pending.ReplyTo, pending.ReplyPreview, pending.ReplyActor = out.ReplyTo, out.ReplyPreview, out.ReplyActor
+	s.hub.broadcast("chat-msg", pending)
+
+	s.chatMu.Lock()
+	sent, err := chat.Send(s.ctx, addr, conv, s.deviceName(), peerName, out)
+	s.chatMu.Unlock()
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sent.PeerFP = conv
+	sent.ReplyTo, sent.ReplyPreview, sent.ReplyActor = out.ReplyTo, out.ReplyPreview, out.ReplyActor
+	if sent.State == "ok" {
+		// 普通附件重发成功后同样要把原件归档（Path 才有意义）。
+		if out.Kind != chat.KindText && out.Kind != chat.KindBigFile {
+			sent.Path = chat.CopyAttachmentForSend(key, out.PayloadPath, out.Name)
+		}
+		chat.UpsertContact(conv, "", true)
+	}
+	_ = chat.AppendMessage(sent)
+	s.hub.broadcast("chat-msg", sent)
+	s.emitChatContacts()
+	okJSON(w, map[string]any{"ok": true, "message": sent})
 }
 
 // handleChatRead 把一批「我已读的来信」落盘并尽力回执。

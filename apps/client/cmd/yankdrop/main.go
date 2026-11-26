@@ -81,6 +81,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "\x1b[33m已取消\x1b[0m（收到 Ctrl+C / 中断信号）")
 			os.Exit(130)
 		}
+		// 发现新版本不是故障：退出码 10，脚本据此触发下载。
+		// 这里不打「拽不动」——那不是错误。
+		if errors.Is(err, errUpdateAvailable) {
+			os.Exit(exitNewer)
+		}
 		fmt.Fprintf(os.Stderr, "\x1b[31m拽不动：\x1b[0m%s\n", err)
 		os.Exit(1)
 	}
@@ -118,6 +123,10 @@ func run() error {
 		return cmdPush(os.Args[2:])
 	case "ui":
 		return cmdUI(os.Args[2:])
+	case "update":
+		return cmdUpdate(os.Args[2:])
+	case "doctor":
+		return cmdDoctor(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Printf("yankdrop %s\n", cliVersion)
 		return nil
@@ -151,6 +160,10 @@ func usage() {
 
   yankdrop version             版本号
 	  yankdrop ui                  浏览器图形界面（聊天 / 网盘 / 传输）
+	  yankdrop ui --autostart on   开启开机自启（默认最小化形态；加 --silent 只开接收）
+	  yankdrop ui --autostart off  关闭开机自启
+	  yankdrop update --check      检查有没有新版本（会验签，默认不联网就不检查）
+	  yankdrop doctor              自检：配置目录、监听端口、设备发现
 
 
 常见参数：

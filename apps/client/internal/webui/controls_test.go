@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/yankdrop/client/internal/transfer"
 )
 
 func TestTaskPauseResumeAndCancel(t *testing.T) {
@@ -50,7 +52,7 @@ func TestTaskPauseResumeAndCancel(t *testing.T) {
 
 func TestTaskControlRejectsInvalidTargets(t *testing.T) {
 	s, h := newTestService(t)
-	recv := s.newTask("recv", "peer")
+	recv := s.newTask("recv", "peer") // 无 gate 的接收任务（握手阶段）
 	cases := []struct {
 		path   string
 		body   map[string]any
@@ -65,6 +67,33 @@ func TestTaskControlRejectsInvalidTargets(t *testing.T) {
 		if r := postJSON(t, h, c.path, c.body); r.Code != c.status {
 			t.Errorf("%s %+v: %d, want %d", c.path, c.body, r.Code, c.status)
 		}
+	}
+}
+
+// TestReceiveTaskPause 覆盖接收侧暂停：清单到达后 CanPause 打开，
+// 暂停走同一个 /api/pause 端点，闸门状态与 DTO 同步。
+func TestReceiveTaskPause(t *testing.T) {
+	s, h := newTestService(t)
+	task := s.newControlledTask("recv", "peer", nil, transfer.NewGate())
+	id := task.dto.ID
+	if r := postJSON(t, h, "/api/pause", map[string]any{"taskId": id, "paused": true}); r.Code != http.StatusConflict {
+		t.Fatalf("handshake-phase pause status = %d", r.Code)
+	}
+	// OnStart 的等价动作：清单到达后打开暂停。
+	s.mu.Lock()
+	task.dto.CanPause = true
+	s.mu.Unlock()
+	for _, paused := range []bool{true, false} {
+		if r := postJSON(t, h, "/api/pause", map[string]any{"taskId": id, "paused": paused}); r.Code != http.StatusOK {
+			t.Fatalf("pause=%v: %d %s", paused, r.Code, r.Body.String())
+		}
+		if task.dto.Paused != paused || task.gate.Paused() != paused {
+			t.Fatalf("receive pause state mismatch: %+v", task.dto)
+		}
+	}
+	s.endTask(id, "done", "", false)
+	if task.dto.CanPause || task.gate != nil {
+		t.Fatal("terminal receive task retained pause control")
 	}
 }
 

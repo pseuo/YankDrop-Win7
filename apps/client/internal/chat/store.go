@@ -18,7 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	"github.com/yankdrop/client/internal/logging"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -177,13 +177,13 @@ func rewriteThread(id string, all []Message) {
 	}
 	p, err := threadPath(id)
 	if err != nil {
-		slog.Warn("会话重写失败（定位路径）", "id", id, "err", err)
+		logging.Warn("会话重写失败（定位路径）", "id", id, "err", err)
 		return
 	}
 	tmp := p + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
-		slog.Warn("会话重写失败（创建临时文件）", "file", tmp, "err", err)
+		logging.Warn("会话重写失败（创建临时文件）", "err", err)
 		return
 	}
 	w := bufio.NewWriter(f)
@@ -195,24 +195,24 @@ func rewriteThread(id string, all []Message) {
 		if _, wErr := w.Write(append(b, '\n')); wErr != nil {
 			_ = f.Close()
 			_ = os.Remove(tmp)
-			slog.Warn("会话重写失败（写入）", "file", tmp, "err", wErr)
+			logging.Warn("会话重写失败（写入）", "err", wErr)
 			return
 		}
 	}
 	if w.Flush() != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
-		slog.Warn("会话重写失败（flush）", "file", tmp)
+		logging.Warn("会话重写失败（flush）")
 		return
 	}
 	if f.Close() != nil {
 		_ = os.Remove(tmp)
-		slog.Warn("会话重写失败（close）", "file", tmp)
+		logging.Warn("会话重写失败（close）")
 		return
 	}
 	if err := os.Rename(tmp, p); err != nil {
 		// 静默失败会让「原地补写」看起来成功而磁盘没变——至少留下一条日志。
-		slog.Warn("会话重写失败（rename）", "file", p, "err", err)
+		logging.Warn("会话重写失败（rename）", "err", err)
 		_ = os.Remove(tmp)
 	}
 }

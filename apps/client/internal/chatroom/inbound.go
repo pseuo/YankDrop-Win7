@@ -6,7 +6,7 @@ package chatroom
 import (
 	"context"
 	"fmt"
-	"log/slog"
+	"github.com/yankdrop/client/internal/logging"
 	"os"
 	"strings"
 	"time"
@@ -47,7 +47,7 @@ func (h *Hub) HandleGroupMessage(fp, fromName string, msg chat.Frame, payload []
 		}
 		h.EmitRooms()
 		h.NotifyMention(m)
-		slog.Info("群消息已收", "room", shortKey(r.ID), "seq", seq, "from", fromName, "kind", msg.Kind)
+		logging.Info("群消息已收", "room", shortKey(r.ID), "seq", seq, "kind", msg.Kind)
 		// 扇出在 ingest 成功后异步进行；ack 先回发送方（它只关心主机收到了）。
 		go func() {
 			h.fanoutMu.Lock()
@@ -85,7 +85,7 @@ func (h *Hub) HandleGroupMessage(fp, fromName string, msg chat.Frame, payload []
 				}
 				fctx, cancel := context.WithTimeout(h.env.Ctx(), 15*time.Second)
 				if err := chat.Forward(fctx, h.dialAddr(memFP, peer), memFP, fromName, frame, payloadPath); err != nil {
-					slog.Warn("群消息扇出失败", "room", shortKey(r.ID), "seq", seq, "to", mem.Name, "err", err)
+					logging.Warn("群消息扇出失败", "room", shortKey(r.ID), "seq", seq, "to", shortKey(mem.FP), "err", err)
 				}
 				cancel()
 			}
@@ -156,7 +156,7 @@ func (h *Hub) HandleInvite(fp string, msg chat.Frame) error {
 	chat.UpsertContact(fp, hostname, false)
 	h.contactsChanged()
 	h.EmitRooms()
-	slog.Info("群聊邀请", "room", shortKey(msg.Room), "from", hostname, "members", len(msg.Members))
+	logging.Info("群聊邀请", "room", shortKey(msg.Room), "members", len(msg.Members))
 	return nil
 }
 
@@ -180,7 +180,7 @@ func (h *Hub) HandlePull(fp string, msg chat.Frame, reply chat.Reply) error {
 			continue
 		}
 		if sent >= chat.MaxReplayMessages || bytes >= chat.MaxReplayBytes {
-			slog.Warn("补拉达到上限，剩余消息等下次", "room", shortKey(r.ID), "sent", sent)
+			logging.Warn("补拉达到上限，剩余消息等下次", "room", shortKey(r.ID), "sent", sent)
 			break
 		}
 		frame := chat.Frame{
@@ -209,7 +209,7 @@ func (h *Hub) HandlePull(fp string, msg chat.Frame, reply chat.Reply) error {
 		}
 		sent++
 	}
-	slog.Info("群消息补拉完成", "room", shortKey(r.ID), "to", shortKey(fp), "count", sent)
+	logging.Info("群消息补拉完成", "room", shortKey(r.ID), "to", shortKey(fp), "count", sent)
 	return nil
 }
 
@@ -249,7 +249,7 @@ func (h *Hub) HandleBye(fp string, msg chat.Frame) error {
 	}
 	chat.RemoveRoom(r.ID)
 	h.EmitRooms()
-	slog.Info("群聊已解散/退出", "room", shortKey(r.ID))
+	logging.Info("群聊已解散/退出", "room", shortKey(r.ID))
 	return nil
 }
 

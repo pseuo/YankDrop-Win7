@@ -628,8 +628,10 @@ func (c *Conn) ReceiveWithOptions(ctx context.Context, destDir string, opts Rece
 				names[i], wantOffset, begin.Offset)
 		}
 
-		// 在公共读取入口节流，文本与 skip/discard 也不能绕过接收上限。
-		data := &bandwidthReader{ctx: ctx, reader: stream, limiter: lim}
+		// 在公共读取入口节流，文本与 skip/discard 也不能绕过接收上限；
+		// 暂停闸门同样挂在这里——不读下一个分片就是真正的暂停（数据不会
+		// 先进内存再卡住），发送端会被 QUIC 流控窗口挡住。
+		data := &bandwidthReader{ctx: ctx, reader: stream, limiter: lim, gate: opts.Gate}
 		switch {
 		case plan.skip[i]:
 			// skip：照收并校验，但不落盘、不覆盖已有文件。

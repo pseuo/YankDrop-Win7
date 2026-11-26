@@ -18,7 +18,7 @@ package chatroom
 import (
 	"context"
 	"fmt"
-	"log/slog"
+	"github.com/yankdrop/client/internal/logging"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,7 +87,7 @@ func (h *Hub) CreateRoom(name string, memberFPs []string) (*RoomInviteResult, er
 		res.Errors = nil
 	}
 	h.EmitRooms()
-	slog.Info("群聊已创建", "room", shortKey(r.ID), "members", len(r.Members), "pending", len(pending))
+	logging.Info("群聊已创建", "room", shortKey(r.ID), "members", len(r.Members), "pending", len(pending))
 	return res, nil
 }
 
@@ -178,14 +178,14 @@ func (h *Hub) LeaveRoom(roomID string) (bool, error) {
 				continue
 			}
 			if err := h.sendRoomControl(m.FP, bye); err != nil {
-				slog.Warn("解散通知失败", "room", shortKey(r.ID), "member", m.Name, "err", err)
+				logging.Warn("解散通知失败", "room", shortKey(r.ID), "member", shortKey(m.FP), "err", err)
 			}
 		}
 	} else {
 		// 退出：让主机把名册更新掉（失败不阻断本地退群）。
 		leave := chat.Frame{Type: "gleave", Room: r.ID, ID: chat.NewMessageID()}
 		if err := h.sendRoomControl(r.HostFP, leave); err != nil {
-			slog.Warn("退出通知失败", "room", shortKey(r.ID), "err", err)
+			logging.Warn("退出通知失败", "room", shortKey(r.ID), "err", err)
 		}
 	}
 	removed := chat.RemoveRoom(r.ID)
@@ -335,7 +335,7 @@ func (h *Hub) SendRoom(roomID, kind, text, filePath, replyTo string) (*chat.Mess
 		chat.UpsertRoom(chat.Room{ID: r.ID}, false, true)
 	} else {
 		// 同 1 对 1：失败原因写日志，图片发不出去时能直接查到。
-		slog.Warn("群聊消息发送失败", "room", r.ID, "kind", out.Kind, "name", out.Name, "err", m.Err)
+		logging.Warn("群聊消息发送失败", "room", shortKey(r.ID), "kind", out.Kind, "err", m.Err)
 		_ = chat.AppendMessage(m)
 	}
 	h.env.Emit(EventChatMessage, m)
@@ -408,7 +408,7 @@ func (h *Hub) fanoutRoomMessage(r chat.Room, m chat.Message) {
 			err := chat.Forward(ctx, h.dialAddr(fp, peer), fp, from, frame, payloadPath)
 			cancel()
 			if err != nil {
-				slog.Warn("群消息扇出失败", "room", shortKey(m.Room), "seq", m.Seq, "to", mem.Name, "err", err)
+				logging.Warn("群消息扇出失败", "room", shortKey(m.Room), "seq", m.Seq, "to", shortKey(mem.FP), "err", err)
 			}
 		}
 	}()
@@ -451,7 +451,7 @@ func (h *Hub) PullRoom(roomID string) (int, error) {
 		}
 		m.ReplyTo, m.ReplyPreview, m.ReplyActor = f.ReplyTo, f.ReplyPreview, f.ReplyActor
 		if err := h.ingestGroupMessage(m, chat.Kind(f.Kind), f.Name, f.Mime, f.Text, payload, f.RefSize); err != nil {
-			slog.Warn("补拉消息落库失败", "room", shortKey(r.ID), "id", f.ID, "err", err)
+			logging.Warn("补拉消息落库失败", "room", shortKey(r.ID), "id", f.ID, "err", err)
 			return nil // 单条失败不中断整体补拉
 		}
 		chat.SetRoomSeq(r.ID, f.Seq)

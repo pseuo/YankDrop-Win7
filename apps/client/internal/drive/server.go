@@ -1,10 +1,9 @@
 // Package drive 提供「网盘」：把一个专用文件夹共享出去的局域网页面。
 //
-// 与手机互传（internal/lanshare）的分工：互传是「临时的、明确的」——
-// 开放哪几个文件、开多久都由当次操作决定；网盘是「常驻的、按目录的」——
-// 指定一个文件夹，放进来的东西自动可被浏览和下载，像一块小的共享盘。
+// 定位是「常驻的、按目录的」：指定一个文件夹，放进来的东西自动可被浏览和
+// 下载，像一块小的共享盘。桌面端的临时互传不走这里，走局域网直传与中转。
 //
-// 三条硬约束（与互传同源，见 internal/netguard）：
+// 三条硬约束（见 internal/netguard）：
 //  1. **只认同网**：公网转发过来的请求一律 403。
 //  2. **令牌访问**：一次性兑换 + 有效期，链接泄露可以止血。
 //  3. **默认只读**：上传必须由主人显式设置口令才存在；没有口令时，
@@ -20,7 +19,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log/slog"
+	"github.com/yankdrop/client/internal/logging"
 	"net"
 	"net/http"
 	"os"
@@ -949,7 +948,7 @@ func (s *Server) uploadSingle(w http.ResponseWriter, r *http.Request, name, dir 
 			netguard.WriteJSONStatus(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "too large"})
 			return
 		}
-		slog.Warn("网盘上传写盘失败", "name", name, "err", copyErr)
+		logging.Warn("网盘上传写盘失败", "err", copyErr)
 		netguard.WriteJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": "upload failed"})
 		return
 	}
@@ -1081,7 +1080,7 @@ func (s *Server) handleChunk(w http.ResponseWriter, r *http.Request, id, name, d
 		n := ss.bytes
 		s.mu.Unlock()
 		if copyErr != nil {
-			slog.Warn("网盘分块写盘失败", "name", name, "err", copyErr)
+			logging.Warn("网盘分块写盘失败", "err", copyErr)
 			netguard.WriteJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": "write failed", "bytes": n})
 			return
 		}

@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -149,6 +150,18 @@ func (c *PatClient) UpdateStatus(ctx context.Context, id, status string) (Transf
 	return out, err
 }
 
+// TransferByCode 凭接收码取元数据（GET /api/v1/receive/:code）。
+//
+// 取件方需要它先知道「这个码里有哪些文件、各多大」，才能规划下载与续传
+// （本地 .ydpart 的长度要和清单里的 size 对得上）。
+// 接收码本身就是凭证，所以这个请求不需要额外的收件人身份——但仍然带
+// Bearer：ui 的跨网通道只在登录过的机器上开放（见 webui.handleRelayReceive）。
+func (c *PatClient) TransferByCode(ctx context.Context, code string) (Transfer, error) {
+	var out Transfer
+	err := c.do(ctx, http.MethodGet, "/api/v1/receive/"+url.PathEscape(code), nil, &out)
+	return out, err
+}
+
 // DeleteTransfer 撤回（DELETE /api/v1/transfers/:id）。
 func (c *PatClient) DeleteTransfer(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/transfers/"+url.PathEscape(id), nil, nil)
@@ -239,6 +252,105 @@ func (c *PatClient) RelayStatusOf(ctx context.Context, code string) (RelayStatus
 	return out, err
 }
 
+/* ─────────────── 分片下载 ─────────────── */
+
+// DownloadFile 把某个文件从头下载到 dst，返回写入的字节数。
+//
+// ## 为什么这里不做「按分片续传」
+//
+// 上传能续传，是因为服务端存着每个分片、能报出 receivedParts；下载没有
+// 等价的服务端状态——取件接口就是一个普通 GET 流。真正的续传只能靠
+// HTTP Range，而 Range 需要服务端配合（206 + Content-Range）。
+//
+// 因此这里分两层：
+//   - DownloadFile 只做「从头下」，行为可预测；
+//   - DownloadFileFrom 带 offset，用 Range 从断点继续，由调用方根据
+//     本地已有字节数决定。服务端不认 Range（回 200 而不是 206）时，
+//     **不静默重下**，而是明确报错——否则会把已有数据拼成坏文件。
+//
+// ## 为什么不用 c.http（带 30s Timeout）
+//
+// 与 UploadPart 同一个理由：大文件在慢链路上远超 30 秒，整体超时会把
+// 一次正常下载掐断。时长上限交给调用方的 ctx（见 downloadCtx）。
+func (c *PatClient) DownloadFile(ctx context.Context, code string, fileIndex int, dst io.Writer) (int64, error) {
+	return c.DownloadFileFrom(ctx, code, fileIndex, 0, dst)
+}
+
+// DownloadFileFrom 从 offset 起下载到 dst，返回本次写入的字节数。
+//
+// offset > 0 时发 Range: bytes=<offset>- 并**要求** 206：
+// 服务端回 200 说明它忽略了 Range，此时若继续写 dst，已有内容会被从头
+// 覆盖成「半新半旧」的坏文件。宁可报错让调用方清掉重下，也不能产出
+// 一个看起来完整、实际损坏的文件。
+func (c *PatClient) DownloadFileFrom(ctx context.Context, code string, fileIndex int, offset int64, dst io.Writer) (int64, error) {
+	if offset < 0 {
+		return 0, fmt.Errorf("下载起点不能为负：%d", offset)
+	}
+	endpoint := fmt.Sprintf("/api/v1/relay/%s/files/%d", url.PathEscape(code), fileIndex)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+endpoint, nil)
+	if err != nil {
+		return 0, fmt.Errorf("构造下载请求失败：%w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("User-Agent", "yankdrop-cli")
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	}
+
+	res, err := c.stream.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("下载失败：%w", err)
+	}
+	defer func() { _ = res.Body.Close() }()
+
+	if offset > 0 && res.StatusCode == http.StatusOK {
+		return 0, fmt.Errorf("服务端不支持断点续传（忽略 Range），请删掉半截文件重新下载")
+	}
+	if res.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		// 本地文件比服务端记录还长（上次下载写多了 / 服务端文件被换掉）：
+		// 这不是网络错误，而是「本地状态脏了」，必须让用户重新开始。
+		return 0, fmt.Errorf("续传位置超出文件大小（服务端回 416），请删掉半截文件重新下载")
+	}
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		return 0, parseApiError(res.StatusCode, body)
+	}
+	if offset > 0 && res.StatusCode == http.StatusPartialContent {
+		// 校验 Content-Range 的起点：服务端「按 Range 回了 206」但起点不对，
+		// 说明它把 offset 理解成了别的东西，继续写同样会拼坏文件。
+		if got, ok := contentRangeStart(res.Header.Get("Content-Range")); ok && got != offset {
+			return 0, fmt.Errorf("服务端返回的续传起点是 %d，与请求的 %d 不一致", got, offset)
+		}
+	}
+
+	// 进度回调用包装的 writer 还是 io.Copy 的缓冲区？选前者：调用方（webui
+	// 任务）需要「已写多少」来算速度/ETA，而 io.Copy 的内部缓冲不可见。
+	n, err := io.Copy(dst, res.Body)
+	if err != nil {
+		return n, fmt.Errorf("下载中断（已写 %d 字节）：%w", n, err)
+	}
+	return n, nil
+}
+
+// contentRangeStart 从 `bytes 123-456/789` 里取起点。格式不对返回 false
+// ——Header 缺失不该让一次正常的 206 失败。
+func contentRangeStart(v string) (int64, bool) {
+	v = strings.TrimSpace(v)
+	if !strings.HasPrefix(v, "bytes ") {
+		return 0, false
+	}
+	rest := strings.TrimPrefix(v, "bytes ")
+	dash := strings.IndexByte(rest, '-')
+	if dash <= 0 {
+		return 0, false
+	}
+	start, err := strconv.ParseInt(strings.TrimSpace(rest[:dash]), 10, 64)
+	if err != nil || start < 0 {
+		return 0, false
+	}
+	return start, true
+}
+
 /* ─────────────── 底层 ─────────────── */
 
 func parseApiError(status int, body []byte) error {
@@ -256,7 +368,7 @@ func parseApiError(status int, body []byte) error {
 		msg = fmt.Sprintf("请求失败（%d）", status)
 	}
 	// 截断：网关的 HTML 错误页会让终端刷屏。按 rune 截——按字节切会把
-	// 汉字劈成两半，终端上就是一串乱码（与 lanshare/sanitizeName 同一口径）。
+	// 汉字劈成两半，终端上就是一串乱码（与 netguard.SanitizeName 同一口径）。
 	const maxErrMsg = 400
 	if utf8.RuneCountInString(msg) > maxErrMsg {
 		msg = string([]rune(msg)[:maxErrMsg]) + "…"

@@ -38,17 +38,23 @@ import (
 // 两端混用同一批分片才能对上（续传跨端接力也要它一致）。
 const relayChunkSize int64 = 8 * 1024 * 1024
 
-// relayTaskState 是一笔跨网上传任务的页面视图。
+// relayTaskState 是一笔跨网任务（上传或取件）的页面视图。
 type relayTaskState struct {
 	ID    string `json:"id"`
 	State string `json:"state"` // running / done / failed
+	// Dir 是方向：up（上传到服务器）/ down（凭接收码取件）。
+	// 页面据此把两类任务画成不同文案，任务表共用一份。
+	Dir   string `json:"dir,omitempty"`
 	Code  string `json:"code,omitempty"`
 	URL   string `json:"url,omitempty"`
 	Err   string `json:"err,omitempty"`
-	Name  string `json:"name,omitempty"` // 正在上传的文件
+	Name  string `json:"name,omitempty"` // 正在上传 / 下载的文件
 	Done  int64  `json:"done,omitempty"`
 	Total int64  `json:"total,omitempty"`
 	Files int    `json:"files"`
+	// Saved 是取件落盘的文件名（只显示，不含完整路径——页面不需要
+	// 暴露本机目录结构；要打开目录用 /api/history/open）。
+	Saved []string `json:"saved,omitempty"`
 	// Resumable 表示失败任务还留着暂存目录、可以点「续传」接力。
 	Resumable bool `json:"resumable,omitempty"`
 	// staging 是本任务的暂存目录与上传上下文（内存态，不进 JSON）——
@@ -163,6 +169,11 @@ func (s *Service) relayPutTask(t *relayTaskState) {
 
 func (s *Service) relayUpdateTask(t *relayTaskState) {
 	s.mu.Lock()
+	// 取件路径在 relayPutTask 之后才更新，但测试与将来的「恢复已有任务」
+	// 都可能先 update 再 put；惰性建表比让调用方记住顺序稳。
+	if s.relayTasks == nil {
+		s.relayTasks = make(map[string]*relayTaskState)
+	}
 	s.relayTasks[t.ID] = t
 	s.mu.Unlock()
 	s.hub.broadcast("relay-task", t)
@@ -561,4 +572,219 @@ func (s *Service) relaySnapshot(w http.ResponseWriter, r *http.Request) {
 	tasks := s.relaySnapshotLocked()
 	s.mu.Unlock()
 	writeJSON(w, map[string]any{"tasks": tasks})
+}
+
+/* ─────────────── 凭接收码取件（跨网下载）─────────────── */
+
+// relayDownload 把某个文件从服务器取到本地，返回实际字节数。
+//
+// ## 为什么要自己拼一个「写盘 + 进度 + 续传」的循环
+//
+// PatClient.DownloadFile 只负责 HTTP 那一层；落盘要处理三件事：
+//  1. **半截文件不能当成品**：先写 `<name>.ydpart`，收满才 rename——
+//     与局域网直传、网盘上传同一个约定（用户看到 `.ydpart` 就知道没传完）。
+//  2. **续传判据是 .ydpart 的长度**：本地残件多长就从哪里接着下。
+//     服务端支持 Range 才有意义（不支持时 DownloadFileFrom 会明确报错，
+//     我们在这里删掉残件从头下——见下面 hasPart 分支的注释）。
+//  3. **进度**：按「已写字节」推 relay-task 事件，页面才有进度条。
+func (s *Service) relayDownloadFile(ctx context.Context, c *api.PatClient, code string, index int, name string, size int64, destDir string, task *relayTaskState, done *int64) error {
+	final := filepath.Join(destDir, name)
+	part := final + ".ydpart"
+
+	var offset int64
+	if info, err := os.Stat(part); err == nil && info.Size() > 0 && info.Size() < size {
+		offset = info.Size()
+	} else if err == nil && info.Size() >= size {
+		// 残件不小于目标大小：要么上次其实收满了（rename 前被杀），
+		// 要么服务端文件被换小了。两种都不该在这里猜，删掉重下最省事。
+		_ = os.Remove(part)
+		offset = 0
+	}
+
+	// 同名目标已存在且大小吻合：服务端这份已经取过了，跳过（幂等重试友好）。
+	if info, err := os.Stat(final); err == nil && info.Size() == size {
+		*done += size
+		task.Done = *done
+		task.Saved = append(task.Saved, name)
+		s.relayUpdateTask(task)
+		return nil
+	}
+
+	flag := os.O_CREATE | os.O_WRONLY
+	if offset > 0 {
+		flag |= os.O_APPEND
+	} else {
+		flag |= os.O_TRUNC
+	}
+	f, err := os.OpenFile(part, flag, 0o600)
+	if err != nil {
+		return fmt.Errorf("打开「%s」失败：%w", name, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	// 进度写入：把 io.Copy 的每次 Write 都算进任务进度。
+	pw := &relayProgressWriter{w: f, total: size, offset: offset, task: task, done: done, update: s.relayUpdateTask}
+
+	n, err := c.DownloadFileFrom(ctx, code, index, offset, pw)
+	if err != nil {
+		// 服务端不认 Range（我们已发过 Range）→ 删掉残件从头来一次。
+		// 只在「确实有过残件」时重试，避免服务端永久不支持 Range 时死循环。
+		if offset > 0 && strings.Contains(err.Error(), "断点续传") {
+			_ = f.Close()
+			_ = os.Remove(part)
+			*done -= offset
+			task.Done = *done
+			return fmt.Errorf("「%s」续传不被服务端支持，已删除半截文件；请重新点一次取件", name)
+		}
+		return fmt.Errorf("「%s」下载中断：%w", name, err)
+	}
+	if offset+n < size {
+		return fmt.Errorf("「%s」下载不完整：收到 %d/%d 字节", name, offset+n, size)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("保存「%s」失败：%w", name, err)
+	}
+	// 收满才改名：中途失败时磁盘上只有一个 .ydpart，用户一眼能看出没传完。
+	if err := os.Rename(part, final); err != nil {
+		return fmt.Errorf("保存「%s」失败：%w", name, err)
+	}
+	task.Saved = append(task.Saved, name)
+	return nil
+}
+
+// relayProgressWriter 把每次写盘的字节数折进任务进度。
+//
+// 用 Write 的返回值而不是缓冲区长度：io.Copy 遇到短写会重试，
+// 按 len(p) 记进度会多算。这里的 total/offset 只用于进度条，
+// 真正的完整性判据是文件长度（见 relayDownloadFile 结尾）。
+type relayProgressWriter struct {
+	w      io.Writer
+	total  int64
+	offset int64
+	task   *relayTaskState
+	done   *int64
+	update func(*relayTaskState)
+}
+
+func (p *relayProgressWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	if n > 0 {
+		*p.done += int64(n)
+		p.task.Done = *p.done
+		p.update(p.task)
+	}
+	return n, err
+}
+
+// handleRelayReceive 凭接收码取件：先查清单，再把每个文件下到接收目录。
+//
+// 与上传对称：立刻返回任务 ID，下载在后台跑，进度经 relay-task 推送。
+// 取件不需要登录态里的身份（接收码就是凭证），但仍然要求本机配了服务器
+// 地址与令牌——ui 的跨网通道是「登录过的这台机器」，不给匿名入口，
+// 否则这个页面就成了一个可被滥用的公开下载器。
+func (s *Service) handleRelayReceive(w http.ResponseWriter, r *http.Request) {
+	c, _, loggedIn := relayClient()
+	if !loggedIn {
+		fail(w, http.StatusBadRequest, "先登录跨网服务器（需要访问令牌）")
+		return
+	}
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
+		fail(w, http.StatusBadRequest, "请求格式无效")
+		return
+	}
+	code := strings.TrimSpace(in.Code)
+	if code == "" {
+		fail(w, http.StatusBadRequest, "接收码不能为空")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(s.Ctx(), 2*time.Minute)
+	meta, err := c.TransferByCode(ctx, code)
+	cancel()
+	if err != nil {
+		fail(w, http.StatusBadRequest, "取件失败："+err.Error())
+		return
+	}
+	if len(meta.Files) == 0 {
+		fail(w, http.StatusBadRequest, "这个接收码下没有文件")
+		return
+	}
+
+	dest := s.Cfg().DestDir
+	if info, err := os.Stat(dest); err != nil || !info.IsDir() {
+		fail(w, http.StatusBadRequest, "接收目录不可用")
+		return
+	}
+
+	id := fmt.Sprintf("d%d", time.Now().UnixNano())
+	task := &relayTaskState{ID: id, State: "running", Dir: "down", Code: code, Files: len(meta.Files)}
+	for _, f := range meta.Files {
+		task.Total += f.Size
+	}
+	s.relayPutTask(task)
+	okJSON(w, map[string]any{"ok": true, "id": id, "files": len(meta.Files), "totalBytes": task.Total})
+
+	crash.Guard("webui-relay-download", func() {
+		s.relayDownload(c, code, meta, dest, task)
+	})
+}
+
+// relayDownload 是后台取件主体：逐文件下载，每个文件独立续传。
+//
+// 一个文件失败不中断整批：其余文件照常取完，最后把失败原因汇总。
+// 「收到一半就整批作废」在弱网下几乎等于取不完，而每个文件都是独立的
+// .ydpart → rename，互不影响。
+func (s *Service) relayDownload(c *api.PatClient, code string, meta api.Transfer, destDir string, task *relayTaskState) {
+	// 24 小时上限与上传一致：大文件在慢链路上确实可能很久。
+	ctx, cancel := context.WithTimeout(s.Ctx(), 24*time.Hour)
+	defer cancel()
+
+	var done int64
+	var failed []string
+	for i, f := range meta.Files {
+		name := sanitizeUploadName(f.Name)
+		if name == "" {
+			failed = append(failed, fmt.Sprintf("第 %d 个文件名无效", i+1))
+			continue
+		}
+		task.Name = name
+		s.relayUpdateTask(task)
+		if err := s.relayDownloadFile(ctx, c, code, i, name, f.Size, destDir, task, &done); err != nil {
+			failed = append(failed, err.Error())
+			// 失败文件的字节不计入进度；继续下一个。
+			continue
+		}
+		s.relayUpdateTask(task)
+	}
+
+	if len(failed) > 0 {
+		task.State = "failed"
+		task.Name = ""
+		// 只展示前两条：任务行放不下十条错误，完整原因看日志。
+		shown := failed
+		if len(shown) > 2 {
+			shown = shown[:2]
+		}
+		task.Err = strings.Join(shown, "；")
+		if len(failed) > 2 {
+			task.Err += fmt.Sprintf("（共 %d 个文件失败）", len(failed))
+		}
+		task.Resumable = true // .ydpart 还在，再点一次就是续传
+		s.relayUpdateTask(task)
+		return
+	}
+	task.State = "done"
+	task.Name = ""
+	task.Resumable = false
+	s.relayUpdateTask(task)
+
+	// 历史：取件成功也记一条，与直传的接收记录同形（页面「记录」里能看到）。
+		s.appendHistory(HistoryItem{
+		Time: time.Now().Unix(), Kind: "files", Direction: "recv",
+		FileName: firstSavedName(task.Saved, false, len(task.Saved)),
+		FileCount: len(task.Saved), TotalBytes: task.Total, OK: true,
+	})
 }

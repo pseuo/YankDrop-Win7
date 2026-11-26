@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -144,6 +145,129 @@ func TestHandleSendMultipartRoundTrip(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSanitizeUploadRelPath(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"photos/a.jpg", "photos/a.jpg"},
+		{"photos/2024/03/a.jpg", "photos/2024/03/a.jpg"},
+		{"a\\b\\c.txt", "a/b/c.txt"},               // Windows 分隔符归一
+		{"C:\\Users\\me\\a.txt", "Users/me/a.txt"}, // 盘符剥离
+		{"/etc/passwd", "etc/passwd"},
+		{"../../.ssh/authorized_keys", ".ssh/authorized_keys"}, // .. 丢弃；.ssh 是合法名字
+		{"a/b/../../../c.txt", "a/b/c.txt"},                    // .. 只丢弃，不回退上一级
+		{"..", ""},
+		{"../..", ""},
+		{"", ""},
+		{"a//b.txt", "a/b.txt"},        // 空段丢弃
+		{"a/./b.txt", "a/b.txt"},       // . 段丢弃
+		{"a/CON", "a/_CON"},            // 保留设备名
+		{"a/b. ", "a/b"},               // 尾点空格剥离
+		{"a/x<y>z.txt", "a/x_y_z.txt"}, // 非法字符替换
+	}
+	for _, c := range cases {
+		if got := sanitizeUploadRelPath(c.in); got != c.want {
+			t.Errorf("sanitizeUploadRelPath(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	// 超深路径截到 16 段（与接收端同口径），仍保留尾部目录名。
+	deep := ""
+	for i := 0; i < 20; i++ {
+		deep += "d" + strconv.Itoa(i) + "/"
+	}
+	deep += "f.txt"
+	got := sanitizeUploadRelPath(deep)
+	if parts := strings.Split(got, "/"); len(parts) != 16 || parts[15] != "f.txt" {
+		t.Fatalf("deep path not clamped: %q", got)
+	}
+}
+
+func TestUniqueUploadRel(t *testing.T) {
+	used := map[string]bool{}
+	first := uniqueUploadRel(used, "a/b.txt")
+	second := uniqueUploadRel(used, "a/b.txt")
+	third := uniqueUploadRel(used, "a/b.txt")
+	if first != "a/b.txt" || second != "a/b (1).txt" || third != "a/b (2).txt" {
+		t.Fatalf("dedup mismatch: %q %q %q", first, second, third)
+	}
+	// 不同目录的同名文件不算撞车。
+	if other := uniqueUploadRel(used, "c/b.txt"); other != "c/b.txt" {
+		t.Fatalf("unrelated path renamed: %q", other)
+	}
+}
+
+func TestPathInside(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "root")
+	if !pathInside(root, filepath.Join(root, "a", "b.txt")) {
+		t.Fatal("child rejected")
+	}
+	if !pathInside(root, root) {
+		t.Fatal("root itself rejected")
+	}
+	if pathInside(root, filepath.Join(root, "..", "escape.txt")) {
+		t.Fatal("escape accepted")
+	}
+	if pathInside(root, filepath.Join(filepath.Dir(root), "sibling")) {
+		t.Fatal("sibling accepted")
+	}
+}
+
+// TestHandleSendKeepsDirectoryStructure 覆盖第 2 项的核心：带 rel 字段的
+// 上传必须还原目录结构（前端文件夹上传 → Go 侧逐段校验的相对路径）。
+func TestHandleSendKeepsDirectoryStructure(t *testing.T) {
+	s, h := newTestService(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s.ctx = ctx
+	srv, err := transfer.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	dest := t.TempDir()
+	done := make(chan error, 1)
+	go func() {
+		_, err := srv.Receive(ctx, dest, nil)
+		done <- err
+	}()
+
+	parts := []sendUploadPart{
+		{field: "addr", value: srv.Addr()},
+		{field: "fp", value: s.fp},
+		{field: "rel", value: "album/2024/a.txt"},
+		{field: "files", name: "a.txt", value: "AAA"},
+		{field: "rel", value: "../../evil/b.txt"},
+		{field: "files", name: "b.txt", value: "BBB"},
+		{field: "rel", value: "album/2024/a.txt"},
+		{field: "files", name: "a.txt", value: "CCC"},
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, newSendUploadRequest(t, parts))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("send failed（code=%d）：%s", rec.Code, rec.Body.String())
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("receive failed: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for receive")
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "album", "2024", "a.txt")); err != nil || string(got) != "AAA" {
+		t.Fatalf("nested file missing/mismatched: %q %v", got, err)
+	}
+	// 同批撞车的相对路径改成 ` (1)`，两份内容都要到。
+	if got, err := os.ReadFile(filepath.Join(dest, "album", "2024", "a (1).txt")); err != nil || string(got) != "CCC" {
+		t.Fatalf("deduped file missing/mismatched: %q %v", got, err)
+	}
+	// `../../evil/b.txt` 的 .. 段被丢弃，落在 dest/evil/b.txt，逃不出接收目录。
+	if got, err := os.ReadFile(filepath.Join(dest, "evil", "b.txt")); err != nil || string(got) != "BBB" {
+		t.Fatalf("sanitized path missing/mismatched: %q %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dest), "evil")); err == nil {
+		t.Fatal("upload escaped destination directory")
 	}
 }
 

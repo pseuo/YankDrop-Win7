@@ -30,8 +30,8 @@
 //   - OnContactsChanged()：invite 落了新联系人后刷新联系人列表。
 //
 // Go 1.20 兼容性红线（build-win7.sh 预检会逐包检查）：不许 import
-// slices / maps / cmp；log/slog 允许，但只能用 Debug/Info/Warn/Error
-// (msg, kv...) 形态——构建副本里会被机械替换成 w7log shim。
+// slices / maps / cmp。日志统一走 internal/logging（纯标准库实现，
+// Go 1.20 直接可编，不再需要构建期 shim）。
 package chatroom
 
 import (

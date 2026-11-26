@@ -134,7 +134,8 @@ func (s *Service) askIncoming(ctx context.Context, offer transfer.Offer) transfe
 	timer := time.NewTimer(incomingTimeout)
 	defer timer.Stop()
 	s.hub.broadcast("transfer:incoming", incomingDTOOf(offer, id))
-	logf("投递待确认 peer=%s files=%d bytes=%d id=%s", fp, offer.FileCount, offer.TotalBytes, id)
+	// 不记对端指纹与文件名：日志会落盘 7 份，可能被打包发给支持者。
+	logf("投递待确认 files=%d bytes=%d id=%s", offer.FileCount, offer.TotalBytes, id)
 
 	select {
 	case d := <-ask.ch:

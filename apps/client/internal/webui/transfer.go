@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -108,7 +109,7 @@ func (s *Service) StartReceive() error {
 		if responder != nil {
 			defer responder.Close()
 		}
-		logf("接收端就绪 port=%d dest=%s chat=%d", actualPort, dest, chatPort)
+		logf("接收端就绪 port=%d chat=%d", actualPort, chatPort)
 		s.emitState()
 
 		// 清掉上次中断遗留、超过 7 天没续传的 .ydpart（后台，不挡启动）。
@@ -183,10 +184,14 @@ func listenWithRetry(addr string, fixed bool) (*transfer.Server, error) {
 
 // handleReceiveConn 处理一笔收到的传输：任务、进度、历史（成功与失败都记）。
 func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn, dest string) {
-	t := s.newTask("recv", "")
+	gate := transfer.NewGate()
+	t := s.newControlledTask("recv", "", nil, gate)
 	tctx, tcancel := context.WithCancel(parent)
 	s.mu.Lock()
 	t.cancel = tcancel
+	// 暂停要等清单到达（OnStart）才有意义：之前那段是握手与确认，
+	// 让用户在这期间点暂停只会造成「按了没反应」的错觉。
+	t.dto.CanPause = false
 	s.mu.Unlock()
 	defer tcancel()
 
@@ -205,8 +210,15 @@ func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn,
 
 	opts := transfer.ReceiveOptions{
 		Limiter:        s.receiveLimiter,
-		ConflictPolicy: transfer.ConflictRename,
+		ConflictPolicy: conflictPolicyOf(cfg.ConflictPolicy),
 		FreeSpace:      func() int64 { return diskfree.Free(dest) },
+		// 接收侧暂停：与发送侧同一个 Gate 类型，挂在数据流的读循环上。
+		Gate: t.gate,
+		// 单批上限（MiB → 字节）。0 = 不限。上限在规划阶段就拒收，
+		// 不会先写半个盘再报错。
+		MaxBytes: cfg.MaxReceiveMB * 1 << 20,
+		// 共享目录：非空时允许对端「取件」（pull 请求按 ShareRoot 解析）。
+		ShareRoot: cfg.ShareRoot,
 		OnStart: func(fileCount int, totalBytes int64) {
 			started = true
 			watchdog.Stop()
@@ -214,6 +226,8 @@ func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn,
 			t.hidden = false
 			t.dto.FileCount = fileCount
 			t.dto.BytesTotal = totalBytes
+			// 清单读到了：从此可以暂停（数据循环已经在跑）。
+			t.dto.CanPause = true
 			s.mu.Unlock()
 			s.emitTasks()
 		},
@@ -293,6 +307,7 @@ func (s *Service) handleReceiveConn(parent context.Context, conn *transfer.Conn,
 	s.mu.Lock()
 	t.dto.Verified = res.Verified
 	t.dto.Texts = res.Texts
+	t.dto.SavedPaths = res.SavedPaths
 	s.mu.Unlock()
 	s.endTask(t.dto.ID, "done", "", true)
 	s.appendHistory(HistoryItem{
@@ -326,9 +341,12 @@ func (s *Service) newControlledTask(dir, peer string, cancel context.CancelFunc,
 	defer s.mu.Unlock()
 	id := fmt.Sprintf("t%d", s.nextTask)
 	s.nextTask++
+	// 接收侧的暂停要等清单到达才有意义（之前的握手/确认阶段没有数据在流），
+	// 由 OnStart 打开；发送侧一创建就可以暂停。
+	canPause := gate != nil && dir != "recv"
 	t := &task{cancel: cancel, gate: gate, hidden: dir == "recv", dto: TaskDTO{
 		ID: id, Dir: dir, State: "running", Peer: peer,
-		StartedAt: time.Now().UnixMilli(), CanPause: gate != nil,
+		StartedAt: time.Now().UnixMilli(), CanPause: canPause,
 	}}
 	s.tasks[id] = t
 	s.taskIDs = append(s.taskIDs, id)
@@ -403,6 +421,10 @@ func (s *Service) finishTask(id string) {
 // 进度回调改字段不直接广播（大文件时一秒几百次，SSE 扛不住），
 // 由这里统一节流推送；全部结束后定时器空转的代价是每 300ms 一次
 // 快照拼装，可忽略。
+//
+// 同一个节拍顺带算速度 / 剩余时间：采样点必须是「刚才那 300ms 里
+// 实际走了多少字节」，所以只在 tick 里更新（进度回调里算会得到
+// 抖动极大的瞬时值）。
 func (s *Service) startTasksSweeper(ctx context.Context) {
 	crash.Guard("webui-task-sweeper", func() {
 		tk := time.NewTicker(300 * time.Millisecond)
@@ -411,11 +433,70 @@ func (s *Service) startTasksSweeper(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-tk.C:
+			case now := <-tk.C:
+				s.sampleTaskRates(now)
 				s.emitTasks()
 			}
 		}
 	})
+}
+
+// sampleTaskRates 更新每笔 running 任务的 BytesPerSec / EtaMs。
+//
+// EWMA（alpha=0.3）：真实的局域网吞吐会在 10–30MB/s 上下跳，
+// 直接显示瞬时值会像坏了的秒表；三次采样平滑后既跟得上变化，
+// 又不至于每一帧都变。
+//
+// 暂停中的任务速度按 0 计（它是真的停了），ETA 保留暂停前的值会让
+// 人以为「暂停着也在走」——直接清空，页面显示「已暂停」。
+func (s *Service) sampleTaskRates(now time.Time) {
+	const alpha = 0.3
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.tasks {
+		if t.dto.State != "running" {
+			t.rate = 0
+			t.dto.BytesPerSec = 0
+			t.dto.EtaMs = 0
+			continue
+		}
+		if t.dto.Paused {
+			t.rate = 0
+			t.dto.BytesPerSec = 0
+			t.dto.EtaMs = 0
+			t.lastBytes = t.dto.BytesDone
+			t.lastAt = now
+			continue
+		}
+		if t.lastAt.IsZero() {
+			t.lastBytes = t.dto.BytesDone
+			t.lastAt = now
+			continue
+		}
+		elapsed := now.Sub(t.lastAt).Seconds()
+		if elapsed <= 0 {
+			continue
+		}
+		// 字节数回退（换文件时进度基线重新计时）按 0 处理，不出负数。
+		delta := t.dto.BytesDone - t.lastBytes
+		if delta < 0 {
+			delta = 0
+		}
+		inst := float64(delta) / elapsed
+		if t.rate == 0 {
+			t.rate = inst
+		} else {
+			t.rate = alpha*inst + (1-alpha)*t.rate
+		}
+		t.lastBytes = t.dto.BytesDone
+		t.lastAt = now
+		t.dto.BytesPerSec = int64(t.rate)
+		if t.rate > 1 && t.dto.BytesTotal > t.dto.BytesDone {
+			t.dto.EtaMs = int64(float64(t.dto.BytesTotal-t.dto.BytesDone) / t.rate * 1000)
+		} else {
+			t.dto.EtaMs = 0
+		}
+	}
 }
 
 /* ── 发送 ── */
@@ -439,12 +520,14 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type staged struct {
-		name string
-		path string
+		name string // 相对路径（/ 分隔，保留目录结构）
+		path string // 本机临时文件路径
 		size int64
 	}
 	files := make([]staged, 0, 4)
 	total := int64(0)
+	usedRel := make(map[string]bool, 4)
+	pendingRel := ""
 	var addr, fp string
 	for {
 		part, err := mr.NextPart()
@@ -459,7 +542,7 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 		if part.FileName() == "" {
 			// 普通字段和文件共用流式解析，不能先调用 FormValue 消耗请求体。
 			field := part.FormName()
-			if field == "addr" || field == "fp" {
+			if field == "addr" || field == "fp" || field == "rel" {
 				const maxFieldSize = 64 << 10
 				value, err := io.ReadAll(io.LimitReader(part, maxFieldSize+1))
 				if err != nil {
@@ -472,19 +555,48 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 					fail(w, http.StatusBadRequest, "上传字段过长")
 					return
 				}
-				if field == "addr" {
+				switch field {
+				case "addr":
 					addr = strings.TrimSpace(string(value))
-				} else {
+				case "fp":
 					fp = strings.ToLower(strings.TrimSpace(string(value)))
+				case "rel":
+					// Go 的 Part.FileName() 会先跑一遍 filepath.Base，目录信息
+					// 在解析阶段就被剥掉了——浏览器无法靠 filename 表达
+					// 「a/b/c.txt」。所以前端把相对路径单独放进紧邻的 rel
+					// 字段；这里暂存，交给随后的那个文件 part 使用。
+					pendingRel = string(value)
 				}
 			}
 			continue
 		}
-		name := sanitizeUploadName(part.FileName())
+		name := ""
+		if pendingRel != "" {
+			name = sanitizeUploadRelPath(pendingRel)
+			pendingRel = ""
+		}
+		if name == "" {
+			// 普通文件（没有 rel 字段）走 base name 语义，与聊天附件一致。
+			name = sanitizeUploadName(part.FileName())
+		}
 		if name == "" {
 			continue
 		}
-		dst, err := os.OpenFile(filepath.Join(tmpDir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		name = uniqueUploadRel(usedRel, name)
+		dstPath := filepath.Join(tmpDir, filepath.FromSlash(name))
+		// 纵深防御：sanitizeUploadRelPath 已经丢掉 .. 段，但落盘前再断言
+		// 一次「结果一定在临时目录之内」——比相信上游更便宜。
+		if !pathInside(tmpDir, dstPath) {
+			s.cleanupTemp(tmpDir)
+			fail(w, http.StatusBadRequest, "上传路径非法")
+			return
+		}
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
+			s.cleanupTemp(tmpDir)
+			fail(w, http.StatusInternalServerError, "创建上传目录失败："+err.Error())
+			return
+		}
+		dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			s.cleanupTemp(tmpDir)
 			fail(w, http.StatusInternalServerError, "保存上传文件失败："+err.Error())
@@ -497,7 +609,7 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusInternalServerError, "保存上传文件失败："+errText(copyErr, closeErr))
 			return
 		}
-		files = append(files, staged{name: name, path: filepath.Join(tmpDir, name), size: n})
+		files = append(files, staged{name: name, path: dstPath, size: n})
 		total += n
 	}
 	if addr == "" {
@@ -711,6 +823,8 @@ func (s *Service) handlePause(w http.ResponseWriter, r *http.Request) {
 	}
 	if t.gate == nil || !t.dto.CanPause {
 		s.mu.Unlock()
+		// 收发两侧走同一个端点：发送侧在数据循环里等闸门，接收侧在
+		// 读流时等闸门（transfer.ReceiveOptions.Gate），语义一致。
 		fail(w, http.StatusConflict, "该任务不支持暂停")
 		return
 	}
@@ -863,6 +977,55 @@ func (s *Service) appendHistory(it HistoryItem) {
 	}
 }
 
+// handleOpenInFolder 在文件管理器里定位一个已落盘的文件/目录
+// （Windows：explorer /select 高亮该文件）。
+//
+// 入参优先按任务 ID 查（服务端自己记的 SavedPaths），其次才接受显式
+// path——即便后者也要过「必须在接收目录或网盘目录之内」的断言。
+// 页面拿不到任意路径执行文件管理器，是这个端点最重要的边界。
+func (s *Service) handleOpenInFolder(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		TaskID string `json:"taskId"`
+		Path   string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&in); err != nil {
+		failCode(w, http.StatusBadRequest, errcodeBadReq, "请求格式无效")
+		return
+	}
+	target := strings.TrimSpace(in.Path)
+	if id := strings.TrimSpace(in.TaskID); id != "" {
+		s.mu.Lock()
+		if t, ok := s.tasks[id]; ok && len(t.dto.SavedPaths) > 0 {
+			target = t.dto.SavedPaths[0]
+		}
+		s.mu.Unlock()
+	}
+	if target == "" {
+		failCode(w, http.StatusBadRequest, errcodeNotFound, "没有可打开的路径")
+		return
+	}
+	cfg := s.Cfg()
+	// 允许的根：接收目录 + 网盘目录。两者都可能被用户改过，现读。
+	roots := []string{cfg.DestDir}
+	if cfg.DriveDir != "" {
+		roots = append(roots, cfg.DriveDir)
+	}
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		if err := revealInFolder(target, root); err == nil {
+			okJSON(w, nil)
+			return
+		} else if !strings.Contains(err.Error(), "不在允许的目录内") {
+			// 路径确实在根里，只是打不开（文件被删 / 无权限）——如实报。
+			failCode(w, http.StatusInternalServerError, errcodeNotReady, err.Error())
+			return
+		}
+	}
+	failCode(w, http.StatusForbidden, errcodeBadReq, "路径不在允许的目录内")
+}
+
 // handleHistoryClear 清空传输记录（内存 + 落盘文件重写为空）。
 // 与 desktop.ClearHistory 同语义：清的是记录不是文件——接收目录里
 // 已经落盘的文件原封不动。
@@ -964,6 +1127,10 @@ func csvEscape(v string) string {
 // sanitizeUploadName 把浏览器报上来的文件名清成安全的单段名字。
 // 浏览器通常只给 base name，但不能赌——multipart 的 filename 是客户端
 // 说了算的，../ 必须挡在 OpenFile 之前。
+//
+// 语义刻意保持「只要 base name」：聊天附件、跨网附件都没有目录概念，
+// 落到各自的临时目录就该是平铺的。发送页的目录上传走
+// sanitizeUploadRelPath，别把两者混起来。
 func sanitizeUploadName(raw string) string {
 	raw = strings.TrimSpace(raw)
 	raw = strings.ReplaceAll(raw, "\\", "/")
@@ -978,6 +1145,53 @@ func sanitizeUploadName(raw string) string {
 		raw = raw[len(raw)-180:]
 	}
 	return raw
+}
+
+// sanitizeUploadRelPath 把浏览器的目录相对路径清成安全的相对路径。
+//
+// 输入是页面上报的 webkitRelativePath（如 `photos/2024/a.jpg`），
+// 输出保留目录结构、返回 `/` 分隔的相对路径；整段不可用时返回空串。
+//
+// 规则**直接复用**接收端的 transfer.SanitizeRelPath：那边防的是
+// 「对端在文件名里写 ../../.ssh/authorized_keys」，这边防的是
+// 「页面（或伪造的 multipart）写同样的东西」——同一类攻击，同一道闸。
+// 只有一处差异：不设长度上限之外的额外策略，太长的段由接收端同一套
+// UTF-8 预算截断处理。
+func sanitizeUploadRelPath(raw string) string {
+	rel := transfer.SanitizeRelPath(raw)
+	if rel == "" {
+		return ""
+	}
+	// SanitizeRelPath 的深度上限是 16 段；这里再兜一层，防有人绕过
+	// 未来重构换了实现。
+	if len(strings.Split(rel, "/")) > 32 {
+		return ""
+	}
+	return rel
+}
+
+// uniqueUploadRel 处理同一批里撞车的相对路径：`a/b.txt` 出现第二次时
+// 改名成 `a/b (1).txt`（与接收端 safeNames 的改名形态一致）。
+// 返回的路径同样保证是 `used` 里没出现过的。
+func uniqueUploadRel(used map[string]bool, rel string) string {
+	name := rel
+	for n := 1; used[name]; n++ {
+		ext := path.Ext(rel)
+		stem := rel[:len(rel)-len(ext)]
+		name = fmt.Sprintf("%s (%d)%s", stem, n, ext)
+	}
+	used[name] = true
+	return name
+}
+
+// pathInside 报告 target 是否在 root 之内（root 自身也算）。
+// 只用于纵深防御断言：调用方拿到的 root 已经是绝对路径的临时目录。
+func pathInside(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 func (s *Service) cleanupTemp(dir string) {

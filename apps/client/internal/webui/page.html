@@ -173,6 +173,16 @@ td.wrap{white-space:normal;word-break:break-all}
 .modal .frow input,.modal .frow textarea,.modal .frow select{width:100%}
 .modal .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
 .uplog{font-size:12px;color:var(--muted)}
+
+/* 拖放与文件夹选择 */
+.dropzone{border:1px dashed var(--line);border-radius:10px;padding:14px;text-align:center;color:var(--muted);font-size:13px}
+.dropzone.drop-active{border-color:var(--acc);color:var(--text)}
+.dropzone .row{justify-content:center;margin-top:8px}
+.sm-list{max-height:150px;overflow:auto;border-top:1px solid var(--line);margin-top:8px;padding-top:6px}
+.sm-list div{padding:2px 0;word-break:break-all}
+body.dragging #tab-transfer,body.dragging #tab-chat{position:relative}
+.dropveil{position:absolute;inset:8px;display:flex;align-items:center;justify-content:center;background:rgba(10,14,20,.72);border:2px dashed var(--acc);border-radius:14px;font-size:15px;z-index:20;pointer-events:none}
+#tab-transfer,#tab-chat{position:relative}
 </style>
 </head>
 <body>
@@ -350,8 +360,8 @@ td.wrap{white-space:normal;word-break:break-all}
             <textarea id="chat-input" placeholder="输入消息，Enter 发送，Shift+Enter 换行" data-i18n-ph="ui.chat.inputPh"></textarea>
             <button class="btn" id="chat-send" data-i18n="ui.common.send">发送</button>
           </div>
-          <input type="file" id="file-input" class="hidden">
-          <input type="file" id="image-input" accept="image/*" class="hidden">
+          <input type="file" id="file-input" class="hidden" multiple>
+          <input type="file" id="image-input" accept="image/*" class="hidden" multiple>
         </div>
       </div>
     </div>
@@ -448,6 +458,16 @@ td.wrap{white-space:normal;word-break:break-all}
     <div id="relay-tasks" style="margin-top:10px"></div>
     <div class="muted small" style="margin-top:6px" data-i18n="ui.relay.note2">文件落在服务器，按保留期到期销毁；接收码是唯一凭证。</div>
   </div>
+  <div class="card">
+    <h3 data-i18n="ui.relay.pickupTitle">凭接收码取件</h3>
+    <div class="muted small" data-i18n="ui.relay.pickupHint">别人跨网发给你的文件，输入接收码就能取到「接收目录」。大文件支持断点续传：中途断了再点一次，已下载的部分不会重来。</div>
+    <div class="row" style="margin-top:10px">
+      <input id="relay-code" class="mono" style="width:220px" spellcheck="false" placeholder="接收码" data-i18n-ph="ui.relay.codePh" aria-describedby="relay-code-hint">
+      <button class="btn" id="relay-receive" data-i18n="ui.relay.receive">取件</button>
+      <span class="muted small" id="relay-receive-hint"></span>
+    </div>
+    <div id="relay-code-hint" class="muted small" style="margin-top:6px" data-i18n="ui.relay.pickupNote">取件走服务器中转，文件会下载到本机接收目录；只在这台已登录的机器上可用。</div>
+  </div>
 </section>
 
 <!-- ═══════════ 设置 ═══════════ -->
@@ -478,10 +498,72 @@ td.wrap{white-space:normal;word-break:break-all}
     </div>
     <div id="limits-hint" class="muted small" style="margin-top:8px" data-i18n="ui.limits.hint">0 = 不限速；范围 0–10240 MiB/s，支持小数（1 MiB = 1048576 字节，正值最低 1 B/s）。保存后立即作用于运行中的任务，仅限本进程 WebUI 直传文件、文本和历史转寄。</div>
   </div>
+  <div class="card" id="receive-policy-card">
+    <h3 data-i18n="ui.policy.title">接收策略</h3>
+    <div class="row">
+      <label for="set-conflict" class="muted small" data-i18n="ui.policy.conflictLabel">同名文件：</label>
+      <select id="set-conflict" style="width:auto">
+        <option value="rename" data-i18n="ui.policy.rename">自动改名（推荐）</option>
+        <option value="skip" data-i18n="ui.policy.skip">跳过已存在</option>
+        <option value="overwrite" data-i18n="ui.policy.overwrite">覆盖已有文件</option>
+      </select>
+      <label for="set-max-batch" class="muted small" data-i18n="ui.policy.maxBatchLabel">单批上限（MiB）：</label>
+      <input id="set-max-batch" type="text" inputmode="numeric" spellcheck="false" style="width:110px">
+      <button class="btn" id="policy-save" data-i18n="ui.policy.save">保存策略</button>
+    </div>
+    <div class="muted small" style="margin-top:8px" data-i18n="ui.policy.hint">单批上限按「一次投递的总字节数」计算，0 = 不限。覆盖会替换接收目录里的同名文件，保存时需要二次确认。</div>
+    <div class="row" style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px">
+      <label for="set-share-root" class="muted small" data-i18n="ui.share.label">允许别人来取件的目录：</label>
+      <input id="set-share-root" style="flex:1;min-width:220px" spellcheck="false" placeholder="留空 = 关闭">
+      <button class="btn ghost" id="share-save" data-i18n="ui.share.save">保存</button>
+    </div>
+    <div class="muted small" style="margin-top:6px" data-i18n="ui.share.hint">打开后，本机在线设备可以按相对路径从这个目录取文件；只开这一个目录，其它路径一律拒绝。留空即关闭取件。</div>
+  </div>
+  <div class="card" id="retention-card">
+    <h3 data-i18n="ui.retention.title">聊天保留期</h3>
+    <div class="row">
+      <label for="set-retention" class="muted small" data-i18n="ui.retention.label">保留最近（天）：</label>
+      <input id="set-retention" type="text" inputmode="numeric" spellcheck="false" style="width:110px" aria-describedby="retention-hint">
+      <button class="btn" id="retention-save" data-i18n="ui.retention.save">保存</button>
+    </div>
+    <div id="retention-hint" class="muted small" style="margin-top:8px" data-i18n="ui.retention.hint">0 = 永久保留（默认）。设为 N 天后，启动时和每 6 小时自动删掉 N 天前的聊天消息，以及不再被引用的聊天附件。只动聊天存档，绝不碰你发出去的原件。</div>
+  </div>
+  <div class="card" id="notify-card">
+    <h3 data-i18n="ui.notify.title">桌面通知</h3>
+    <div class="row">
+      <span class="muted small grow" id="notify-state">—</span>
+      <button class="btn" id="notify-toggle" data-i18n="ui.notify.enable">开启通知</button>
+    </div>
+    <div class="muted small" style="margin-top:8px" data-i18n="ui.notify.hint">标签页在后台（或窗口最小化）时，收到投递、传完一笔、收到新消息会弹一条系统通知。内容只写「有人发来文件」「传输完成」这类事件，不带文件名和对方设备名；浏览器要求先点一次按钮授权。</div>
+  </div>
   <div class="card">
     <h3 data-i18n="ui.settings.identity">身份</h3>
     <div class="row"><span class="muted small" data-i18n="ui.settings.fpLabel">身份码（sha256 指纹，发送时用于校验防冒充）：</span></div>
     <div class="row" style="margin-top:6px"><span class="mono small" id="set-fp" class="mono"></span><button class="btn ghost small" id="set-fp-copy" data-i18n="ui.common.copy">复制</button></div>
+  </div>
+  <div class="card" id="autostart-card">
+    <h3 data-i18n="ui.autostart.title">开机自启</h3>
+    <div class="row">
+      <label class="muted small" style="display:flex;align-items:center;gap:6px">
+        <input type="checkbox" id="autostart-toggle" style="width:auto">
+        <span data-i18n="ui.autostart.enable">开机时自动启动</span>
+      </label>
+      <label for="autostart-mode" class="muted small" style="margin-left:14px" data-i18n="ui.autostart.modeLabel">启动形态：</label>
+      <select id="autostart-mode" style="width:auto" aria-describedby="autostart-hint">
+        <option value="minimized" data-i18n="ui.autostart.modeMinimized">最小化（不弹浏览器）</option>
+        <option value="silent" data-i18n="ui.autostart.modeSilent">静默（只接收，不开界面）</option>
+        <option value="normal" data-i18n="ui.autostart.modeNormal">普通（照常打开界面）</option>
+      </select>
+    </div>
+    <div id="autostart-hint" class="muted small" style="margin-top:8px" data-i18n="ui.autostart.hint">只写入当前用户的开机启动项（Windows 的「任务管理器 → 启动」里能看到并可随时禁用），不需要管理员权限。系统里已禁用时，这里会如实显示为关。</div>
+    <div id="autostart-unsupported" class="muted small hidden" style="margin-top:6px" data-i18n="ui.autostart.unsupported">当前系统没有可用的开机自启机制，请用系统服务或计划任务管理启动。</div>
+  </div>
+  <div class="card" id="logs-card">
+    <h3 data-i18n="ui.logs.title">日志</h3>
+    <div class="row">
+      <button class="btn ghost" id="logs-open" data-i18n="ui.logs.open">打开日志文件夹</button>
+      <span class="muted small" data-i18n="ui.logs.hint">只记录事件与错误（哪一步失败、为什么），不记文件名、对方设备名或聊天内容。单个文件超过 5 MB 自动轮转，最多保留 7 份。</span>
+    </div>
   </div>
   <div class="card">
     <h3 data-i18n="ui.settings.about">说明</h3>
@@ -558,6 +640,54 @@ zh: {
   "ui.tasks.send": "发", "ui.tasks.recv": "收", "ui.tasks.done": "完成", "ui.tasks.doneUnverified": "完成(未校验)",
   "ui.tasks.canceled": "已取消", "ui.tasks.failed": "失败",
   "ui.tasks.pause": "暂停", "ui.tasks.resume": "继续", "ui.tasks.paused": "已暂停",
+  "ui.tasks.speed": "{v}/s", "ui.tasks.eta": "剩 {v}", "ui.tasks.openFolder": "打开所在文件夹",
+  "ui.tasks.openFailed": "打开失败",
+  "ui.policy.title": "接收策略",
+  "ui.policy.conflictLabel": "同名文件：",
+  "ui.policy.rename": "自动改名（推荐）", "ui.policy.skip": "跳过已存在", "ui.policy.overwrite": "覆盖已有文件",
+  "ui.policy.maxBatchLabel": "单批上限（MiB）：", "ui.policy.save": "保存策略",
+  "ui.policy.hint": "单批上限按「一次投递的总字节数」计算，0 = 不限。覆盖会替换接收目录里的同名文件，保存时需要二次确认。",
+  "ui.policy.overwriteTitle": "确认覆盖已有文件？",
+  "ui.policy.overwriteBody": "之后收到同名文件时会直接替换接收目录里的原件，不做备份。这个操作不可撤销。",
+  "ui.policy.overwriteOk": "我知道，允许覆盖",
+  "ui.policy.saved": "接收策略已保存",
+  "ui.policy.maxBatchInvalid": "单批上限应是不小于 0 的整数（MiB）",
+  "ui.share.label": "允许别人来取件的目录：", "ui.share.save": "保存",
+  "ui.share.hint": "打开后，本机在线设备可以按相对路径从这个目录取文件；只开这一个目录，其它路径一律拒绝。留空即关闭取件。",
+  "ui.share.saved": "共享目录已保存", "ui.share.closed": "已关闭取件",
+  "ui.retention.title": "聊天保留期", "ui.retention.label": "保留最近（天）：",
+  "ui.retention.save": "保存",
+  "ui.retention.hint": "0 = 永久保留（默认）。设为 N 天后，启动时和每 6 小时自动删掉 N 天前的聊天消息，以及不再被引用的聊天附件。只动聊天存档，绝不碰你发出去的原件。",
+  "ui.retention.invalid": "请填写 0 或正整数天数",
+  "ui.retention.saved": "已设置保留 {n} 天", "ui.retention.off": "已改为永久保留",
+  "ui.autostart.title": "开机自启",
+  "ui.autostart.enable": "开机时自动启动",
+  "ui.autostart.modeLabel": "启动形态：",
+  "ui.autostart.modeMinimized": "最小化（不弹浏览器）",
+  "ui.autostart.modeSilent": "静默（只接收，不开界面）",
+  "ui.autostart.modeNormal": "普通（照常打开界面）",
+  "ui.autostart.hint": "只写入当前用户的开机启动项（Windows 的「任务管理器 → 启动」里能看到并可随时禁用），不需要管理员权限。系统里已禁用时，这里会如实显示为关。",
+  "ui.autostart.unsupported": "当前系统没有可用的开机自启机制，请用系统服务或计划任务管理启动。",
+  "ui.autostart.on": "已开启开机自启",
+  "ui.autostart.off": "已关闭开机自启",
+  "ui.autostart.failed": "设置开机自启失败：",
+  "ui.notify.title": "桌面通知",  "ui.notify.label": "页面在后台时弹系统通知",
+  "ui.notify.enable": "开启通知",
+  "ui.notify.disable": "关闭通知",
+  "ui.notify.hint": "标签页在后台（或窗口最小化）时，收到投递、传完一笔、收到新消息会弹一条系统通知。内容只写「有人发来文件」「传输完成」这类事件，不带文件名和对方设备名；浏览器要求先点一次按钮授权。",
+  "ui.notify.unsupported": "这个浏览器不支持桌面通知（需要 Chrome 109 / Firefox 115 及以上）。",
+  "ui.notify.blocked": "通知已被浏览器拒绝；请在地址栏左侧的站点设置里把通知改为「允许」，再回来点开启。",
+  "ui.notify.denied": "通知权限被拒绝，无法开启。",
+  "ui.notify.on": "桌面通知已开启",
+  "ui.notify.off": "桌面通知已关闭",
+  "ui.notify.stateOn": "已开启", "ui.notify.stateOff": "未开启",
+  "ui.notify.stateBlocked": "被浏览器阻止", "ui.notify.stateUnsupported": "不支持",
+  "ui.notify.incoming": "有人想发东西给你",
+  "ui.notify.doneSend": "发送完成", "ui.notify.doneRecv": "接收完成",
+  "ui.notify.failedSend": "发送失败", "ui.notify.failedRecv": "接收失败",
+  "ui.notify.newMessage": "收到一条新消息", "ui.notify.groupMessage": "群里有新消息",
+  "ui.notify.text": "收到一段文本", "ui.notify.textBody": "对方发来一段文字，已放进剪贴板。",
+  "ui.notify.clickHint": "点此回到拽一下",
   "ui.texts.title": "收到的文本",
   "ui.texts.empty": "还没有收到文本。对方发来的文字会出现在这里，并自动进剪贴板。",
   "ui.texts.copy": "复制", "ui.texts.copiedToast": "收到一段文本，已放进剪贴板",
@@ -574,6 +704,13 @@ zh: {
   "ui.send.title": "发送文件给 {name}", "ui.send.hint": "选中文件后点「开始发送」。大文件走 QUIC 直连，断点续传。",
   "ui.send.go": "开始发送", "ui.send.progress": "本机接收上传中… {pct}%",
   "ui.send.startedToast": "已开始发送（见任务列表）", "ui.send.needFiles": "先选择文件",
+  "ui.send.dropHint": "把文件或文件夹拖到这里",
+  "ui.send.pickFiles": "选择文件", "ui.send.pickFolder": "选择文件夹",
+  "ui.send.selected": "已选 {n} 个文件（{bytes}），目录结构会原样保留",
+  "ui.send.pickDevice": "把这 {n} 个文件发给谁？",
+  "ui.send.noDevices": "没有可用的在线设备（对方需开启接收）",
+  "ui.send.dropToSend": "松手发送到局域网设备",
+  "ui.send.uploading": "正在上传 {n} 个文件到本机…",
   "ui.text.title": "发文本给 {name}", "ui.text.ph": "对方收到后直接进剪贴板",
   "ui.text.startedToast": "已开始发送",
   "ui.chat.add": "加好友", "ui.chat.noCandidates1v1": "（附近没有可聊天的设备）", "ui.chat.newRoom": "👥 发起群聊",
@@ -605,6 +742,7 @@ zh: {
   "ui.chat.members": "成员", "ui.chat.rename": "备注", "ui.chat.leave": "退群", "ui.chat.disband": "解散",
   "ui.chat.remove": "删除", "ui.chat.sendFile": "发文件", "ui.chat.sendImage": "发图片",
   "ui.chat.sendVoice": "按住录音，点击开始/停止",
+  "ui.chat.dropToSend": "松手把文件发进当前会话", "ui.chat.pickConvFirst": "先选一个会话",
   "ui.chat.inputPh": "输入消息，Enter 发送，Shift+Enter 换行",
   "ui.chat.online": "在线", "ui.chat.offline": "离线",
   "ui.chat.hosting": "我主持 · {n} 人", "ui.chat.hostOnline": "群主在线 · {n} 人", "ui.chat.hostOffline": "群主离线 · {n} 人",
@@ -615,6 +753,7 @@ zh: {
   "ui.chat.pullFailedPrefix": "拉取失败：",
   "ui.chat.reply": "引用", "ui.chat.quote": "引用消息", "ui.chat.react": "回应", "ui.chat.edit": "编辑",
   "ui.chat.recall": "撤回", "ui.chat.editTitle": "编辑消息", "ui.chat.aliasTitle": "备注名",
+  "ui.chat.resend": "重发", "ui.chat.resendFailed": "重发失败：", "ui.chat.resending": "重发中…",
   "ui.chat.reactionTitle": "回应", "ui.chat.deletedToast": "已删除好友（聊天记录保留在本机）",
   "ui.chat.addedToast": "已加为好友", "ui.chat.fpCopiedToast": "已复制身份码",
   "ui.chat.someone": "有人", "ui.chat.attachment": "附件", "ui.chat.voiceName": "语音", "ui.chat.netError": "网络错误",
@@ -667,6 +806,14 @@ zh: {
   "ui.relay.openLink": "打开取件页", "ui.relay.linkCopiedToast": "取件链接已复制",
   "ui.relay.startedToast": "已开始上传（见下方任务）",
   "ui.relay.resume": "续传", "ui.relay.resumedToast": "已开始续传（跳过已传分片）",
+  "ui.relay.pickupTitle": "凭接收码取件",
+  "ui.relay.pickupHint": "别人跨网发给你的文件，输入接收码就能取到「接收目录」。大文件支持断点续传：中途断了再点一次，已下载的部分不会重来。",
+  "ui.relay.codePh": "接收码", "ui.relay.receive": "取件",
+  "ui.relay.pickupNote": "取件走服务器中转，文件会下载到本机接收目录；只在这台已登录的机器上可用。",
+  "ui.relay.codeEmpty": "先输入接收码",
+  "ui.relay.receiveStarted": "已开始取件（见下方任务）",
+  "ui.relay.downloading": "下载中", "ui.relay.receivedToast": "取件完成",
+  "ui.relay.savedTo": "已存到接收目录",
   "err.bad-request": "请求无效", "err.not-found": "目标不存在或已过期",
   "err.busy": "上一笔还在进行，等它结束再来", "err.no-target": "先选一台设备",
   "err.no-files": "没有可发送的文件", "err.text-empty": "没有内容可发送",
@@ -694,6 +841,10 @@ zh: {
   "ui.limits.hint": "0 = 不限速；范围 0–10240 MiB/s，支持小数（1 MiB = 1048576 字节，正值最低 1 B/s）。保存后立即作用于运行中的任务，仅限本进程 WebUI 直传文件、文本和历史转寄。",
   "ui.limits.invalid": "请输入 0–10240 之间的有限小数（MiB/s）；0 表示不限速。",
   "ui.settings.identity": "身份",
+  "ui.logs.title": "日志",
+  "ui.logs.open": "打开日志文件夹",
+  "ui.logs.hint": "只记录事件与错误（哪一步失败、为什么），不记文件名、对方设备名或聊天内容。单个文件超过 5 MB 自动轮转，最多保留 7 份。",
+  "ui.logs.opened": "已打开日志文件夹：{dir}",
   "ui.settings.fpLabel": "身份码（sha256 指纹，发送时用于校验防冒充）：",
   "ui.settings.about": "说明",
   "ui.settings.about1": "首次运行 Windows 防火墙会弹「允许访问网络」，必须允许，否则收不到设备广播。",
@@ -756,6 +907,56 @@ en: {
   "ui.tasks.send": "Send", "ui.tasks.recv": "Recv", "ui.tasks.done": "Done", "ui.tasks.doneUnverified": "Done (unverified)",
   "ui.tasks.canceled": "Canceled", "ui.tasks.failed": "Failed",
   "ui.tasks.pause": "Pause", "ui.tasks.resume": "Resume", "ui.tasks.paused": "Paused",
+  "ui.tasks.speed": "{v}/s", "ui.tasks.eta": "{v} left", "ui.tasks.openFolder": "Show in folder",
+  "ui.tasks.openFailed": "Cannot open",
+  "ui.policy.title": "Receive policy",
+  "ui.policy.conflictLabel": "Same-name file:",
+  "ui.policy.rename": "Auto rename (recommended)", "ui.policy.skip": "Skip existing", "ui.policy.overwrite": "Overwrite existing",
+  "ui.policy.maxBatchLabel": "Batch limit (MiB):", "ui.policy.save": "Save policy",
+  "ui.policy.hint": "The batch limit applies to the total bytes of one delivery; 0 = unlimited. Overwrite replaces existing files in the destination folder and needs a confirmation.",
+  "ui.policy.overwriteTitle": "Overwrite existing files?",
+  "ui.policy.overwriteBody": "Incoming files with the same name will replace existing ones in the destination folder, with no backup. This cannot be undone.",
+  "ui.policy.overwriteOk": "I understand, allow overwrite",
+  "ui.policy.saved": "Receive policy saved",
+  "ui.policy.maxBatchInvalid": "Batch limit must be an integer ≥ 0 (MiB)",
+  "ui.share.label": "Folder others may pull from:", "ui.share.save": "Save",
+  "ui.share.hint": "When set, online devices can pull files from this folder by relative path. Only this folder is exposed. Clear it to turn pulling off.",
+  "ui.share.saved": "Shared folder saved", "ui.share.closed": "Pulling disabled",
+  "ui.retention.title": "Chat retention",
+  "ui.retention.label": "Keep the last (days):",
+  "ui.retention.save": "Save",
+  "ui.retention.hint": "0 = keep forever (default). With N days, chat messages older than N days and unreferenced chat attachments are removed at startup and every 6 hours. Only the chat archive is touched — files you sent are never deleted.",
+  "ui.retention.invalid": "Enter 0 or a positive number of days",
+  "ui.retention.saved": "Keeping the last {n} days", "ui.retention.off": "Set to keep forever",
+  "ui.autostart.title": "Start at login",
+  "ui.autostart.enable": "Start automatically at login",
+  "ui.autostart.modeLabel": "Launch mode:",
+  "ui.autostart.modeMinimized": "Minimized (no browser)",
+  "ui.autostart.modeSilent": "Silent (receive only)",
+  "ui.autostart.modeNormal": "Normal (open the UI)",
+  "ui.autostart.hint": "Adds an entry for the current user only (visible and revocable in Task Manager → Startup). No admin rights needed. If you disable it in the system, this switch will show it as off.",
+  "ui.autostart.unsupported": "This system has no supported autostart mechanism; use a service or scheduled task instead.",
+  "ui.autostart.on": "Autostart enabled",
+  "ui.autostart.off": "Autostart disabled",
+  "ui.autostart.failed": "Could not change autostart: ",
+  "ui.notify.title": "Desktop notifications",
+  "ui.notify.label": "Notify when the page is in the background",
+  "ui.notify.enable": "Enable notifications",
+  "ui.notify.disable": "Disable notifications",
+  "ui.notify.hint": "When the tab is in the background (or the window is minimized), a system notification pops up for incoming deliveries, finished transfers and new messages. It only states events like \"someone wants to send you files\" or \"transfer complete\" — never file names or peer device names. Browsers require a click to grant permission first.",
+  "ui.notify.unsupported": "This browser has no desktop notifications (needs Chrome 109 / Firefox 115 or newer).",
+  "ui.notify.blocked": "Notifications are blocked by the browser. Allow them in the site settings next to the address bar, then come back and enable again.",
+  "ui.notify.denied": "Notification permission was denied.",
+  "ui.notify.on": "Desktop notifications on",
+  "ui.notify.off": "Desktop notifications off",
+  "ui.notify.stateOn": "On", "ui.notify.stateOff": "Off",
+  "ui.notify.stateBlocked": "Blocked by browser", "ui.notify.stateUnsupported": "Unsupported",
+  "ui.notify.incoming": "Someone wants to send you files",
+  "ui.notify.doneSend": "Send complete", "ui.notify.doneRecv": "Receive complete",
+  "ui.notify.failedSend": "Send failed", "ui.notify.failedRecv": "Receive failed",
+  "ui.notify.newMessage": "New message received", "ui.notify.groupMessage": "New group message",
+  "ui.notify.text": "Text received", "ui.notify.textBody": "The other side sent text — copied to your clipboard.",
+  "ui.notify.clickHint": "Click to return to YankDrop",
   "ui.texts.title": "Received text",
   "ui.texts.empty": "No text yet. Text sent by the other side shows up here and lands in your clipboard.",
   "ui.texts.copy": "Copy", "ui.texts.copiedToast": "Text received — copied to clipboard",
@@ -772,6 +973,13 @@ en: {
   "ui.send.title": "Send files to {name}", "ui.send.hint": "Pick files then hit Start. Large files go over QUIC directly, with resume.",
   "ui.send.go": "Start", "ui.send.progress": "Uploading to this machine… {pct}%",
   "ui.send.startedToast": "Started (see tasks)", "ui.send.needFiles": "Pick files first",
+  "ui.send.dropHint": "Drop files or folders here",
+  "ui.send.pickFiles": "Choose files", "ui.send.pickFolder": "Choose folder",
+  "ui.send.selected": "{n} file(s) selected ({bytes}); folder structure is preserved",
+  "ui.send.pickDevice": "Send these {n} file(s) to…",
+  "ui.send.noDevices": "No available device online (the receiver must be listening)",
+  "ui.send.dropToSend": "Drop to send to a LAN device",
+  "ui.send.uploading": "Uploading {n} file(s) to this machine…",
   "ui.text.title": "Send text to {name}", "ui.text.ph": "Lands straight in their clipboard",
   "ui.text.startedToast": "Started",
   "ui.chat.add": "Add friend", "ui.chat.noCandidates1v1": "(no chat-capable devices nearby)", "ui.chat.newRoom": "👥 New group",
@@ -803,6 +1011,7 @@ en: {
   "ui.chat.members": "Members", "ui.chat.rename": "Alias", "ui.chat.leave": "Leave", "ui.chat.disband": "Disband",
   "ui.chat.remove": "Delete", "ui.chat.sendFile": "Send file", "ui.chat.sendImage": "Send image",
   "ui.chat.sendVoice": "Voice: click to start/stop",
+  "ui.chat.dropToSend": "Drop to send into the current conversation", "ui.chat.pickConvFirst": "Pick a conversation first",
   "ui.chat.inputPh": "Type a message; Enter sends, Shift+Enter for a new line",
   "ui.chat.online": "Online", "ui.chat.offline": "Offline",
   "ui.chat.hosting": "Hosted by you · {n}", "ui.chat.hostOnline": "Host online · {n}", "ui.chat.hostOffline": "Host offline · {n}",
@@ -813,6 +1022,7 @@ en: {
   "ui.chat.pullFailedPrefix": "Fetch failed: ",
   "ui.chat.reply": "Reply", "ui.chat.quote": "Quoted message", "ui.chat.react": "React", "ui.chat.edit": "Edit",
   "ui.chat.recall": "Recall", "ui.chat.editTitle": "Edit message", "ui.chat.aliasTitle": "Alias",
+  "ui.chat.resend": "Resend", "ui.chat.resendFailed": "Resend failed: ", "ui.chat.resending": "Resending…",
   "ui.chat.reactionTitle": "React", "ui.chat.deletedToast": "Friend removed (history kept on this machine)",
   "ui.chat.addedToast": "Friend added", "ui.chat.fpCopiedToast": "Code copied",
   "ui.chat.someone": "Someone", "ui.chat.attachment": "File", "ui.chat.voiceName": "Voice", "ui.chat.netError": "Network error",
@@ -867,6 +1077,14 @@ en: {
   "ui.relay.openLink": "Open pickup page", "ui.relay.linkCopiedToast": "Pickup link copied",
   "ui.relay.startedToast": "Upload started (see tasks below)",
   "ui.relay.resume": "Resume", "ui.relay.resumedToast": "Resuming (skipping uploaded parts)",
+  "ui.relay.pickupTitle": "Pick up by code",
+  "ui.relay.pickupHint": "Enter the pickup code someone sent you cross-network and the files land in your receive folder. Large files resume: if it breaks, click again and downloaded parts are kept.",
+  "ui.relay.codePh": "Pickup code", "ui.relay.receive": "Pick up",
+  "ui.relay.pickupNote": "Pickup goes through the relay server into your local receive folder; only available on this signed-in machine.",
+  "ui.relay.codeEmpty": "Enter a pickup code first",
+  "ui.relay.receiveStarted": "Pickup started (see tasks below)",
+  "ui.relay.downloading": "Downloading", "ui.relay.receivedToast": "Pickup complete",
+  "ui.relay.savedTo": "Saved to the receive folder",
   "ui.settings.device": "This device", "ui.settings.deviceName": "Device name:", "ui.settings.dest": "Save folder:",
   "ui.settings.portLabel": "Fixed listen port:", "ui.settings.portAuto": "0 = auto",
   "ui.settings.langLabel": "Language:", "ui.settings.save": "Save settings",
@@ -885,6 +1103,10 @@ en: {
   "ui.limits.hint": "0 = unlimited; range 0–10240 MiB/s, decimals allowed (1 MiB = 1048576 bytes; positive values use at least 1 B/s). Applies immediately to running tasks, only for this process's WebUI direct file/text transfers and history forwarding.",
   "ui.limits.invalid": "Enter a finite decimal from 0 to 10240 (MiB/s); 0 means unlimited.",
   "ui.settings.identity": "Identity",
+  "ui.logs.title": "Logs",
+  "ui.logs.open": "Open log folder",
+  "ui.logs.hint": "Only events and errors are logged (which step failed and why) — never file names, peer device names or chat content. Files rotate at 5 MB, keeping the 7 most recent.",
+  "ui.logs.opened": "Opened log folder: {dir}",
   "ui.settings.fpLabel": "Identity code (sha256 fingerprint, verifies the sender):",
   "ui.settings.about": "About",
   "ui.settings.about1": "The first run pops a Windows Firewall prompt — you must allow it, or device discovery won't work.",
@@ -929,6 +1151,17 @@ function humanBytes(n){
   while(n>=1024 && i<u.length-1){ n/=1024; i++; }
   return (i===0? n : n.toFixed(1)) + " " + u[i];
 }
+/* fmtEta 把毫秒折成 12s / 1m05s / 1h20m。超过一分钟就不显示秒级精度：
+   大文件传输的 ETA 本来就粗糙，给出分钟已经足够。 */
+function fmtEta(ms){
+  if(!ms || ms<0) return "";
+  var sec=Math.round(ms/1000);
+  if(sec<60) return sec+"s";
+  var min=Math.floor(sec/60), rest=sec%60;
+  if(min<60) return min+"m"+(rest<10?"0":"")+rest+"s";
+  var h=Math.floor(min/60);
+  return h+"h"+(min%60<10?"0":"")+(min%60)+"m";
+}
 function fmtTime(ts){
   var d=new Date(ts*1000);
   function p(x){ return (x<10?"0":"")+x; }
@@ -946,6 +1179,7 @@ function toast(text, cls){
   el.textContent=text;
   $("#toasts").appendChild(el);
   setTimeout(function(){ el.style.opacity="0"; el.style.transition="opacity .3s"; setTimeout(function(){ el.remove(); },320); }, 4200);
+  return el; // 调用方要就地更新文案时（上传进度）拿得到节点
 }
 /* errOf 把后端错误折成本页语言的文案：带 code 的错误按 err.<code>
    词典翻译（与 GUI 的 yd:<code> → err.* 词典同一机制），没有词典的
@@ -1028,6 +1262,82 @@ function isRoomConv(key){
   return null;
 }
 
+/* ───────────────── 桌面通知 ───────────────── */
+/* 只在页面处于后台时弹系统通知：前台用户已经看得到界面，再弹一遍纯属噪音。
+   内容只写事件类型（「有人想发东西给你」「接收完成」），绝不带文件名、
+   对方设备名或消息正文——通知会显示在锁屏上，这些都属于隐私。
+   权限申请必须由用户手势触发，所以授权挂在设置页那个按钮上；开关本身记在
+   localStorage：它是「这台浏览器」的偏好，不是设备设置，不该进 ui-settings.json。 */
+var NOTIFY_KEY = "yankdrop.notify";
+var notifyOn = false;
+try { notifyOn = localStorage.getItem(NOTIFY_KEY) === "1"; } catch(e){ notifyOn = false; }
+var notifiedTask = Object.create(null);   // 已通知过的任务，防止重复弹
+
+function notifySupported(){ return typeof Notification !== "undefined"; }
+function notifyPermission(){
+  if(!notifySupported()) return "unsupported";
+  return Notification.permission || "default";
+}
+function notifyUsable(){
+  return notifyOn && notifyPermission() === "granted";
+}
+/* notifyShow 是唯一出口：开关打开 + 已授权 + 页面确实在后台，三个条件都满足才弹。 */
+function notifyShow(title, body){
+  if(!notifyUsable()) return null;
+  if(typeof document.hidden === "boolean" && !document.hidden) return null;
+  try{
+    var n = new Notification(title, {body: body || "", tag: "yankdrop"});
+    n.onclick = function(){ try{ window.focus(); }catch(e){} try{ n.close(); }catch(e){} };
+    setTimeout(function(){ try{ n.close(); }catch(e){} }, 12000);
+    return n;
+  }catch(e){ return null; }
+}
+function renderNotify(){
+  if(!$("#notify-state")) return;
+  var perm = notifyPermission();
+  var label = perm === "unsupported" ? t("ui.notify.stateUnsupported")
+    : perm === "denied" ? t("ui.notify.stateBlocked")
+    : (notifyOn && perm === "granted") ? t("ui.notify.stateOn")
+    : t("ui.notify.stateOff");
+  $("#notify-state").textContent = t("ui.notify.label") + " · " + label;
+  var btn = $("#notify-toggle");
+  btn.textContent = (notifyOn && perm === "granted") ? t("ui.notify.disable") : t("ui.notify.enable");
+  btn.disabled = (perm === "unsupported" || perm === "denied");
+}
+$("#notify-toggle").onclick=function(){
+  if(!notifySupported()){ toast(t("ui.notify.unsupported"),"err"); return; }
+  if(notifyPermission() === "denied"){ toast(t("ui.notify.blocked"),"err"); return; }
+  function set(on){
+    notifyOn = on;
+    try{ localStorage.setItem(NOTIFY_KEY, on ? "1" : "0"); }catch(e){}
+    renderNotify();
+    toast(t(on ? "ui.notify.on" : "ui.notify.off"), on ? "ok" : "");
+  }
+  if(notifyOn){ set(false); return; }
+  // requestPermission 必须在用户手势里调用，所以只能挂在这个 onclick 内。
+  // 老浏览器走回调、新浏览器返回 Promise，两条路都接，但只认第一次结果。
+  var settled = false;
+  function done(state){ if(settled) return; settled = true; set(state === "granted"); }
+  var res = Notification.requestPermission(done);
+  if(res && typeof res.then === "function"){ res.then(done, function(){}); }
+};
+/* 任务终态通知：按 id 记「上一次看到的状态」，只在 running → 终态那一次弹。
+   SSE 快照会重复推同一批任务，不去重的话一笔传输能弹好几次。取消不通知
+   ——那是用户自己点的，弹窗只会让人以为出了问题。 */
+function notifyTaskTransitions(prev, next){
+  var was = Object.create(null);
+  (prev||[]).forEach(function(x){ was[x.id]=x.state; });
+  (next||[]).forEach(function(x){
+    if(was[x.id] !== "running" || x.state === "running" || notifiedTask[x.id]) return;
+    var title = "";
+    if(x.state === "done") title = t(x.dir==="send" ? "ui.notify.doneSend" : "ui.notify.doneRecv");
+    else if(x.state === "failed") title = t(x.dir==="send" ? "ui.notify.failedSend" : "ui.notify.failedRecv");
+    else return;
+    notifiedTask[x.id] = true;
+    notifyShow(title, "");
+  });
+}
+
 /* ───────────────── SSE ───────────────── */
 var es = new EventSource("/api/events");
 es.addEventListener("state", function(e){ state=JSON.parse(e.data); renderState(); });
@@ -1035,7 +1345,12 @@ es.addEventListener("peers", function(e){ peers=JSON.parse(e.data).peers||[]; re
 es.addEventListener("open", function(){ refreshTrusted(); refreshState(); });
 es.addEventListener("trusted-changed", function(){ refreshTrusted(); });
 es.addEventListener("discovery-scan", function(e){ acceptDiscoveryScan(JSON.parse(e.data)); });
-es.addEventListener("tasks", function(e){ tasks=JSON.parse(e.data).tasks||[]; renderTasks(); });
+es.addEventListener("tasks", function(e){
+  var next=JSON.parse(e.data).tasks||[];
+  notifyTaskTransitions(tasks, next);
+  tasks=next;
+  renderTasks();
+});
 es.addEventListener("history", function(e){ histItems=JSON.parse(e.data).items||[]; renderHistory(histItems); });
 es.addEventListener("chat-contacts", function(e){ contacts=JSON.parse(e.data).contacts||[]; renderContacts(); });
 es.addEventListener("chat-rooms", function(e){
@@ -1102,6 +1417,7 @@ es.addEventListener("text", function(e){
   receivedTexts.unshift({text:d.text, ts:Date.now()});
   renderTexts();
   toast(t("ui.texts.copiedToast"),"ok");
+  notifyShow(t("ui.notify.text"), t("ui.notify.textBody"));
 });
 
 /* ───────────────── Tab 切换 ───────────────── */
@@ -1179,6 +1495,8 @@ function renderState(){
   $("#set-lang").value = state.language || "zh";
   renderTrusted();
   renderLimits();
+  renderPolicy();
+  renderNotify();
   var target=$("#discovery-target");
   if(!discoveryTargetEdited && document.activeElement!==target){
     target.value=state.discoveryTarget||"";
@@ -1226,6 +1544,8 @@ var incomingTimer = null;   // 倒计时句柄
 es.addEventListener("transfer:incoming", function(e){
   incomingState = JSON.parse(e.data);
   showIncoming(incomingState);
+  // 弹层只在页面可见时有用；页面在后台时它等于没人看，得靠系统通知叫人。
+  notifyShow(t("ui.notify.incoming"), t("ui.incoming.title"));
 });
 es.addEventListener("transfer:incoming-canceled", function(e){
   var d=JSON.parse(e.data);
@@ -1299,6 +1619,20 @@ function closeIncoming(){
   closeModal();
 }
 
+/* 全局 Esc：关掉最上层的弹层。
+ *
+ * 一个例外：投递确认弹层不吃 Esc —— 那层「关掉」等于拒收，
+ * 而 Esc 是手滑键，不该替用户做这个决定。用户必须显式点按钮
+ * （或等倒计时结束，走服务端的超时逻辑）。 */
+document.addEventListener("keydown", function(ev){
+  if(ev.key!=="Escape" && ev.keyCode!==27) return;
+  if(incomingState) return;
+  var root=$("#modal-root");
+  if(root && root.classList.contains("show")){ closeModal(); return; }
+  // 没有弹层时，Esc 顺手取消「引用回复」状态（否则只能点那个小 ✕）。
+  if(replyTo){ replyTo=null; $("#replybox").style.display="none"; }
+});
+
 function renderPeers(){
   var box=$("#devices"); box.innerHTML="";
   $("#no-devices").style.display = peers.length? "none":"block";
@@ -1335,6 +1669,81 @@ function switchTab(t){
   var b=document.querySelector('nav button[data-tab='+t+']');
   if(b) b.click();
 }
+
+/* 拖到传输页：先选目标设备，再直接开传（跳过发送弹层的二次选择）。
+   只有一台在线设备时直接发——「拽一下就发出去」才是产品名该有的手感。 */
+function showDeviceSendPicker(list){
+  var devs=peers.filter(function(p){
+    return p.addr && p.fingerprint && p.compatible!==false &&
+      !fpEq(p.fingerprint,(state&&state.fingerprint)||"");
+  });
+  if(!devs.length){ toast(t("ui.send.noDevices"),"err"); return; }
+  if(devs.length===1 && devs[0].compatible!==false){
+    sendFilesTo(devs[0].addr, devs[0].fingerprint, list);
+    return;
+  }
+  var rows=devs.map(function(p,i){
+    return '<div class="pickrow" style="cursor:pointer" data-i="'+i+'">'+
+      '<span class="dot" style="width:8px;height:8px;border-radius:50%;background:var(--ok)"></span>'+
+      '<b class="grow">'+esc(p.name||p.addr)+'</b>'+
+      '<span class="muted small mono">'+esc(p.addr)+'</span></div>';
+  }).join("");
+  var m=modal(
+    '<h3>'+esc(t("ui.send.pickDevice",{n:list.length}))+'</h3>'+rows+
+    '<div class="foot"><button class="btn ghost" id="sp-cancel">'+esc(t("ui.common.cancel"))+'</button></div>');
+  m.querySelector("#sp-cancel").onclick=closeModal;
+  m.querySelectorAll("[data-i]").forEach(function(row){
+    row.onclick=function(){
+      var p=devs[parseInt(row.dataset.i,10)];
+      closeModal();
+      sendFilesTo(p.addr, p.fingerprint, list);
+    };
+  });
+}
+
+/* 直接把一批 {file, rel} 发出去（不经弹层）。 */
+function sendFilesTo(addr, fp, list){
+  var fd=new FormData();
+  fd.append("addr",addr); fd.append("fp",fp||"");
+  appendUploadFiles(fd,list,"files");
+  var tip=toast(t("ui.send.uploading",{n:list.length}));
+  xhrUpload("/api/send", fd, function(done,total){
+    tip.textContent=t("ui.send.progress",{pct:Math.round(100*done/total)});
+  }).then(function(){
+    tip.remove();
+    toast(t("ui.send.startedToast"),"ok");
+  }).catch(function(err){
+    tip.remove();
+    toast(t("ui.send.go")+": "+err.message,"err");
+  });
+}
+
+/* 传输页整页拖放。挂在 section 上而不是 body：设置页 / 网盘页拖东西
+   进浏览器是「打开文件」的常见误操作，不该被这里劫持。 */
+(function(){
+  var sec=$("#tab-transfer");
+  makeDropTarget(sec, function(list){ showDeviceSendPicker(list); },
+    {veil:function(){ return t("ui.send.dropToSend"); }});
+  var depth=0;
+  sec.addEventListener("dragenter",function(e){
+    if(!dataTransferHasFiles(e.dataTransfer)) return;
+    depth++; if(depth===1) $("#tab-transfer").classList.add("drop-active");
+  });
+  sec.addEventListener("dragleave",function(){ depth--; if(depth<=0){ depth=0; $("#tab-transfer").classList.remove("drop-active"); } });
+  sec.addEventListener("drop",function(){ depth=0; $("#tab-transfer").classList.remove("drop-active"); });
+})();
+
+/* 聊天区拖放 → 当前会话附件（与点 📎 等价，但可以一次多份）。 */
+(function(){
+  var pane=$("#tab-chat");
+  makeDropTarget(pane, function(list){
+    if(!currentConv){ toast(t("ui.chat.pickConvFirst"),"err"); return; }
+    list.forEach(function(item){ sendAttachment("file", item.file); });
+  }, {veil:function(){ return t("ui.chat.dropToSend"); }});
+  pane.addEventListener("dragover",function(e){
+    if(currentConv && dataTransferHasFiles(e.dataTransfer)) e.dataTransfer.dropEffect="copy";
+  });
+})();
 function addContact(fp, name, addr){
   return api("/api/chat/contact",{action:"add",fp:fp,name:name||"",addr:addr||""})
     .then(function(){ toast(addr?t("ui.chat.manualAdded"):t("ui.chat.addedToast"),"ok"); })
@@ -1345,7 +1754,8 @@ function renderTasks(){
   var box=$("#tasks");
   // 相同快照不替换按钮，保留焦点并让暂停中的点击不被轮询重绘打断。
   var renderKey=t("ui.tasks.pause")+JSON.stringify(tasks.map(function(task){
-    return [task.id,task.dir,task.state,task.peer,task.fileName,task.bytesDone,task.bytesTotal,task.verified,task.paused,task.canPause,task.err];
+    return [task.id,task.dir,task.state,task.peer,task.fileName,task.bytesDone,task.bytesTotal,
+      task.verified,task.paused,task.canPause,task.err,task.bytesPerSec,task.etaMs];
   }));
   if(box.taskRenderKey===renderKey) return;
   box.taskRenderKey=renderKey;
@@ -1355,17 +1765,25 @@ function renderTasks(){
     var pct = task.bytesTotal>0 ? Math.max(0,Math.min(100,Math.round(100*(task.bytesDone||0)/task.bytesTotal))) : 0;
     var d=document.createElement("div");
     d.className="task "+(task.state==="done"?"done":(task.state==="running"?"":"failed"));
-    var canPause = task.state==="running" && task.dir==="send" && task.canPause;
+    var canPause = task.state==="running" && task.canPause;
+    var speed = (task.state==="running" && !task.paused && task.bytesPerSec>0)
+      ? t("ui.tasks.speed",{v:humanBytes(task.bytesPerSec)}) : "";
+    var eta = (task.state==="running" && !task.paused && task.etaMs>0)
+      ? t("ui.tasks.eta",{v:fmtEta(task.etaMs)}) : "";
     var st = task.state==="running" ? (task.paused?t("ui.tasks.paused"):pct+"%") :
              task.state==="done" ? (task.verified?t("ui.tasks.done"):t("ui.tasks.doneUnverified")) :
              task.state==="canceled" ? t("ui.tasks.canceled") : t("ui.tasks.failed");
+    var canOpen = task.state==="done" && task.dir==="recv" && task.savedPaths && task.savedPaths.length;
     d.innerHTML =
       '<span class="tag">'+(task.dir==="send"?esc(t("ui.tasks.send")):esc(t("ui.tasks.recv")))+'</span>'+
       '<span class="meta">'+esc(task.fileName||task.peer||"")+'</span>'+
       '<div class="pbar'+(task.state!=="running"?" hidden":"")+'"><i style="width:'+pct+'%"></i></div>'+
       '<span class="st muted">'+esc(st)+'</span>'+
+      (speed ? '<span class="muted small mono">'+esc(speed)+'</span>' : "")+
+      (eta ? '<span class="muted small mono">'+esc(eta)+'</span>' : "")+
       '<span class="muted small">'+esc(task.peer||"")+'</span>'+
       (canPause ? '<button class="btn ghost small task-pause">'+esc(t(task.paused?"ui.tasks.resume":"ui.tasks.pause"))+'</button>' : "")+
+      (canOpen ? '<button class="btn ghost small task-open">'+esc(t("ui.tasks.openFolder"))+'</button>' : "")+
       (task.state==="running" ? '<button class="x" title="'+esc(t("ui.common.cancel"))+'">✕</button>' : "")+
       (task.err ? '<span class="small" style="color:var(--err)" title="'+esc(task.err)+'">!</span>' : "");
     if(task.state==="running"){
@@ -1382,6 +1800,12 @@ function renderTasks(){
         }).catch(function(e){ pause.disabled=false; toast(e.message,"err"); });
       };
     }
+    if(canOpen){
+      var open=d.querySelector(".task-open");
+      open.onclick=function(){
+        api("/api/history/open",{taskId:task.id}).catch(function(e){ toast(t("ui.tasks.openFailed")+": "+e.message,"err"); });
+      };
+    }
     box.appendChild(d);
   });
 }
@@ -1392,6 +1816,7 @@ function renderHistory(items){
     var tr=document.createElement("tr");
     var label = h.kind==="text" ? t("ui.history.text") : (h.kind==="drive" ? t("ui.history.drive") : (h.fileName|| t("ui.history.files",{n:h.fileCount})));
     var canForward = h.ok && h.direction==="recv" && h.paths && h.paths.length;
+    var canOpen = h.ok && h.direction==="recv" && h.paths && h.paths.length;
     tr.innerHTML =
       '<td class="muted">'+fmtTime(h.time)+'</td>'+
       '<td>'+(h.direction==="send"?esc(t("ui.history.sent")):esc(t("ui.history.recvLabel")))+'</td>'+
@@ -1399,7 +1824,16 @@ function renderHistory(items){
       '<td class="wrap">'+esc(h.peer||"")+'</td>'+
       '<td class="muted">'+humanBytes(h.totalBytes)+'</td>'+
       '<td>'+(h.ok?'<span style="color:var(--ok)">'+esc(t("ui.history.ok"))+'</span>':'<span style="color:var(--err)" title="'+esc(h.error||"")+'">'+esc(t("ui.history.fail"))+'</span>')+'</td>'+
-      '<td>'+(canForward? '<button class="btn ghost small" data-fwd="1">'+esc(t("ui.history.forward"))+'</button>' : '')+'</td>';
+      '<td>'+
+        (canOpen? '<button class="btn ghost small" data-open="1" title="'+esc(t("ui.tasks.openFolder"))+'">📂</button> ' : '')+
+        (canForward? '<button class="btn ghost small" data-fwd="1">'+esc(t("ui.history.forward"))+'</button>' : '')+
+      '</td>';
+    if(canOpen){
+      tr.querySelector("[data-open]").onclick=function(){
+        api("/api/history/open",{path:h.paths[0]})
+          .catch(function(e){ toast(t("ui.tasks.openFailed")+": "+e.message,"err"); });
+      };
+    }
     if(canForward){
       tr.querySelector("[data-fwd]").onclick=function(){ showDeviceForwardPicker(h.paths); };
     }
@@ -1523,7 +1957,156 @@ $("#discovery-cancel").onclick=function(){
   openTextModal(addr, $("#manual-fp").value.trim(), addr);
 };
 
-/* ───────────────── 发送模态 ───────────────── */
+/* ───────────────── 拖放 / 目录选择 ───────────────── */
+/* 拖放是产品名（「拽一下」）的核心动作。三个落点共用这里：
+   - 传输页整页拖放 → 选目标设备 → 发送
+   - 聊天区拖放 → 作为附件发进当前会话
+   - 发送弹层内的拖放区 → 填充待发清单
+
+   关键细节：浏览器只给 base name，目录结构必须靠 webkitGetAsEntry()
+   递归读出来（DataTransferItem.webkitGetAsEntry）。读出来的目录项带
+   fullPath（形如 /a/b/c.txt），去掉开头的 / 就是 webui 需要的 rel 字段。 */
+
+function dataTransferHasFiles(dt){
+  if(!dt || !dt.types) return false;
+  for(var i=0;i<dt.types.length;i++){ if(dt.types[i]==="Files") return true; }
+  return false;
+}
+
+/* readEntries 一次只回 100 项，必须循环读到空数组为止。 */
+function readAllEntries(reader){
+  return new Promise(function(resolve,reject){
+    var all=[];
+    (function step(){
+      reader.readEntries(function(entries){
+        if(!entries.length){ resolve(all); return; }
+        all=all.concat(Array.prototype.slice.call(entries));
+        step();
+      }, reject);
+    })();
+  });
+}
+
+function fileFromEntry(entry){
+  return new Promise(function(resolve,reject){ entry.file(resolve, reject); });
+}
+
+/* 递归展开一批 DataTransferItem，产出 {file, rel}。
+   rel 一律 / 分隔、不带前导斜杠；顶层散文件 rel 为空串
+   （服务端退回 base name 语义，与聊天附件一致）。 */
+function collectDroppedFiles(items){
+  var roots=[];
+  for(var i=0;i<items.length;i++){
+    var it=items[i];
+    if(it.kind!=="file") continue;
+    var entry = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+    if(entry) roots.push(entry);
+    else {
+      var f = it.getAsFile ? it.getAsFile() : null;
+      if(f) roots.push({isFile:true, name:f.name, fullPath:"/"+f.name, _file:f});
+    }
+  }
+  var out=[];
+  function walk(entry, relPrefix){
+    if(entry.isFile){
+      // 顶层散文件 rel 为空（服务端按 base name 落盘）；目录里的文件
+      // 带完整相对路径，目录结构就这样一路带过去。
+      var rel = relPrefix ? relPrefix + "/" + entry.name : "";
+      var promise = entry._file ? Promise.resolve(entry._file) : fileFromEntry(entry);
+      return promise.then(function(f){ out.push({file:f, rel:rel}); });
+    }
+    if(entry.isDirectory && entry.createReader){
+      var subPrefix = relPrefix ? relPrefix + "/" + entry.name : entry.name;
+      return readAllEntries(entry.createReader()).then(function(entries){
+        var chain = Promise.resolve();
+        entries.forEach(function(e){
+          chain = chain.then(function(){ return walk(e, subPrefix); });
+        });
+        return chain;
+      });
+    }
+    return Promise.resolve();
+  }
+  return roots.reduce(function(chain, entry){
+    return chain.then(function(){ return walk(entry, ""); });
+  }, Promise.resolve()).then(function(){ return out; });
+}
+
+/* 给一个容器挂拖放：veil 只用来提示「松手做什么」，松手即摘。
+   opts.veil 可以传字符串或函数——切换语言后要重新取词条，所以 IIFE
+   里一律传函数。 */
+function makeDropTarget(el, onFiles, opts){
+  opts=opts||{};
+  var depth=0;
+  var veil=null;
+  function veilText(){
+    return typeof opts.veil==="function" ? opts.veil() : opts.veil;
+  }
+  function showVeil(){
+    if(!opts.veil) return;
+    if(!veil){
+      veil=document.createElement("div");
+      veil.className="dropveil";
+      el.appendChild(veil);
+    }
+    veil.textContent=veilText();
+  }
+  function hideVeil(){
+    depth=0;
+    if(veil){ veil.remove(); veil=null; }
+  }
+  el.addEventListener("dragenter",function(e){
+    if(!dataTransferHasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    depth++; showVeil();
+  });
+  el.addEventListener("dragover",function(e){
+    if(!dataTransferHasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect="copy";
+  });
+  el.addEventListener("dragleave",function(e){
+    if(!dataTransferHasFiles(e.dataTransfer)) return;
+    depth--; if(depth<=0) hideVeil();
+  });
+  el.addEventListener("drop",function(e){
+    if(!dataTransferHasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    hideVeil();
+    var items=e.dataTransfer.items;
+    if(items && items.length && items[0].webkitGetAsEntry){
+      collectDroppedFiles(items).then(function(list){
+        if(list.length) onFiles(list);
+        else toast(t("ui.send.needFiles"),"err");
+      }).catch(function(err){ toast(err.message||String(err),"err"); });
+    }else{
+      var files=e.dataTransfer.files;
+      var list=[];
+      for(var i=0;i<files.length;i++) list.push({file:files[i], rel:""});
+      if(list.length) onFiles(list);
+    }
+  });
+}
+
+/* 统一发送入口：formData 里每个文件前先塞一个 rel 字段，
+   Go 侧的 multipart 循环按「紧邻上一个 rel」认领（见 handleSend）。 */
+function appendUploadFiles(fd, list, field){
+  list.forEach(function(item){
+    if(item.rel) fd.append("rel", item.rel);
+    fd.append(field||"files", item.file, item.file.name);
+  });
+}
+
+/* 从 <input type="file"> 得到 {file, rel} 列表，兼容多选与目录选择。 */
+function filesFromInput(input){
+  var list=[];
+  for(var i=0;i<input.files.length;i++){
+    var f=input.files[i];
+    var rel=(f.webkitRelativePath||"").replace(/^\/+/,"");
+    list.push({file:f, rel:rel});
+  }
+  return list;
+}
 function modal(html){
   var root=$("#modal-root");
   root.innerHTML='<div class="modal">'+html+'</div>';
@@ -1534,19 +2117,66 @@ function modal(html){
 function closeModal(){ var r=$("#modal-root"); r.classList.remove("show"); r.innerHTML=""; }
 
 function openSendModal(addr, fp, label){
+  var picked=[]; // {file, rel}
   var m=modal(
     '<h3>'+esc(t("ui.send.title",{name:label||addr}))+'</h3>'+
-    '<div class="frow"><input type="file" id="sm-files" multiple></div>'+
+    '<div class="frow"><div class="dropzone" id="sm-drop">'+esc(t("ui.send.dropHint"))+
+      '<div class="row">'+
+        '<button class="btn ghost small" id="sm-pick">'+esc(t("ui.send.pickFiles"))+'</button>'+
+        '<button class="btn ghost small" id="sm-pickdir">'+esc(t("ui.send.pickFolder"))+'</button>'+
+      '</div>'+
+    '</div></div>'+
     '<div class="frow uplog" id="sm-log">'+esc(t("ui.send.hint"))+'</div>'+
+    '<div class="sm-list hidden" id="sm-list"></div>'+
     '<div class="foot"><button class="btn ghost" id="sm-cancel">'+esc(t("ui.common.cancel"))+'</button><button class="btn" id="sm-go">'+esc(t("ui.send.go"))+'</button></div>');
   m.querySelector("#sm-cancel").onclick=closeModal;
+
+  var listEl=m.querySelector("#sm-list");
+  var log=m.querySelector("#sm-log");
+  function refreshList(){
+    listEl.innerHTML=picked.map(function(x){
+      var label=x.rel||x.file.name;
+      return '<div>'+esc(label)+' <span class="muted small">'+esc(humanBytes(x.file.size))+'</span></div>';
+    }).join("");
+    listEl.classList.toggle("hidden",!picked.length);
+    log.textContent=picked.length
+      ? t("ui.send.selected",{n:picked.length,bytes:humanBytes(picked.reduce(function(a,x){return a+x.file.size;},0))})
+      : t("ui.send.hint");
+  }
+  function addFiles(list){
+    if(!list.length) return;
+    picked=picked.concat(list);
+    refreshList();
+  }
+
+  var fileInput=document.createElement("input");
+  fileInput.type="file"; fileInput.multiple=true; fileInput.className="hidden";
+  var dirInput=document.createElement("input");
+  dirInput.type="file"; dirInput.className="hidden";
+  dirInput.setAttribute("webkitdirectory",""); dirInput.setAttribute("directory","");
+  dirInput.multiple=true;
+  m.appendChild(fileInput); m.appendChild(dirInput);
+  fileInput.onchange=function(){ addFiles(filesFromInput(this)); this.value=""; };
+  dirInput.onchange=function(){ addFiles(filesFromInput(this)); this.value=""; };
+  m.querySelector("#sm-pick").onclick=function(){ fileInput.click(); };
+  m.querySelector("#sm-pickdir").onclick=function(){ dirInput.click(); };
+
+  var drop=m.querySelector("#sm-drop");
+  makeDropTarget(drop, addFiles, {veil:""});
+  ["dragenter","dragover"].forEach(function(ev){
+    drop.addEventListener(ev,function(e){
+      if(dataTransferHasFiles(e.dataTransfer)) drop.classList.add("drop-active");
+    });
+  });
+  ["dragleave","drop"].forEach(function(ev){
+    drop.addEventListener(ev,function(){ drop.classList.remove("drop-active"); });
+  });
+
   m.querySelector("#sm-go").onclick=function(){
-    var files=m.querySelector("#sm-files").files;
-    if(!files.length){ toast(t("ui.send.needFiles"),"err"); return; }
+    if(!picked.length){ toast(t("ui.send.needFiles"),"err"); return; }
     var fd=new FormData();
     fd.append("addr",addr); fd.append("fp",fp||"");
-    for(var i=0;i<files.length;i++) fd.append("files",files[i],files[i].name);
-    var log=m.querySelector("#sm-log");
+    appendUploadFiles(fd,picked,"files");
     var go=m.querySelector("#sm-go"); go.disabled=true;
     xhrUpload("/api/send", fd, function(done,total){
       log.textContent=t("ui.send.progress",{pct:Math.round(100*done/total)});
@@ -1830,6 +2460,14 @@ function onChatMsg(m){
   updateUnread();
   // 会话没开时闪标题（群消息同理）
   if(m.dir==="in" && (!currentConv || (m.peerFp!==currentConv && m.room!==currentConv))) flashTitle(true);
+  // 后台通知：只在「这条消息不属于当前打开的会话」或页面不可见时弹，
+  // 否则用户正盯着这个会话，通知纯属打扰。正文不进通知（锁屏可见）。
+  if(m.dir==="in" && m.state!=="recalled"){
+    var elsewhere = !currentConv || (m.peerFp!==currentConv && m.room!==currentConv);
+    if(elsewhere || document.hidden){
+      notifyShow(t(m.room ? "ui.notify.groupMessage" : "ui.notify.newMessage"), "");
+    }
+  }
 }
 function applyReactions(conv, msgId, reactions){
   if(currentConv && conv===currentConv){
@@ -1978,6 +2616,10 @@ function renderMsg(m){
   // 悬停工具条
   if(m.state!=="recalled"){
     var tools=document.createElement("div"); tools.className="mtools";
+    // 失败消息：最要紧的入口就是重发，放第一个（其他操作对它没意义）。
+    if(m.dir==="out" && m.state==="failed" && (m.kind==="text" || m.kind==="bigfile")){
+      tools.appendChild(toolBtn(t("ui.chat.resend"),function(){ resendMsg(m,this); }));
+    }
     tools.appendChild(toolBtn(t("ui.chat.react"),function(){ reactQuick(m); }));
     if(m.dir==="out" || m.state==="ok") tools.appendChild(toolBtn(t("ui.chat.reply"),function(){
       replyTo=m; $("#reply-preview").textContent="↪ "+(m.kind==="text"? (m.text||"").slice(0,80) : (m.name||t("ui.chat.attachment")));
@@ -2038,6 +2680,16 @@ function editMsg(m){
       .then(closeModal)
       .catch(function(err){ toast(err.message,"err"); });
   };
+}
+// resendMsg 重发一条未送达的消息。服务端会新建一条同内容的 out 消息
+// 并把定稿结果推回来（旧气泡保持红色不动——它确实没送到）。
+function resendMsg(m, btn){
+  if(btn){ btn.disabled=true; btn.textContent=t("ui.chat.resending"); }
+  api("/api/chat/resend",{conv:convKeyOf(m),msgId:m.id})
+    .catch(function(err){
+      toast(t("ui.chat.resendFailed")+err.message,"err");
+      if(btn){ btn.disabled=false; btn.textContent=t("ui.chat.resend"); }
+    });
 }
 
 $("#conv-rename").onclick=function(){
@@ -2418,13 +3070,23 @@ $("#chat-input").addEventListener("input",function(){
   }
 });
 
-/* 发附件 */
+/* 发附件（支持多选：逐个走 sendAttachment，每条一条消息） */
 $("#pick-file").onclick=function(){ if(currentConv){ var f=$("#file-input"); f.accept=""; f.click(); } };
 $("#pick-image").onclick=function(){ if(currentConv){ $("#image-input").click(); } };
-$("#file-input").onchange=function(){ sendAttachment("file", this.files[0]); this.value=""; };
-$("#image-input").onchange=function(){ sendAttachment("image", this.files[0]); this.value=""; };
+function sendAttachments(kind, fileList){
+  var list=Array.prototype.slice.call(fileList||[]);
+  if(!list.length) return;
+  if(!currentConv) return;
+  // 串行发出：后端聊天发送是串行化的，并发发多个只会让顺序乱掉。
+  var chain=Promise.resolve();
+  list.forEach(function(file){
+    chain=chain.then(function(){ return sendAttachment(kind, file); });
+  });
+}
+$("#file-input").onchange=function(){ sendAttachments("file", this.files); this.value=""; };
+$("#image-input").onchange=function(){ sendAttachments("image", this.files); this.value=""; };
 function sendAttachment(kind, file){
-  if(!file || !currentConv) return;
+  if(!file || !currentConv) return Promise.resolve();
   var roomPath=!!currentRoom && currentConv===currentRoom.id;
   var fd=new FormData();
   fd.append(roomPath?"room":"conv",currentConv);
@@ -2432,7 +3094,7 @@ function sendAttachment(kind, file){
   fd.append("file",file,file.name);
   if(replyTo){ fd.append("replyTo",replyTo.id); replyTo=null; $("#replybox").style.display="none"; }
   toast(t("ui.send.go")+" "+file.name);
-  fetch(roomPath?"/api/chat/room/send":"/api/chat/send",{method:"POST",headers:{"X-Yankdrop-UI":"1"},body:fd})
+  return fetch(roomPath?"/api/chat/room/send":"/api/chat/send",{method:"POST",headers:{"X-Yankdrop-UI":"1"},body:fd})
     .then(function(r){ return r.json(); })
     .then(function(data){
       if(data.ok===false) toast(errOf(data),"err");
@@ -2536,6 +3198,21 @@ es.addEventListener("relay-task", function(e){
   relayTaskMap[tk.id]=tk;
   renderRelayTasks();
 });
+/* 取件：接收码就是凭证，但仍然要求本机已登录（服务端那条路要 Bearer）。
+   失败不用清空输入框——用户最常做的是「再点一次」（续传）。 */
+$("#relay-receive").onclick=function(){
+  var code=$("#relay-code").value.trim();
+  if(!code){ toast(t("ui.relay.codeEmpty"),"err"); return; }
+  if(!relayLoggedIn){ toast(t("ui.relay.needLogin"),"err"); return; }
+  var b=this; b.disabled=true;
+  api("/api/relay/receive",{code:code})
+    .then(function(d){
+      toast(t("ui.relay.receiveStarted"),"ok");
+      $("#relay-receive-hint").textContent = d.totalBytes ? humanBytes(d.totalBytes) : "";
+    })
+    .catch(function(err){ toast(err.message,"err"); })
+    .then(function(){ b.disabled=false; });
+};
 function renderRelayTasks(){
   var box=$("#relay-tasks"); box.innerHTML="";
   var ids=Object.keys(relayTaskMap).sort().reverse();
@@ -2544,16 +3221,17 @@ function renderRelayTasks(){
     var pct = tk.total>0 ? Math.round(100*tk.done/tk.total) : 0;
     var d=document.createElement("div");
     d.className="task "+(tk.state==="done"?"done":(tk.state==="running"?"":"failed"));
-    var st = tk.state==="running" ? (t("ui.relay.uploading")+" "+pct+"%")
+    var down = tk.dir==="down";
+    var st = tk.state==="running" ? ((down?t("ui.relay.downloading"):t("ui.relay.uploading"))+" "+pct+"%")
            : tk.state==="done" ? t("ui.tasks.done") : t("ui.tasks.failed");
     d.innerHTML=
-      '<span class="tag">'+esc(t("ui.nav.relay"))+'</span>'+
+      '<span class="tag">'+(down?esc(t("ui.tasks.recv")):esc(t("ui.nav.relay")))+'</span>'+
       '<span class="meta">'+esc(tk.name|| (tk.files+" "+t("ui.history.text"))) +'</span>'+
       '<div class="pbar'+(tk.state!=="running"?" hidden":"")+'"><i style="width:'+pct+'%"></i></div>'+
       '<span class="st muted">'+esc(st)+'</span>'+
       '<span class="muted small">'+humanBytes(tk.total)+'</span>';
     box.appendChild(d);
-    if(tk.code){
+    if(tk.code && !down){
       var line=document.createElement("div"); line.className="row"; line.style.cssText="padding:4px 0 8px 0";
       line.innerHTML='<span class="muted small mono">'+esc(tk.code)+'</span>';
       if(tk.url){
@@ -2571,7 +3249,14 @@ function renderRelayTasks(){
       e2.textContent=tk.err;
       box.appendChild(e2);
     }
-    if(tk.state==="failed" && tk.resumable){
+    // 取件成功：告诉用户东西落在哪（只显示文件名，不暴露完整路径）。
+    if(down && tk.state==="done" && tk.saved && tk.saved.length){
+      var sv=document.createElement("div"); sv.className="muted small";
+      sv.style.cssText="padding:2px 0 6px 0";
+      sv.textContent=t("ui.relay.savedTo")+" · "+tk.saved.join("、");
+      box.appendChild(sv);
+    }
+    if(tk.state==="failed" && tk.resumable && !down){
       // 断点续传：暂存还在（本进程内失败的任务），凭接收码跳过
       // 已传分片接着传；进程重启后任务表清空，只能重新上传。
       var rs=document.createElement("div"); rs.className="row"; rs.style.cssText="padding:4px 0 8px 0";
@@ -2786,6 +3471,124 @@ $("#limits-save").onclick=function(){
   });
 };
 
+/* ───────────────── 接收策略 / 共享目录 ───────────────── */
+/* overwrite 是破坏性语义：保存时先弹一次确认，拿到用户明确同意后才带
+   confirmOverwrite=true。服务端也独立校验这一位，前端弹层只是「说清楚」。 */
+function saveConflictPolicy(policy, maxMB){
+  function send(confirmed){
+    return api("/api/settings",{
+      conflictPolicy:policy, maxReceiveMB:maxMB,
+      confirmOverwrite:confirmed===true
+    });
+  }
+  var run = policy==="overwrite" ? confirmOverwritePolicy().then(function(ok){ if(!ok) return false; return send(true); }) : send(false);
+  return run.then(function(done){
+    if(done===false) return;
+    toast(t("ui.policy.saved"),"ok");
+    refreshState();
+  }).catch(function(err){ toast(err.message,"err"); });
+}
+function confirmOverwritePolicy(){
+  return new Promise(function(resolve){
+    var m=modal(
+      '<h3>'+esc(t("ui.policy.overwriteTitle"))+'</h3>'+
+      '<div class="muted small">'+esc(t("ui.policy.overwriteBody"))+'</div>'+
+      '<div class="foot"><button class="btn ghost" id="pw-cancel">'+esc(t("ui.common.cancel"))+'</button>'+
+      '<button class="btn danger" id="pw-ok">'+esc(t("ui.policy.overwriteOk"))+'</button></div>');
+    m.querySelector("#pw-cancel").onclick=function(){ closeModal(); resolve(false); };
+    m.querySelector("#pw-ok").onclick=function(){ closeModal(); resolve(true); };
+  });
+}
+function renderPolicy(){
+  if(!state) return;
+  $("#set-conflict").value=state.conflictPolicy||"rename";
+  if(document.activeElement!==$("#set-max-batch")){
+    $("#set-max-batch").value=String(state.maxReceiveMB||0);
+  }
+  if(document.activeElement!==$("#set-share-root")){
+    $("#set-share-root").value=state.shareRoot||"";
+  }
+  if(document.activeElement!==$("#set-retention")){
+    $("#set-retention").value=String(state.chatRetentionDays||0);
+  }
+  renderAutostart();
+}
+
+/* 开机自启：开关状态是系统的事实，不是本地设置——每次 state 刷新都
+   重新对齐一次。用户在「任务管理器 → 启动」里禁用后，这里会跟着变。
+   supported=false 时整块置灰（不支持的平台上点了也没反应，不如说清）。 */
+function renderAutostart(){
+  if(!state || !state.autostart) return;
+  var a=state.autostart;
+  var toggle=$("#autostart-toggle"), sel=$("#autostart-mode");
+  var note=$("#autostart-unsupported");
+  if(!toggle) return;
+  toggle.checked=!!a.enabled;
+  toggle.disabled=!a.supported;
+  if(sel){
+    sel.value=a.mode||"minimized";
+    sel.disabled=!a.supported;
+  }
+  if(note) note.classList.toggle("hidden", !!a.supported);
+}
+$("#autostart-toggle").onchange=function(){
+  var want=this.checked;
+  var sel=$("#autostart-mode");
+  var mode=sel? sel.value : "minimized";
+  var toggle=this;
+  toggle.disabled=true;
+  api("/api/autostart",{enabled:want,mode:mode}).then(function(d){
+    toast(want? t("ui.autostart.on") : t("ui.autostart.off"),"ok");
+    if(state) state.autostart=d;
+    renderAutostart();
+  }).catch(function(err){
+    /* 失败必须把开关拨回去：显示「开」而系统里没写，是最糟的状态。 */
+    toggle.checked=!want;
+    toast(t("ui.autostart.failed")+err.message,"err");
+  }).then(function(){
+    toggle.disabled=!(state&&state.autostart&&state.autostart.supported);
+  });
+};
+$("#autostart-mode").onchange=function(){
+  /* 形态只在「已开启」时有意义：改它就按新形态重写一次启动项，
+     免得用户以为改了、开机时还是旧形态。 */
+  if(!state || !state.autostart || !state.autostart.enabled) return;
+  var mode=this.value, sel=this;
+  sel.disabled=true;
+  api("/api/autostart",{enabled:true,mode:mode}).then(function(d){
+    if(state) state.autostart=d;
+    renderAutostart();
+  }).catch(function(err){
+    toast(t("ui.autostart.failed")+err.message,"err");
+    if(state&&state.autostart) sel.value=state.autostart.mode||"minimized";
+  }).then(function(){ sel.disabled=!(state&&state.autostart&&state.autostart.supported); });
+};
+$("#policy-save").onclick=function(){
+  var raw=$("#set-max-batch").value.trim();
+  if(raw==="") raw="0";
+  if(!/^\d+$/.test(raw)){ toast(t("ui.policy.maxBatchInvalid"),"err"); return; }
+  saveConflictPolicy($("#set-conflict").value, parseInt(raw,10));
+};
+$("#share-save").onclick=function(){
+  var dir=$("#set-share-root").value.trim();
+  api("/api/settings",{shareRoot:dir}).then(function(){
+    toast(dir?t("ui.share.saved"):t("ui.share.closed"),"ok");
+    refreshState();
+  }).catch(function(err){ toast(err.message,"err"); });
+};
+$("#retention-save").onclick=function(){
+  var raw=$("#set-retention").value.trim();
+  if(raw==="") raw="0";
+  if(!/^\d+$/.test(raw)){ toast(t("ui.retention.invalid"),"err"); return; }
+  var n=parseInt(raw,10);
+  var btn=this; btn.disabled=true;
+  api("/api/settings",{chatRetentionDays:n}).then(function(){
+    toast(n>0? t("ui.retention.saved",{n:n}) : t("ui.retention.off"),"ok");
+    refreshState();
+  }).catch(function(err){ toast(err.message,"err"); })
+    .then(function(){ btn.disabled=false; });
+};
+
 /* ───────────────── 设置 ───────────────── */
 $("#set-save").onclick=function(){
   var port=parseInt($("#set-port").value,10); if(isNaN(port)) port=0;
@@ -2798,6 +3601,13 @@ $("#set-save").onclick=function(){
     .catch(function(err){ toast(err.message,"err"); });
 };
 $("#set-fp-copy").onclick=function(){ if(state) copyText(state.fingerprint); toast(t("ui.common.copied"),"ok"); };
+$("#logs-open").onclick=function(){
+  var btn=this; btn.disabled=true;
+  api("/api/logs/open",{}).then(function(d){
+    toast(t("ui.logs.opened",{dir:d.dir||""}),"ok");
+  }).catch(function(err){ toast(err.message,"err"); })
+    .then(function(){ btn.disabled=false; });
+};
 
 /* ───────────────── 首屏 ───────────────── */
 function refreshState(){

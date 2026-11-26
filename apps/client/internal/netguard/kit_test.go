@@ -1,8 +1,7 @@
 package netguard
 
-// SanitizeName 的 fuzz：手机上传的文件名可以是任何东西。
+// SanitizeName 的 fuzz：局域网页面上传的文件名可以是任何东西。
 // 不变式：输出是安全的单段文件名，长度有界，仍是合法 UTF-8。
-// （随实现一起从 internal/lanshare 迁入。）
 
 import (
 	"os"

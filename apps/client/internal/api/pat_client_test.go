@@ -320,3 +320,152 @@ func TestParseApiError(t *testing.T) {
 		t.Fatalf("错误文案未截断，长度 %d", len(err.Error()))
 	}
 }
+
+/* ─────────────── 分片下载 ─────────────── */
+
+// TestDownloadFileWritesBody 覆盖最基本的取件：路径、Bearer 头、字节内容。
+func TestDownloadFileWritesBody(t *testing.T) {
+	var gotAuth, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		if r.Header.Get("Range") != "" {
+			t.Errorf("offset=0 不应发 Range，实际 %q", r.Header.Get("Range"))
+		}
+		_, _ = w.Write([]byte("hello relay"))
+	}))
+	defer srv.Close()
+
+	c, err := NewPatClient(srv.URL, "ydp_test_token_1234567890")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	n, err := c.DownloadFile(context.Background(), "abc123", 2, &buf)
+	if err != nil {
+		t.Fatalf("下载失败：%v", err)
+	}
+	if gotPath != "/api/v1/relay/abc123/files/2" {
+		t.Fatalf("路径错误：%q", gotPath)
+	}
+	if gotAuth != "Bearer ydp_test_token_1234567890" {
+		t.Fatalf("鉴权头错误：%q", gotAuth)
+	}
+	if n != int64(len("hello relay")) || buf.String() != "hello relay" {
+		t.Fatalf("内容错误：n=%d body=%q", n, buf.String())
+	}
+}
+
+// TestDownloadFileFromSendsRange 续传必须带 Range，且只在 206 时继续。
+func TestDownloadFileFromSendsRange(t *testing.T) {
+	var gotRange string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRange = r.Header.Get("Range")
+		w.Header().Set("Content-Range", "bytes 5-9/10")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("56789"))
+	}))
+	defer srv.Close()
+
+	c, _ := NewPatClient(srv.URL, "ydp_test_token_1234567890")
+	var buf bytes.Buffer
+	n, err := c.DownloadFileFrom(context.Background(), "c1", 0, 5, &buf)
+	if err != nil {
+		t.Fatalf("续传失败：%v", err)
+	}
+	if gotRange != "bytes=5-" {
+		t.Fatalf("Range 头错误：%q", gotRange)
+	}
+	if n != 5 || buf.String() != "56789" {
+		t.Fatalf("续传内容错误：n=%d body=%q", n, buf.String())
+	}
+}
+
+// TestDownloadFileFromRejectsServerIgnoringRange 服务端回 200（忽略 Range）时
+// 必须报错：继续写会把已有内容覆盖成「半新半旧」的坏文件。
+func TestDownloadFileFromRejectsServerIgnoringRange(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK) // 假装没看见 Range
+		_, _ = w.Write([]byte("from the start"))
+	}))
+	defer srv.Close()
+
+	c, _ := NewPatClient(srv.URL, "ydp_test_token_1234567890")
+	var buf bytes.Buffer
+	if _, err := c.DownloadFileFrom(context.Background(), "c1", 0, 7, &buf); err == nil {
+		t.Fatal("忽略 Range 的 200 应报错")
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("失败时不应写任何字节，实际写了 %d", buf.Len())
+	}
+}
+
+// TestDownloadFileFromHandles416 416 是「本地进度比服务端文件还长」，
+// 文案要指向真实原因（删掉重下），不能只说「请求失败」。
+func TestDownloadFileFromHandles416(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+	}))
+	defer srv.Close()
+
+	c, _ := NewPatClient(srv.URL, "ydp_test_token_1234567890")
+	_, err := c.DownloadFileFrom(context.Background(), "c1", 0, 999, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "416") {
+		t.Fatalf("416 应给出可操作文案，实际 %v", err)
+	}
+}
+
+// TestDownloadFileFromChecksContentRange 206 但起点不对同样是坏数据来源。
+func TestDownloadFileFromChecksContentRange(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Range", "bytes 0-4/10")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("01234"))
+	}))
+	defer srv.Close()
+
+	c, _ := NewPatClient(srv.URL, "ydp_test_token_1234567890")
+	var buf bytes.Buffer
+	if _, err := c.DownloadFileFrom(context.Background(), "c1", 0, 5, &buf); err == nil {
+		t.Fatal("Content-Range 起点不符应报错")
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("失败时不应写字节，实际 %d", buf.Len())
+	}
+}
+
+// TestDownloadFileErrorBodyIsActionable 4xx/5xx 要把服务端的错误消息透出来，
+// 而不是只回「下载失败（404）」。
+func TestDownloadFileErrorBodyIsActionable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusGone)
+		_, _ = w.Write([]byte(`{"error":{"code":"EXPIRED","message":"该传输已过期或已撤回"}}`))
+	}))
+	defer srv.Close()
+
+	c, _ := NewPatClient(srv.URL, "ydp_test_token_1234567890")
+	_, err := c.DownloadFile(context.Background(), "c1", 0, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "已过期") {
+		t.Fatalf("应透出服务端消息，实际 %v", err)
+	}
+}
+
+func TestContentRangeStart(t *testing.T) {
+	for _, tc := range []struct {
+		in    string
+		start int64
+		ok    bool
+	}{
+		{"bytes 5-9/10", 5, true},
+		{"bytes 0-0/1", 0, true},
+		{"", 0, false},
+		{"items 5-9/10", 0, false},
+		{"bytes -5/10", 0, false},
+		{"bytes abc-9/10", 0, false},
+	} {
+		got, ok := contentRangeStart(tc.in)
+		if ok != tc.ok || (ok && got != tc.start) {
+			t.Errorf("contentRangeStart(%q) = %d,%v want %d,%v", tc.in, got, ok, tc.start, tc.ok)
+		}
+	}
+}

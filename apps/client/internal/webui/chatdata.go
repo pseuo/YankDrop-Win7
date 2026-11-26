@@ -321,7 +321,7 @@ func (s *Service) handleChatBackup(w http.ResponseWriter, r *http.Request) {
 		}
 		src, oerr := os.Open(path)
 		if oerr != nil {
-			logf("备份跳过无法读取的文件 %s：%v", rel, oerr)
+			logf("备份跳过无法读取的文件：%v", oerr)
 			return nil
 		}
 		hdr, cerr := zip.FileInfoHeader(info)
