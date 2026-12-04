@@ -131,6 +131,16 @@ powershell -ExecutionPolicy Bypass -File scripts\install-context-menu.ps1 -Unins
 
 跨网中转需要外部兼容服务和有效访问令牌；局域网直传不要求经过该服务。除明确执行 `push` 等中转操作外，客户端不会因为局域网直传失败而静默改走中转。
 
+## License
+
+本项目采用 **YankDrop Non-Commercial License 1.0**（源可用，非 OSI 开源）。
+- 个人学习、研究、教学及企业内部自用：免费，但必须保留 YankDrop 版权声明。
+- 二次开发：允许，衍生作品须继续适用本协议并标注修改内容。
+- 商业使用 / 商业销售：须事先获得书面许可，见 [LICENSE](LICENSE) 第五条。
+
+This project is **source-available, not OSI open source**. Free for non-commercial use
+with copyright retained; commercial use requires prior written permission.
+
 ## 相关文档
 
 - [客户端构建与使用说明](apps/client/README.md)
