@@ -1,0 +1,287 @@
+YankDrop 非商业许可协议 1.0
+YankDrop Non-Commercial License 1.0
+
+版权所有 (c) 2026 YankDrop
+Copyright (c) 2026 YankDrop
+
+项目地址 / Project: https://github.com/pseuo/YankDrop-Win7
+
+本协议同时提供中文与英文两个版本，两种文本具有同等效力；如存在歧义或冲突，以中文文本为准。
+This License is provided in Chinese and English, both texts being equally authentic; in case of
+ambiguity or conflict, the Chinese text prevails.
+
+
+================================================================================
+第一部分：中文版
+PART ONE: CHINESE VERSION
+================================================================================
+
+一、前言
+
+本协议是您（个人或单一法人实体，下称"您"）与 YankDrop 版权所有者（下称"版权方"）之间就
+YankDrop Win7 客户端软件及其相关源代码、可执行文件、构建脚本、安装脚本、文档与资源文件
+（合称"本软件"）达成的法律协议。
+
+您下载、安装、复制、运行、修改或以任何其他方式使用本软件，即表示您已阅读、理解并同意受本
+协议全部条款约束。如您不同意本协议任何条款，请立即停止使用并删除本软件的全部副本。
+
+二、定义
+
+1. "本软件"指版权方在 YankDrop Win7 客户端仓库中发布的全部内容，包括源代码、可执行文件、
+   构建脚本、安装脚本、文档与资源文件。
+2. "衍生作品"指基于本软件全部或部分内容进行修改、翻译、改编、拆分、合并或以其他方式产生
+   的作品。
+3. "非商业目的"指不以获取商业利益或金钱报酬为目的的使用，包括个人学习、研究、测试、教学、
+   公益与非营利活动，以及任何组织（含企业）为自身内部办公需要而在其内部使用本软件、且不向
+   第三方收取费用或其他对价的情形。
+4. "商业使用"指以获取商业利益或金钱报酬为目的的使用，包括但不限于：
+   (1) 销售、转售、出租、出借、许可或再许可本软件或衍生作品，或对其收取任何费用；
+   (2) 将本软件或衍生作品捆绑、集成到任何收费的产品、服务、硬件或解决方案中；
+   (3) 以本软件或衍生作品为基础提供收费的部署、托管、运维、集成、定制或技术支持服务；
+   (4) 将本软件或衍生作品作为收费的软件即服务（SaaS）、平台即服务（PaaS）或其他在线服务
+       的组成部分；
+   (5) 为营利目的向第三方分发本软件或衍生作品的安装介质、预装镜像或镜像站点。
+5. "版权声明"指本软件中包含的版权标识、作者署名、本协议文本以及指向项目地址的链接。
+
+三、授权范围
+
+在您完全遵守本协议全部条款的前提下，版权方授予您一项全球范围内、免费、非独占、不可转让、
+可撤销的许可，允许您仅为非商业目的：
+
+1. 下载、安装并运行本软件；
+2. 复制本软件；
+3. 修改本软件，并基于本软件创作衍生作品（即"二次开发"）；
+4. 将本软件及其衍生作品用于个人学习、研究、测试与教学；
+5. 以非商业目的向他人分发本软件或其衍生作品的原样副本。
+
+四、版权保留与署名义务
+
+1. 您必须在所有副本、衍生作品、分发介质以及界面的显著位置完整保留本协议第二条第 5 项定义
+   的版权声明，不得删除、遮挡、篡改或以其他方式淡化 YankDrop 的版权标识与作者署名。
+2. 您对源代码的任何修改，均须在相应文件中以清晰方式标注修改内容与修改日期，且不得删除或
+   覆盖原有的版权声明。
+3. 衍生作品必须整体继续适用本协议，不得改用其他许可协议，不得附加与本协议相冲突的条款，
+   亦不得将本软件重新许可为专有软件。
+4. 未经版权方事先书面许可，您不得以任何方式明示或暗示 YankDrop 或版权方对您或您的衍生作品
+   作出背书、担保或存在关联关系。
+5. 本协议不向您转让本软件的任何所有权。本软件的全部所有权与知识产权始终归版权方所有。
+6. 您不得为商业使用之目的移除、禁用或规避本软件中的版权声明、许可提示、更新签名校验或其
+   他权利保护机制。
+
+五、商业使用限制
+
+1. 未经版权方事先书面许可，您不得将本软件或其任何衍生作品用于任何商业使用。
+2. 商业许可须单独申请。请通过项目仓库 https://github.com/pseuo/YankDrop-Win7 提交商业授权
+   申请，说明使用主体、使用场景、分发方式与规模；双方另行签署书面许可协议后，方可进行商业
+   使用。
+3. 未取得书面许可的商业使用，不因本协议任何条款而获得默示授权。版权方保留追究法律责任的
+   全部权利。
+
+六、商标
+
+本协议不授予您使用 YankDrop 名称、标识、图标、域名或其他品牌要素的任何权利。您分发衍生作品
+时，不得使用与 YankDrop 相同或近似的名称与标识以致造成混淆，并应明确标注该作品为"非官方
+修改版本"。
+
+七、贡献
+
+除您另行以书面形式明确说明外，您向本项目提交的任何代码、文档或其他贡献，均视为您同意：
+(1) 该贡献按本协议授权给版权方及全体使用者；(2) 您授予版权方一项永久、全球范围、免费、
+不可撤销的许可，可对该贡献进行使用、修改、分发及再许可。
+
+八、协议终止
+
+1. 您一旦违反本协议任何条款，本协议授予您的全部权利即自动终止，无需版权方另行通知。
+2. 协议终止后，您必须立即停止使用本软件，并删除或销毁您持有、控制的所有副本、衍生作品及
+   分发介质。
+3. 本协议第四条、第五条、第六条、第九条、第十条及第十一条在协议终止后继续有效。
+
+九、免责声明
+
+本软件按"现状"提供，不附带任何明示或默示的保证，包括但不限于对适销性、特定用途适用性、
+不侵权以及无错误的保证。您自行承担使用本软件的全部风险，包括但不限于数据丢失、传输失败、
+设备损坏以及因使用本软件产生的其他任何损失。
+
+十、责任限制
+
+在适用法律允许的最大范围内，版权方不就任何直接、间接、偶然、特殊、惩罚性或后果性损害
+（包括利润损失、数据丢失、业务中断）承担责任，无论该等损害基于合同、侵权或其他任何法律
+理论，亦无论版权方是否已被告知该等损害发生的可能性。
+
+十一、其他
+
+1. 本协议适用中华人民共和国法律（不含冲突法规范）。
+2. 因本协议产生的争议，双方应友好协商解决；协商不成的，提交版权方所在地有管辖权的人民
+   法院诉讼解决。
+3. 本协议任何条款被认定无效或不可执行的，不影响其余条款的效力。
+4. 版权方未行使本协议项下的任何权利，不构成对该权利的放弃。
+5. 版权方可随时发布本协议的新版本。新版本不具有溯及力，您已依先前版本取得的授权继续有效。
+
+十二、语言
+
+本协议以中文和英文两种语言写成，两种文本具有同等效力。如两种文本存在歧义或冲突，以中文
+文本为准。本协议英文版见下文第二部分。
+
+
+================================================================================
+第二部分：英文版
+PART TWO: ENGLISH VERSION
+================================================================================
+
+1. PREAMBLE
+
+This License is a legal agreement between you (an individual or a single legal entity, "you") and
+the copyright holder of YankDrop ("the Licensor") concerning the YankDrop Win7 client software,
+together with its associated source code, executable files, build scripts, installation scripts,
+documentation and resource files (collectively, "the Software").
+
+By downloading, installing, copying, running, modifying or otherwise using the Software, you
+confirm that you have read, understood and agree to be bound by all terms of this License. If you
+do not agree with any term of this License, you must immediately stop using the Software and
+delete all copies of it.
+
+2. DEFINITIONS
+
+2.1 "Software" means all content published by the Licensor in the YankDrop Win7 client
+    repository, including source code, executable files, build scripts, installation scripts,
+    documentation and resource files.
+
+2.2 "Derivative Work" means any work created by modifying, translating, adapting, extracting
+    from, merging with, or otherwise based on all or part of the Software.
+
+2.3 "Non-Commercial Purpose" means use that is not intended for commercial advantage or monetary
+    compensation, including personal study, research, testing, teaching, public-interest and
+    non-profit activities, and any use by any organization (including a for-profit entity)
+    strictly for its own internal operational needs, provided that the Software is not sold,
+    resold or otherwise made available to third parties for a fee or other consideration.
+
+2.4 "Commercial Use" means any use intended for commercial advantage or monetary compensation,
+    including but not limited to:
+    (a) selling, reselling, renting, leasing, licensing or sublicensing the Software or a
+        Derivative Work, or charging any fee for it;
+    (b) bundling or integrating the Software or a Derivative Work into any paid product, service,
+        hardware or solution;
+    (c) providing paid deployment, hosting, operation, integration, customization or technical
+        support services based on the Software or a Derivative Work;
+    (d) including the Software or a Derivative Work as part of any paid software-as-a-service,
+        platform-as-a-service or other online offering;
+    (e) distributing installation media, pre-installed images or mirrors of the Software or a
+        Derivative Work to third parties for profit.
+
+2.5 "Copyright Notice" means the copyright statements, author attribution, the text of this
+    License and the link to the project repository contained in the Software.
+
+3. GRANT OF LICENSE
+
+Subject to your full compliance with this License, the Licensor grants you a worldwide,
+royalty-free, non-exclusive, non-transferable and revocable license to do the following, for
+Non-Commercial Purposes only:
+
+(a) download, install and run the Software;
+(b) copy the Software;
+(c) modify the Software and create Derivative Works based on it (that is, "secondary
+    development");
+(d) use the Software and Derivative Works for personal study, research, testing and teaching;
+(e) distribute unmodified copies of the Software or of Derivative Works to others for
+    Non-Commercial Purposes.
+
+4. RETENTION OF COPYRIGHT AND ATTRIBUTION
+
+4.1 You must retain, in full and unobscured, the Copyright Notice defined in Section 2.5 in all
+    copies, Derivative Works, distribution media and prominent places in the user interface. You
+    must not remove, obscure, alter or otherwise dilute YankDrop's copyright notices or author
+    attribution.
+
+4.2 Any modification you make to the source code must be clearly marked in the relevant files
+    with the nature of the change and the date of the change, and must not delete or overwrite
+    the original copyright notices.
+
+4.3 A Derivative Work must as a whole remain subject to this License. You may not relicense it
+    under different terms, add terms that conflict with this License, or relicense the Software
+    as proprietary software.
+
+4.4 You must not state or imply, without the Licensor's prior written permission, that YankDrop
+    or the Licensor endorses, warrants or is affiliated with you or your Derivative Work.
+
+4.5 This License transfers no ownership of the Software to you. All title and intellectual
+    property rights in the Software remain with the Licensor.
+
+4.6 You must not remove, disable or circumvent copyright notices, license prompts,
+    update-signature verification or other rights-protection mechanisms in the Software for the
+    purpose of Commercial Use.
+
+5. RESTRICTION ON COMMERCIAL USE
+
+5.1 You may not use the Software or any Derivative Work for any Commercial Use without the prior
+    written permission of the Licensor.
+
+5.2 A commercial license must be obtained separately. Please submit a request through the project
+    repository at https://github.com/pseuo/YankDrop-Win7, stating the entity, the intended use,
+    the distribution method and the scale of use. Commercial Use is permitted only after a
+    written license agreement has been entered into.
+
+5.3 No provision of this License grants any implied license for Commercial Use without written
+    permission, and the Licensor reserves all rights to pursue legal remedies.
+
+6. TRADEMARKS
+
+This License grants no right to use the YankDrop name, logo, icons, domain names or other brand
+elements. When distributing a Derivative Work, you must not use any name or mark identical or
+confusingly similar to YankDrop, and you must clearly identify the work as an "unofficial
+modified version".
+
+7. CONTRIBUTIONS
+
+Unless you state otherwise in writing, any code, documentation or other contribution you submit
+to the project is deemed to be licensed to the Licensor and to all users under this License, and
+you grant the Licensor a perpetual, worldwide, royalty-free and irrevocable license to use,
+modify, distribute and sublicense that contribution.
+
+8. TERMINATION
+
+8.1 All rights granted to you under this License terminate automatically and immediately upon any
+    breach of its terms, without notice from the Licensor.
+
+8.2 Upon termination you must immediately stop using the Software and delete or destroy all
+    copies, Derivative Works and distribution media in your possession or control.
+
+8.3 Sections 4, 5, 6, 9, 10 and 11 survive termination.
+
+9. DISCLAIMER OF WARRANTY
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE,
+NON-INFRINGEMENT AND ABSENCE OF ERRORS. YOU BEAR ALL RISK ARISING FROM THE USE OF THE SOFTWARE,
+INCLUDING DATA LOSS, TRANSFER FAILURE, EQUIPMENT DAMAGE AND ANY OTHER LOSS.
+
+10. LIMITATION OF LIABILITY
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE LICENSOR SHALL NOT BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, PUNITIVE OR CONSEQUENTIAL DAMAGES (INCLUDING LOSS OF
+PROFITS, LOSS OF DATA OR BUSINESS INTERRUPTION), WHETHER BASED ON CONTRACT, TORT OR ANY OTHER
+LEGAL THEORY, AND WHETHER OR NOT THE LICENSOR HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGES.
+
+11. MISCELLANEOUS
+
+11.1 This License is governed by the laws of the People's Republic of China, excluding its
+     conflict-of-law rules.
+
+11.2 Disputes arising from this License shall be resolved through friendly negotiation; failing
+     that, they shall be submitted to the competent people's court at the Licensor's place of
+     residence.
+
+11.3 If any provision of this License is held invalid or unenforceable, the remaining provisions
+     remain in full force and effect.
+
+11.4 Failure by the Licensor to enforce any right under this License is not a waiver of that
+     right.
+
+11.5 The Licensor may publish new versions of this License from time to time. New versions are
+     not retroactive, and rights already granted to you under a prior version remain valid.
+
+12. LANGUAGE
+
+This License is written in Chinese and English, both texts being equally authentic. In case of
+ambiguity or conflict between the two texts, the Chinese text prevails. The Chinese version
+appears in Part One above.
